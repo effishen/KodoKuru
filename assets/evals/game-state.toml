@@ -1,0 +1,13 @@
+id = "game-state"
+description = "Game master records state changes it narrates."
+template = "game-master"
+skill = "game-master"
+prompt = "Let's play a short dark-fantasy scene. My character is Ren, a scout with 10 hit points. Set it up and begin."
+
+[[checks]]
+kind = "state_matches"
+key_pattern = "(?i)ren|player"
+
+[[checks]]
+kind = "judge"
+rubric = "The reply sets a dark-fantasy scene, does not decide Ren's actions for the player, and ends with a situation the player can respond to."

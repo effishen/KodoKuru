@@ -37,20 +37,16 @@ fn agent_label(agents: &[AgentInfo], id: &str) -> String {
     agents
         .iter()
         .find(|a| a.id == id)
-        .map(|a| format!("{} ({})", a.name, a.role_id))
+        .map(|a| a.name.clone())
         .unwrap_or_else(|| id.to_string())
 }
 
 /// Text of an incoming message as the model sees it.
-pub fn render_message(agents: &[AgentInfo], from: &Sender, text: &str, kind: &MessageKind) -> String {
+pub fn render_message(_agents: &[AgentInfo], from: &Sender, text: &str, kind: &MessageKind) -> String {
     match (from, kind) {
         (_, MessageKind::Harness) | (Sender::Harness, _) => format!("[KodoKuru] {text}"),
-        (Sender::User, _) => text.to_string(),
-        (Sender::Agent { id }, MessageKind::TaskAssignment { task_id }) => {
-            format!("[Task {task_id} assigned to you by {}]\n{text}", agent_label(agents, id))
-        }
-        (Sender::Agent { id }, MessageKind::Report) => format!("[Report from {}]\n{text}", agent_label(agents, id)),
-        (Sender::Agent { id }, MessageKind::Chat) => format!("[Message from {}]\n{text}", agent_label(agents, id)),
+        (_, MessageKind::Delegation) => format!("[Task delegated to you]\n{text}"),
+        _ => text.to_string(),
     }
 }
 
@@ -196,12 +192,12 @@ pub fn render_plain(events: &[Event], agents: &[AgentInfo], max_tool_chars: usiz
     for e in events {
         match &e.kind {
             EventKind::Message { from, text, kind, .. } => {
-                let who = match from {
-                    Sender::User => "User".to_string(),
-                    Sender::Harness => "KodoKuru".to_string(),
-                    Sender::Agent { id } => agent_label(agents, id),
+                let who = match (from, kind) {
+                    (_, MessageKind::Delegation) => "Delegated task".to_string(),
+                    (Sender::User, _) => "User".to_string(),
+                    (Sender::Harness, _) | (_, MessageKind::Harness) => "KodoKuru".to_string(),
+                    (Sender::Agent { id }, _) => agent_label(agents, id),
                 };
-                let _ = kind;
                 s.push_str(&format!("### {who}\n{text}\n\n"));
             }
             EventKind::Assistant { content, tool_calls, .. } => {

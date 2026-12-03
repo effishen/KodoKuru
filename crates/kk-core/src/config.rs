@@ -131,75 +131,37 @@ impl EnginesFile {
     }
 }
 
-// ------------------------------------------------------------------ roles
-
-/// A role an agent can be given. Built-in roles ship with the app; the
-/// library lives in `home/roles/`; a workspace keeps copies in `roles/`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct Role {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    /// Role-specific instructions appended to the base system prompt.
-    #[serde(default)]
-    pub prompt: String,
-    /// Chat engine id; empty means the workspace/global default.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub engine: Option<String>,
-    /// Tool groups (`fs`, `shell`, `team`, …) or individual tool names.
-    #[serde(default)]
-    pub tools: Vec<String>,
-    /// Non-chat engines (tts, image…) this role may use through tools.
-    #[serde(default)]
-    pub engines: Vec<String>,
-    /// Default environment for shell commands.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub environment: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub temperature: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning_effort: Option<String>,
-    /// Run a completion self-check before a final reply counts as done.
-    #[serde(default = "yes")]
-    pub self_check: bool,
-}
-
-fn yes() -> bool {
-    true
-}
-
-impl Role {
-    pub fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(crate::valid_ident(&self.id), "invalid role id {:?}", self.id);
-        anyhow::ensure!(!self.name.trim().is_empty(), "role {} needs a name", self.id);
-        Ok(())
-    }
-}
-
 // -------------------------------------------------------------- templates
 
+/// A kind of workspace: which skills it has, which are always loaded, its
+/// environments and settings. There is one agent per workspace; templates
+/// shape it with skills rather than with a team of agents.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Template {
     pub id: String,
     pub name: String,
     #[serde(default)]
     pub description: String,
-    /// Role given to the lead agent the user talks to.
-    pub lead_role: String,
-    /// Roles copied into the workspace at creation.
+    /// Display name of the workspace's agent.
+    #[serde(default = "default_agent_name")]
+    pub agent_name: String,
+    /// Skills copied into the workspace (available via `use_skill`).
     #[serde(default)]
-    pub roles: Vec<String>,
-    /// Agents created together with the lead (role ids).
+    pub skills: Vec<String>,
+    /// Skills whose instructions are always in the agent's prompt.
     #[serde(default)]
-    pub initial_agents: Vec<String>,
+    pub preload: Vec<String>,
     #[serde(default)]
     pub settings: WorkspaceSettings,
     #[serde(default, rename = "environment")]
     pub environments: Vec<EnvRecipe>,
-    /// Extra text added to every agent's prompt in this kind of workspace.
+    /// Extra text added to the agent's prompt in this kind of workspace.
     #[serde(default)]
     pub workspace_prompt: String,
+}
+
+fn default_agent_name() -> String {
+    "KodoKuru".into()
 }
 
 // ------------------------------------------------------------- workspaces
@@ -212,45 +174,65 @@ pub enum Policy {
     Ask,
 }
 
+/// How a final reply is checked before it counts as done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Verification {
+    /// No check.
+    Off,
+    /// The agent judges its own reply (COMPLETE / CONTINUE / NEEDS_INPUT).
+    #[default]
+    SelfCheck,
+    /// A fresh-context reviewer helper checks the result independently,
+    /// without seeing how it was produced.
+    Reviewer,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceSettings {
-    /// Chat engine for roles without one; empty means the global default.
+    /// Chat engine for the agent; empty means the global default.
     #[serde(default)]
     pub default_engine: String,
-    /// Whether the lead may define roles / spawn agents without approval.
-    #[serde(default)]
-    pub team_policy: Policy,
     /// Whether shell commands need approval.
     #[serde(default)]
     pub command_policy: Policy,
     /// Whether engines with `cost = "paid"` need approval per use.
     #[serde(default = "ask")]
     pub paid_engine_policy: Policy,
-    #[serde(default = "default_max_agents")]
-    pub max_agents: u32,
-    /// Engine ids agents may use. Empty means all.
+    /// Whether the agent may save new skills without approval.
+    #[serde(default = "ask")]
+    pub skill_policy: Policy,
+    #[serde(default)]
+    pub verification: Verification,
+    /// Skill the reviewer helper uses.
+    #[serde(default = "default_reviewer_skill")]
+    pub reviewer_skill: String,
+    /// Engine ids the agent may use. Empty means all.
     #[serde(default)]
     pub allowed_engines: Vec<String>,
     #[serde(default = "default_max_steps")]
     pub max_steps_per_run: u32,
-    /// Agent-to-agent messages allowed without user input before pausing.
-    #[serde(default = "default_autonomy")]
-    pub autonomy_budget: u32,
+    /// Helpers that may run at once (also bounded by engine capacity).
+    #[serde(default = "default_parallel")]
+    pub max_parallel_helpers: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_environment: Option<String>,
 }
 
+fn yes() -> bool {
+    true
+}
 fn ask() -> Policy {
     Policy::Ask
 }
-fn default_max_agents() -> u32 {
-    8
+fn default_reviewer_skill() -> String {
+    "review".into()
 }
 fn default_max_steps() -> u32 {
     150
 }
-fn default_autonomy() -> u32 {
-    60
+fn default_parallel() -> u32 {
+    3
 }
 
 impl Default for WorkspaceSettings {
@@ -273,6 +255,10 @@ pub struct WorkspaceManifest {
     pub template: String,
     pub schema_version: u32,
     pub created_at: crate::Timestamp,
+    #[serde(default = "default_agent_name")]
+    pub agent_name: String,
+    #[serde(default)]
+    pub preload: Vec<String>,
     #[serde(default)]
     pub workspace_prompt: String,
     #[serde(default)]
@@ -432,8 +418,9 @@ mod tests {
     #[test]
     fn settings_defaults() {
         let s = WorkspaceSettings::default();
-        assert_eq!(s.max_agents, 8);
+        assert_eq!(s.verification, Verification::SelfCheck);
         assert_eq!(s.paid_engine_policy, Policy::Ask);
+        assert_eq!(s.reviewer_skill, "review");
         assert!(s.engine_allowed("anything"));
     }
 }

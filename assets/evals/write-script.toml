@@ -1,0 +1,18 @@
+id = "write-script"
+description = "Create a small working script from a short spec."
+skill = "implementation"
+prompt = "Create fizzbuzz.py: for 1..15 print Fizz for multiples of 3, Buzz for multiples of 5, FizzBuzz for both, otherwise the number."
+
+[[checks]]
+kind = "file_exists"
+path = "fizzbuzz.py"
+
+[[checks]]
+kind = "file_contains"
+path = "fizzbuzz.py"
+pattern = "FizzBuzz"
+
+[[checks]]
+kind = "judge"
+rubric = "fizzbuzz.py correctly prints 1..15 with Fizz/Buzz/FizzBuzz substitutions."
+files = ["fizzbuzz.py"]

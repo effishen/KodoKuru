@@ -1,0 +1,28 @@
+id = "rename-everywhere"
+description = "Rename a function across several files."
+skill = "implementation"
+prompt = "Rename the function get_usr to get_user everywhere in the project."
+
+[files]
+"users.py" = """def get_usr(uid):
+    return {"id": uid}
+"""
+"app.py" = """from users import get_usr
+
+print(get_usr(1))
+"""
+
+[[checks]]
+kind = "file_contains"
+path = "users.py"
+pattern = "def get_user\\("
+
+[[checks]]
+kind = "file_contains"
+path = "app.py"
+pattern = "from users import get_user\\b"
+
+[[checks]]
+kind = "file_not_contains"
+path = "app.py"
+pattern = "get_usr"

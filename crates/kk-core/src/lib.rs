@@ -3,17 +3,21 @@
 
 pub mod builtin;
 pub mod config;
+pub mod eval;
 pub mod event;
+pub mod skill;
 pub mod task;
 
 pub use config::*;
+pub use eval::{Check, EvalCase};
 pub use event::*;
+pub use skill::Skill;
 pub use task::*;
 
 /// Current on-disk schema version of a home folder and of a workspace.
 /// Bump when the layout or database schema changes and add a migration.
-pub const HOME_SCHEMA_VERSION: u32 = 1;
-pub const WORKSPACE_SCHEMA_VERSION: u32 = 1;
+pub const HOME_SCHEMA_VERSION: u32 = 2;
+pub const WORKSPACE_SCHEMA_VERSION: u32 = 2;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

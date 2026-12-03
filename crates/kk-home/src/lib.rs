@@ -6,7 +6,8 @@
 //!   kodokuru.toml        global settings + schema version
 //!   engines.toml         engine catalog
 //!   vault.json           encrypted secrets
-//!   roles/               role library (overrides built-ins by id)
+//!   skills/<name>/       skill library: SKILL.md (+ evals/) — overrides built-ins
+//!   evals/               your eval cases (*.toml) and results/
 //!   templates/           user templates (override built-ins by id)
 //!   machines/<id>.toml   per-machine settings, picked automatically
 //!   machines/<id>/tls/   per-machine TLS certificate
@@ -18,7 +19,7 @@ pub mod fsutil;
 pub mod vault;
 
 use anyhow::{bail, Context, Result};
-use kk_core::{EnginesFile, HomeSettings, MachineSettings, Role, Template, HOME_SCHEMA_VERSION};
+use kk_core::{EnginesFile, EvalCase, HomeSettings, MachineSettings, Skill, Template, HOME_SCHEMA_VERSION};
 use std::path::{Path, PathBuf};
 
 pub use fsutil::{try_lock, write_atomic, FileLock};
@@ -129,7 +130,7 @@ impl Home {
         std::fs::create_dir_all(cache).with_context(|| format!("create cache {}", cache.display()))?;
         let root = root.canonicalize()?;
         let cache = cache.canonicalize()?;
-        for d in ["roles", "templates", "machines", "workspaces", "logs", "run"] {
+        for d in ["skills", "templates", "evals/results", "machines", "workspaces", "logs", "run"] {
             std::fs::create_dir_all(root.join(d))?;
         }
         let settings_path = root.join("kodokuru.toml");
@@ -245,41 +246,81 @@ impl Home {
         Ok(f)
     }
 
-    // -------------------------------------------------- roles & templates
+    // ----------------------------------------------- skills & templates
 
-    pub fn roles(&self) -> Result<Vec<(Role, Source)>> {
-        let mut out: Vec<(Role, Source)> =
-            kk_core::builtin::roles().into_iter().map(|r| (r, Source::Builtin)).collect();
-        for r in load_dir::<Role>(&self.root.join("roles"))? {
-            if let Some(slot) = out.iter_mut().find(|(b, _)| b.id == r.id) {
-                *slot = (r, Source::Override);
+    pub fn skills_dir(&self) -> PathBuf {
+        self.root.join("skills")
+    }
+    pub fn evals_dir(&self) -> PathBuf {
+        self.root.join("evals")
+    }
+    pub fn eval_results_dir(&self) -> PathBuf {
+        self.root.join("evals").join("results")
+    }
+
+    /// Built-in skills merged with the library (library wins by name).
+    pub fn skills(&self) -> Result<Vec<(Skill, Source)>> {
+        let mut out: Vec<(Skill, Source)> =
+            kk_core::builtin::skills().into_iter().map(|s| (s, Source::Builtin)).collect();
+        for s in load_skill_dir(&self.skills_dir())? {
+            if let Some(slot) = out.iter_mut().find(|(b, _)| b.name == s.name) {
+                *slot = (s, Source::Override);
             } else {
-                out.push((r, Source::Library));
+                out.push((s, Source::Library));
             }
         }
+        out.sort_by(|a, b| a.0.name.cmp(&b.0.name));
         Ok(out)
     }
 
-    pub fn role(&self, id: &str) -> Result<Option<Role>> {
-        Ok(self.roles()?.into_iter().find(|(r, _)| r.id == id).map(|(r, _)| r))
+    pub fn skill(&self, name: &str) -> Result<Option<Skill>> {
+        Ok(self.skills()?.into_iter().find(|(s, _)| s.name == name).map(|(s, _)| s))
     }
 
-    pub fn save_role(&self, role: &Role) -> Result<()> {
-        role.validate()?;
-        fsutil::write_toml(&self.root.join("roles").join(format!("{}.toml", role.id)), role)
+    pub fn save_skill(&self, skill: &Skill) -> Result<()> {
+        save_skill_to(&self.skills_dir(), skill)
     }
 
-    /// Delete a library role. Built-ins cannot be deleted; deleting an
-    /// override restores the built-in.
-    pub fn delete_role(&self, id: &str) -> Result<bool> {
-        anyhow::ensure!(kk_core::valid_ident(id), "invalid role id");
-        let p = self.root.join("roles").join(format!("{id}.toml"));
-        if p.exists() {
-            std::fs::remove_file(p)?;
+    /// Delete a library skill (deleting an override restores the built-in).
+    pub fn delete_skill(&self, name: &str) -> Result<bool> {
+        anyhow::ensure!(kk_core::valid_ident(name), "invalid skill name");
+        let dir = self.skills_dir().join(name);
+        if dir.join("SKILL.md").exists() {
+            std::fs::remove_dir_all(dir)?;
             Ok(true)
         } else {
             Ok(false)
         }
+    }
+
+    /// All eval cases: built-in, `evals/*.toml`, and `skills/*/evals/*.toml`.
+    pub fn evals(&self) -> Result<Vec<(EvalCase, Source)>> {
+        let mut out: Vec<(EvalCase, Source)> =
+            kk_core::builtin::evals().into_iter().map(|e| (e, Source::Builtin)).collect();
+        let add = |e: EvalCase, out: &mut Vec<(EvalCase, Source)>| {
+            if let Err(err) = e.validate() {
+                tracing::warn!("skipping eval {}: {err:#}", e.id);
+                return;
+            }
+            if let Some(slot) = out.iter_mut().find(|(b, _)| b.id == e.id) {
+                *slot = (e, Source::Override);
+            } else {
+                out.push((e, Source::Library));
+            }
+        };
+        for e in load_dir::<EvalCase>(&self.evals_dir())? {
+            add(e, &mut out);
+        }
+        if let Ok(rd) = std::fs::read_dir(self.skills_dir()) {
+            for d in rd.flatten() {
+                let name = d.file_name().to_string_lossy().to_string();
+                for mut e in load_dir::<EvalCase>(&d.path().join("evals"))? {
+                    e.skill.get_or_insert(name.clone());
+                    add(e, &mut out);
+                }
+            }
+        }
+        Ok(out)
     }
 
     pub fn templates(&self) -> Result<Vec<(Template, Source)>> {
@@ -315,6 +356,33 @@ fn load_dir<T: serde::de::DeserializeOwned>(dir: &Path) -> Result<Vec<T>> {
     Ok(out)
 }
 
+/// Load every `<dir>/<name>/SKILL.md`, skipping broken ones.
+pub fn load_skill_dir(dir: &Path) -> Result<Vec<Skill>> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else { return Ok(out) };
+    let mut paths: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path().join("SKILL.md"))).filter(|p| p.is_file()).collect();
+    paths.sort();
+    for p in paths {
+        match std::fs::read_to_string(&p).map_err(anyhow::Error::from).and_then(|t| Skill::parse(&t)) {
+            Ok(s) => {
+                let folder = p.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str()).unwrap_or_default();
+                if s.name != folder {
+                    tracing::warn!("skipping {}: name {:?} doesn't match its folder", p.display(), s.name);
+                    continue;
+                }
+                out.push(s)
+            }
+            Err(e) => tracing::warn!("skipping {}: {e:#}", p.display()),
+        }
+    }
+    Ok(out)
+}
+
+pub fn save_skill_to(dir: &Path, skill: &Skill) -> Result<()> {
+    skill.validate()?;
+    write_atomic(&dir.join(&skill.name).join("SKILL.md"), skill.to_markdown().as_bytes())
+}
+
 fn backup_home_config(root: &Path, from_version: u32) -> Result<()> {
     let dir = root.join("backups").join(format!(
         "schema-{from_version}-{}",
@@ -347,18 +415,31 @@ mod tests {
     }
 
     #[test]
-    fn library_role_overrides_builtin() {
+    fn library_skill_overrides_builtin() {
         let d = tempfile::tempdir().unwrap();
         let h = Home::open(&d.path().join("home"), &d.path().join("cache")).unwrap();
-        let mut r = h.role("developer").unwrap().unwrap();
-        r.prompt = "custom".into();
-        h.save_role(&r).unwrap();
-        let roles = h.roles().unwrap();
-        let (dev, src) = roles.iter().find(|(r, _)| r.id == "developer").unwrap();
-        assert_eq!(dev.prompt, "custom");
+        let mut s = h.skill("debugging").unwrap().unwrap();
+        s.body = "custom".into();
+        h.save_skill(&s).unwrap();
+        let skills = h.skills().unwrap();
+        let (dbg, src) = skills.iter().find(|(s, _)| s.name == "debugging").unwrap();
+        assert_eq!(dbg.body.trim(), "custom");
         assert_eq!(*src, Source::Override);
-        h.delete_role("developer").unwrap();
-        assert_ne!(h.role("developer").unwrap().unwrap().prompt, "custom");
+        h.delete_skill("debugging").unwrap();
+        assert_ne!(h.skill("debugging").unwrap().unwrap().body.trim(), "custom");
+    }
+
+    #[test]
+    fn skill_evals_are_found() {
+        let d = tempfile::tempdir().unwrap();
+        let h = Home::open(&d.path().join("home"), &d.path().join("cache")).unwrap();
+        let n = h.evals().unwrap().len();
+        let ev = h.skills_dir().join("debugging").join("evals");
+        std::fs::create_dir_all(&ev).unwrap();
+        std::fs::write(ev.join("x.toml"), "id = \"my-case\"\nprompt = \"p\"\n[[checks]]\nkind = \"reply_contains\"\npattern = \"x\"\n").unwrap();
+        let all = h.evals().unwrap();
+        assert_eq!(all.len(), n + 1);
+        assert_eq!(all.iter().find(|(e, _)| e.id == "my-case").unwrap().0.skill.as_deref(), Some("debugging"));
     }
 
     #[test]

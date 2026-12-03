@@ -1,5 +1,5 @@
-//! The KodoKuru agent runtime: tools, the agent loop, and the orchestrator
-//! that runs a team of role-based agents per workspace.
+//! The KodoKuru agent runtime: one agent per workspace with skills loaded on
+//! demand, fresh-context helpers for delegated tasks, tools, and the loop.
 
 pub mod agent;
 pub mod context;

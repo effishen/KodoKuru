@@ -83,15 +83,14 @@ impl Tool for BoardList {
         "board_list"
     }
     fn group(&self) -> &'static str {
-        "board"
+        "tasks"
     }
     fn description(&self) -> String {
-        "List tasks on the shared board, optionally filtered by status or assignee. Pass task_id for full details and history.".into()
+        "List the workspace's tasks (they persist across conversations), optionally filtered by status. Pass task_id for full details and history.".into()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {
             "status": {"type": "string", "enum": ["todo", "in_progress", "review", "done", "blocked"]},
-            "assignee": {"type": "string", "description": "agent id or name; 'me' for yourself"},
             "task_id": {"type": "string"}
         }})
     }
@@ -114,18 +113,12 @@ impl Tool for BoardList {
             return Ok(s);
         }
         let status = opt_s(&a, "status").and_then(TaskStatus::parse);
-        let assignee = match opt_s(&a, "assignee") {
-            Some("me") => Some(ctx.agent.id.clone()),
-            Some(x) => Some(ctx.ws.find_agent(x)?.id),
-            None => None,
-        };
         let tasks: Vec<_> = ctx
             .ws
             .store()
             .tasks()?
             .into_iter()
             .filter(|t| status.is_none_or(|s| t.status == s))
-            .filter(|t| assignee.as_ref().is_none_or(|a| t.assignee.as_ref() == Some(a)))
             .collect();
         if tasks.is_empty() {
             return Ok("No matching tasks.".into());
@@ -161,10 +154,10 @@ impl Tool for BoardCreate {
         "board_create"
     }
     fn group(&self) -> &'static str {
-        "board"
+        "tasks"
     }
     fn description(&self) -> String {
-        "Add a task to the board without assigning it (use assign_task to hand work to an agent).".into()
+        "Add a task to the workspace task list, for work that spans more than this conversation.".into()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "required": ["title"], "properties": {
@@ -192,7 +185,7 @@ impl Tool for BoardUpdate {
         "board_update"
     }
     fn group(&self) -> &'static str {
-        "board"
+        "tasks"
     }
     fn description(&self) -> String {
         "Change a task's status and/or add a progress note. Statuses: todo, in_progress, review (ready to be checked), done (verified), blocked.".into()

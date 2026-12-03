@@ -1,13 +1,13 @@
-//! A live workspace: its agents, their runs, environments, approvals and the
-//! message routing between agents.
+//! A live workspace: its main agent and helpers, runs, skills, environments
+//! and approvals.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use kk_core::*;
 use kk_env::{EnvContext, EnvStatus, Environment};
 use kk_store::{Store, WorkspaceDir};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -61,8 +61,6 @@ pub struct Workspace {
     envs: tokio::sync::Mutex<HashMap<String, Arc<dyn Environment>>>,
     runs: Mutex<HashMap<String, RunCtl>>,
     approvals: Mutex<HashMap<String, PendingApproval>>,
-    /// Agent-to-agent messages since the user last spoke.
-    autonomy: AtomicU32,
 }
 
 impl Workspace {
@@ -75,7 +73,6 @@ impl Workspace {
             envs: Default::default(),
             runs: Default::default(),
             approvals: Default::default(),
-            autonomy: AtomicU32::new(0),
         })
     }
 
@@ -116,17 +113,19 @@ impl Workspace {
     // ------------------------------------------------------------ events
 
     fn visibility(&self, agent_id: Option<&str>, kind: &EventKind) -> Visibility {
-        let is_lead = agent_id
+        let is_main = agent_id
             .and_then(|a| self.store().agent(a).ok().flatten())
-            .map(|a| a.is_lead)
+            .map(|a| a.is_main())
             .unwrap_or(false);
         let public = match kind {
-            EventKind::Assistant { .. } => is_lead,
+            EventKind::Assistant { .. } | EventKind::ToolResult { .. } => is_main,
             EventKind::Message { from: Sender::User, .. } => true,
-            EventKind::AgentCreated { .. } | EventKind::WorkspaceCreated { .. } | EventKind::Notice { .. } => true,
-            EventKind::ApprovalRequested { .. } | EventKind::ApprovalResolved { .. } => true,
-            EventKind::RunState { .. } | EventKind::Checklist { .. } | EventKind::TaskUpsert { .. } => true,
-            _ => false,
+            EventKind::Message { kind: MessageKind::Harness, .. } => false,
+            EventKind::Message { .. } => is_main,
+            EventKind::Compaction { .. } | EventKind::SkillLoaded { .. } => is_main,
+            EventKind::Notice { level, .. } => level != "check",
+            EventKind::StateSet { .. } => false,
+            _ => true,
         };
         if public {
             Visibility::Public
@@ -144,7 +143,7 @@ impl Workspace {
     }
 
     pub fn notice(&self, agent_id: Option<&str>, level: &str, text: impl Into<String>) {
-        let _ = self.emit(agent_id, EventKind::Notice { level: level.into(), text: text.into() });
+        let _ = self.emit(agent_id, EventKind::Notice { level: level.into(), text: text.into(), link: None });
     }
 
     pub fn set_run_state(&self, agent_id: &str, state: RunState) {
@@ -158,10 +157,18 @@ impl Workspace {
 
     pub async fn initialize(self: &Arc<Self>, template: &Template) -> Result<()> {
         self.emit(None, EventKind::WorkspaceCreated { name: self.name(), template: template.id.clone() })?;
-        self.create_agent(&template.lead_role, None, Sender::User, true)?;
-        for r in &template.initial_agents {
-            self.create_agent(r, None, Sender::User, false)?;
-        }
+        let agent = AgentInfo {
+            id: short_id("a"),
+            name: self.manifest().agent_name,
+            kind: AgentKind::Main,
+            parent: None,
+            task: None,
+            skill: None,
+            engine: None,
+            created_by: Sender::User,
+        };
+        self.emit(Some(&agent.id), EventKind::AgentCreated { agent: agent.clone() })?;
+        self.set_run_state(&agent.id, RunState::Idle);
         Ok(())
     }
 
@@ -169,106 +176,69 @@ impl Workspace {
         self.store().agents()
     }
 
-    pub fn lead(&self) -> Result<AgentInfo> {
-        self.agents()?.into_iter().find(|a| a.is_lead).context("workspace has no lead agent")
+    /// The workspace's agent (the one the user talks to).
+    pub fn main_agent(&self) -> Result<AgentInfo> {
+        self.agents()?.into_iter().find(|a| a.is_main()).context("workspace has no main agent")
     }
 
-    /// Find an agent by id or (case-insensitive) name.
-    pub fn find_agent(&self, key: &str) -> Result<AgentInfo> {
-        let key = key.trim();
-        let agents = self.agents()?;
-        agents
-            .iter()
-            .find(|a| a.id == key)
-            .or_else(|| agents.iter().find(|a| a.name.eq_ignore_ascii_case(key)))
-            .or_else(|| {
-                let m: Vec<_> = agents.iter().filter(|a| a.role_id.eq_ignore_ascii_case(key)).collect();
-                if m.len() == 1 {
-                    Some(m[0])
-                } else {
-                    None
-                }
-            })
-            .cloned()
-            .with_context(|| {
-                format!(
-                    "no agent {key:?}; agents are: {}",
-                    agents.iter().map(|a| format!("{} ({})", a.name, a.id)).collect::<Vec<_>>().join(", ")
-                )
-            })
+    /// Register a helper for a delegated task (its run is driven by the caller).
+    pub fn create_helper(&self, parent: &AgentInfo, title: &str, skill: Option<String>, engine: Option<String>) -> Result<AgentInfo> {
+        let n = self.agents()?.iter().filter(|a| !a.is_main()).count() + 1;
+        let agent = AgentInfo {
+            id: short_id("h"),
+            name: format!("Helper {n}"),
+            kind: AgentKind::Helper,
+            parent: Some(parent.id.clone()),
+            task: Some(kk_llm::truncate(title.trim(), 120)),
+            skill,
+            engine,
+            created_by: Sender::agent(&parent.id),
+        };
+        self.emit(Some(&agent.id), EventKind::AgentCreated { agent: agent.clone() })?;
+        Ok(agent)
     }
 
-    /// The role for an id: the workspace copy, else the library (copied in).
-    pub fn ensure_role(&self, role_id: &str) -> Result<Role> {
-        if let Some(r) = self.dir.role(role_id)? {
-            return Ok(r);
+    // ------------------------------------------------------------ skills
+
+    /// Skills available in this workspace.
+    pub fn skills(&self) -> Result<Vec<Skill>> {
+        self.dir.skills()
+    }
+
+    /// A workspace skill, or a library skill (copied into the workspace).
+    pub fn find_skill(&self, name: &str) -> Result<Option<Skill>> {
+        if let Some(s) = self.dir.skill(name)? {
+            return Ok(Some(s));
         }
-        let r = self
-            .rt
-            .home
-            .role(role_id)?
-            .with_context(|| format!("unknown role {role_id:?}; define it with define_role first"))?;
-        self.dir.save_role(&r)?;
-        Ok(r)
+        match self.rt.home.skill(name)? {
+            Some(s) => {
+                self.dir.save_skill(&s)?;
+                Ok(Some(s))
+            }
+            None => Ok(None),
+        }
     }
 
-    pub fn roles(&self) -> Result<Vec<Role>> {
-        self.dir.roles()
-    }
-
-    pub fn save_role(&self, role: &Role, by: Sender) -> Result<()> {
-        self.dir.save_role(role)?;
-        self.emit(None, EventKind::RoleDefined { role: role.clone(), by })?;
+    pub fn save_skill(&self, skill: &Skill, by: Sender) -> Result<()> {
+        self.dir.save_skill(skill)?;
+        self.emit(None, EventKind::SkillSaved { skill: skill.name.clone(), by })?;
         Ok(())
     }
 
-    pub fn create_agent(&self, role_id: &str, name: Option<&str>, by: Sender, is_lead: bool) -> Result<AgentInfo> {
-        let role = self.ensure_role(role_id)?;
-        let agents = self.agents()?;
-        let max = self.settings().max_agents;
-        if agents.len() as u32 >= max {
-            bail!("this workspace allows at most {max} agents (settings.max_agents)");
-        }
-        let base = name.map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&role.name).to_string();
-        let mut name = base.clone();
-        let mut n = 2;
-        while agents.iter().any(|a| a.name.eq_ignore_ascii_case(&name)) {
-            name = format!("{base} {n}");
-            n += 1;
-        }
-        let agent = AgentInfo { id: short_id("a"), name, role_id: role.id.clone(), is_lead, created_by: by };
-        self.emit(Some(&agent.id), EventKind::AgentCreated { agent: agent.clone() })?;
-        self.set_run_state(&agent.id, RunState::Idle);
-        Ok(agent)
+    pub fn delete_skill(&self, name: &str) -> Result<bool> {
+        self.dir.delete_skill(name)
     }
 
     // ---------------------------------------------------------- messages
 
-    /// Deliver a message to an agent and wake it.
-    pub fn send_message(self: &Arc<Self>, to: &str, from: Sender, text: &str, kind: MessageKind) -> Result<Event> {
-        let target = self.store().agent(to)?.with_context(|| format!("no agent {to}"))?;
-        let ev = self.emit(Some(&target.id), EventKind::Message { to: target.id.clone(), from: from.clone(), text: text.to_string(), kind })?;
-        match &from {
-            Sender::User => {
-                self.autonomy.store(0, Ordering::SeqCst);
-                self.wake(&target.id);
-            }
-            Sender::Agent { .. } => {
-                let n = self.autonomy.fetch_add(1, Ordering::SeqCst) + 1;
-                let budget = self.settings().autonomy_budget;
-                if budget > 0 && n > budget {
-                    self.notice(
-                        Some(&target.id),
-                        "warn",
-                        format!("Autonomy budget reached ({budget} agent-to-agent messages without user input). Send a message to continue."),
-                    );
-                    self.set_run_state(&target.id, RunState::Paused { reason: "autonomy budget reached".into() });
-                } else {
-                    self.wake(&target.id);
-                }
-            }
-            Sender::Harness => self.wake(&target.id),
-        }
+    /// A message from the user to the main agent; wakes it.
+    pub fn send_user_message(self: &Arc<Self>, text: &str) -> Result<Event> {
+        let main = self.main_agent()?;
+        let ev = self.emit(
+            Some(&main.id),
+            EventKind::Message { to: main.id.clone(), from: Sender::User, text: text.to_string(), kind: MessageKind::Chat },
+        )?;
+        self.wake(&main.id);
         Ok(ev)
     }
 
@@ -361,6 +331,14 @@ impl Workspace {
     pub async fn resume(self: &Arc<Self>) {
         let Ok(agents) = self.agents() else { return };
         for a in agents {
+            if !a.is_main() {
+                // Helpers live inside their parent's tool call; an interrupted
+                // one shows up to the parent as an interrupted delegation.
+                if matches!(self.store().run_state(&a.id), Ok(Some(RunState::Running | RunState::WaitingEngine { .. }))) {
+                    self.set_run_state(&a.id, RunState::Stopped);
+                }
+                continue;
+            }
             if self.is_running(&a.id) {
                 continue;
             }
@@ -371,7 +349,7 @@ impl Workspace {
                 RunState::Stopped | RunState::Paused { .. } | RunState::Error { .. } => false,
             };
             if resume {
-                tracing::info!("resuming agent {} ({}) in {}", a.name, a.id, self.name());
+                tracing::info!("resuming {} in {}", a.name, self.name());
                 self.wake(&a.id);
             }
         }

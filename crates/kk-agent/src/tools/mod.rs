@@ -1,17 +1,22 @@
-//! Tools agents can call. A role lists tool groups (`fs`, `shell`, …) or
-//! individual tool names; the registry filters by that list.
+//! Tools agents can call, organised in groups. The main agent always has
+//! the base groups; helpers get a smaller set. Other groups (`env`, `state`,
+//! `media`, `skills`) are unlocked by loading a skill that needs them, which
+//! keeps the tool list short — tool choice degrades as the list grows,
+//! especially on smaller local models.
 
 mod board;
+pub use board::render_checklist;
+pub(crate) mod delegate;
 mod envs;
 mod fs;
 mod media;
 mod shell;
+mod skills;
 mod state;
-mod team;
 
 use anyhow::Result;
 use async_trait::async_trait;
-use kk_core::{AgentInfo, EngineKind, Role, ToolCall};
+use kk_core::{AgentInfo, EngineKind, ToolCall};
 use serde_json::Value;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -21,8 +26,9 @@ use crate::workspace::Workspace;
 pub struct ToolCtx {
     pub ws: Arc<Workspace>,
     pub agent: AgentInfo,
-    pub role: Role,
     pub cancel: CancellationToken,
+    /// The run this tool call belongs to (helpers share their parent's).
+    pub ctl: crate::workspace::RunCtl,
 }
 
 #[async_trait]
@@ -35,8 +41,8 @@ pub trait Tool: Send + Sync {
     async fn approval(&self, _ctx: &ToolCtx, _args: &Value) -> Option<String> {
         None
     }
-    /// Whether the tool is usable by this role at all (e.g. media tools need
-    /// a matching engine).
+    /// Whether the tool is usable at all (e.g. media tools need a matching
+    /// engine).
     async fn available(&self, _ctx: &ToolCtx) -> bool {
         true
     }
@@ -48,7 +54,8 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
     v.extend(fs::tools());
     v.extend(shell::tools());
     v.extend(board::tools());
-    v.extend(team::tools());
+    v.extend(skills::tools());
+    v.extend(delegate::tools());
     v.extend(envs::tools());
     v.extend(state::tools());
     v.extend(media::tools());
@@ -58,27 +65,37 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
 pub const GROUPS: &[(&str, &str)] = &[
     ("fs", "Read, write, edit, search, move and delete workspace files"),
     ("shell", "Run shell commands in an environment"),
-    ("checklist", "Maintain a personal step-by-step checklist"),
-    ("board", "Read and update the shared task board"),
-    ("team", "Define roles, spawn agents, assign tasks, message agents"),
-    ("env", "List, define, start and stop environments"),
-    ("state", "Read/write the structured world state and roll dice"),
-    ("media", "Text-to-speech and image generation through capability engines"),
+    ("checklist", "Maintain a step-by-step checklist"),
+    ("tasks", "Workspace task list that persists across conversations"),
+    ("core", "Load skills and list engines"),
+    ("delegate", "Hand a task to a fresh-context helper"),
+    ("env", "Define, start, stop and rebuild environments"),
+    ("state", "Structured world state and dice"),
+    ("media", "Text-to-speech and image generation"),
+    ("skills", "Save new skills"),
 ];
 
-fn role_allows(role: &Role, tool: &dyn Tool) -> bool {
-    // Everyone gets the checklist: it is how KodoKuru keeps agents on track.
-    if tool.group() == "checklist" {
-        return true;
-    }
-    role.tools.iter().any(|t| t == "*" || t == tool.group() || t == tool.name())
-}
+/// Groups the main agent always has.
+pub const MAIN_BASE: &[&str] = &["fs", "shell", "checklist", "tasks", "core", "delegate"];
+/// Groups a helper always has (helpers can't delegate further).
+pub const HELPER_BASE: &[&str] = &["fs", "shell", "checklist", "core"];
+/// Tools an independent reviewer may use: look and run, but not change files.
+pub const REVIEWER_TOOLS: &[&str] =
+    &["list_files", "read_file", "search_text", "run_command", "use_skill", "update_checklist", "state_get", "env_list"];
 
-/// Tools available to an agent with this role.
-pub async fn for_role(ctx: &ToolCtx) -> Vec<Arc<dyn Tool>> {
+/// Tools available given the unlocked groups, optionally restricted to names.
+pub async fn available(ctx: &ToolCtx, groups: &std::collections::BTreeSet<String>, only: Option<&[&str]>) -> Vec<Arc<dyn Tool>> {
     let mut out = Vec::new();
     for t in all() {
-        if role_allows(&ctx.role, t.as_ref()) && t.available(ctx).await {
+        if !groups.contains(t.group()) {
+            continue;
+        }
+        if let Some(only) = only {
+            if !only.contains(&t.name()) {
+                continue;
+            }
+        }
+        if t.available(ctx).await {
             out.push(t);
         }
     }
@@ -148,15 +165,11 @@ pub(crate) fn str_list(args: &Value, key: &str) -> Vec<String> {
     }
 }
 
-/// Capability engines of a kind this role may use.
-pub(crate) async fn role_engines(ctx: &ToolCtx, kind: EngineKind) -> Vec<kk_core::EngineConfig> {
+/// Engines of a kind the workspace may use.
+pub(crate) async fn engines_of_kind(ctx: &ToolCtx, kind: EngineKind) -> Vec<kk_core::EngineConfig> {
     let engines = ctx.ws.rt.engines().await;
     let settings = ctx.ws.settings();
-    engines
-        .engines
-        .into_iter()
-        .filter(|e| e.kind == kind && ctx.role.engines.iter().any(|r| r == &e.id) && settings.engine_allowed(&e.id))
-        .collect()
+    engines.engines.into_iter().filter(|e| e.kind == kind && settings.engine_allowed(&e.id)).collect()
 }
 
 #[cfg(test)]
