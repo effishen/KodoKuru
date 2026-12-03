@@ -17,7 +17,7 @@ pub const BASE: &str = r#"You are an agent in KodoKuru, a workspace where AI age
 7. **Finish properly.** End with a short report: what you did, how you verified it (commands/results), and anything left open. No filler.
 
 ## Conventions
-- File paths are relative to the workspace files folder. Inside VM environments the same folder is mounted at `/workspace`.
+- File paths are relative to the workspace files folder. Inside VM environments the same folder is mounted at `/workspace`. The workspace's read-only inputs (material the user provides) are at `/inputs` in VMs and readable with the file tools as `/inputs/...`.
 - `[KodoKuru]` messages come from the harness itself (reminders, checks, review findings); treat them as instructions about the current task.
 - Tool results can be long; read only what you need (use offsets, search, or `head`/`tail`).
 - Prefer small, reversible steps. Don't delete or overwrite work you didn't create without a reason.
@@ -68,7 +68,15 @@ pub fn system_prompt(p: &PromptInput) -> String {
         s.push('\n');
     }
     s.push_str("\n## Environments\n");
-    if p.envs.is_empty() {
+    let vm_only = p.manifest.settings.vm_only;
+    let has_vm = p.envs.iter().any(|e| matches!(e.kind, kk_core::EnvKind::Lima));
+    if vm_only && !has_vm {
+        s.push_str(
+            "Commands in this workspace run only inside its own VMs, and none exist yet. You can read and write the \
+             workspace files now. When the work needs commands, load the `environments` skill and propose the VMs \
+             with `propose_environments` (usually while designing); the user approves them first.\n",
+        );
+    } else if p.envs.is_empty() {
         s.push_str("No command environments are defined; you can only use file tools.\n");
     } else {
         for e in p.envs {
@@ -86,6 +94,9 @@ pub fn system_prompt(p: &PromptInput) -> String {
             ));
         }
         s.push_str("VMs start automatically on the first command (this can take minutes the first time).\n");
+        if vm_only {
+            s.push_str("Commands run only inside these VMs, never on the KodoKuru machine.\n");
+        }
     }
     let available: Vec<&Skill> = p.catalog.iter().filter(|c| !p.preloaded.iter().any(|x| x.name == c.name)).collect();
     if !available.is_empty() {

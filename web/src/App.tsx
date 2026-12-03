@@ -79,7 +79,8 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   useEffect(() => {
     loadWs();
   }, [loadWs]);
-  const { health, connected } = useGlobalLive(onLocked, loadWs);
+  const { health, connected, vmChecked: vmLive } = useGlobalLive(onLocked, loadWs);
+  const vmChecked = vmLive === undefined ? app.vm_checked : vmLive;
   useEffect(() => {
     if (workspaces.length && (!wsId || !workspaces.some((w) => w.id === wsId))) setWsId(workspaces[0].id);
   }, [workspaces, wsId, setWsId]);
@@ -135,6 +136,11 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
             ))}
             {!health.length && <span className="muted small">No engines configured</span>}
           </div>
+          {vmChecked !== true && (
+            <button className="vm-hint" onClick={() => setSettings(true)}>
+              {vmChecked === false ? "VM check failed on this machine" : "VMs not checked on this machine"} · Settings → About
+            </button>
+          )}
           <div className="foot-actions">
             <button className="icon-btn" title="Settings" onClick={() => setSettings(true)}>
               <Gear />

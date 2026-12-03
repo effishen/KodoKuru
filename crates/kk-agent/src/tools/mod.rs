@@ -37,6 +37,10 @@ pub trait Tool: Send + Sync {
     fn group(&self) -> &'static str;
     fn description(&self) -> String;
     fn parameters(&self) -> Value;
+    /// Whether the user may edit the arguments on the approval card.
+    fn editable(&self) -> bool {
+        false
+    }
     /// Some(summary) if this call needs the user's approval first.
     async fn approval(&self, _ctx: &ToolCtx, _args: &Value) -> Option<String> {
         None

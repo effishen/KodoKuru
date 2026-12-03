@@ -34,7 +34,7 @@ HarnessyXO's "Workspace → Project/Chat" became "Workspace/Project → Agent": 
 |---|---|---|
 | **App** | `kodokuru` binary: server, web UI (embedded), built-in skills/templates/evals | Replace any time; never writes to its own folder |
 | **Home** | `kodokuru.toml`, `engines.toml`, `vault.json`, `skills/`, `templates/`, `evals/` (+ `evals/results/`), `machines/<id>.toml`, `workspaces/`, `logs/`, `run/` | Portable: copy to migrate |
-| **Cache** | Lima install, VM base images, downloads, Lima socket symlinks | Disposable |
+| **Cache** | Lima install, Ubuntu base images (Lima's download cache), short `LIMA_HOME` links, VM check scratch | Disposable: everything in it is downloaded or recreated |
 
 Per-machine settings (VM CPU limits, port overrides, TLS certificate) live in the home under `machines/<machine-id>`. The machine id is derived from `/etc/machine-id`, so a copied home picks the right settings on each machine and starts from defaults on a new one.
 
@@ -46,9 +46,10 @@ The home and workspaces carry a **schema version**. A newer KodoKuru upgrades ol
 <workspace>/
   workspace.toml   id, name, template, schema version, settings (policies, limits)
   kodokuru.db      event log + projections (SQLite, WAL)
-  files/           the project's files — mounted at /workspace in VMs
+  files/           the project's files — mounted read-write at /workspace in VMs
+  inputs/          material the agent may read but not change — read-only at /inputs
   skills/<name>/   SKILL.md for each skill used here (copied in, so the folder works anywhere)
-  envs/<name>/     env.toml recipe (+ lima/ instance with the VM disk when keep_disk)
+  envs/<name>/     env.toml recipe + lima/ (Lima's LIMA_HOME: the VM disk, its config and ssh key)
   attachments/
   .lock            held while open; prevents two KodoKuru processes sharing it
 ```
@@ -59,9 +60,25 @@ The home and workspaces carry a **schema version**. A newer KodoKuru upgrades ol
 - **Locked at start.** After a (re)start the engine is locked. The first web login decrypts the master key in memory, and queued agent work resumes. Logging out ends the browser session only; **Lock** forgets the key and pauses runs. Unattended auto-unlock was deliberately left out.
 - **First-run setup** needs a one-time code printed in the terminal, so nobody else on the LAN can claim the instance.
 - **Sessions:** HttpOnly + SameSite=Strict cookie. State-changing requests require an `X-KodoKuru` header (CSRF), and the WebSocket checks Origin. Login attempts back off after failures.
-- **HTTPS by default** with a per-machine self-signed certificate; its SHA-256 fingerprint is printed at startup.
+- **HTTPS by default**, TLS 1.3 only, with a per-machine self-signed certificate; its SHA-256 fingerprint is printed at startup.
 - **Agents never see secrets.** KodoKuru resolves `secret:<name>` itself when calling engines.
 - File tools are sandboxed to the workspace `files/` folder: `..`, absolute paths and symlink escapes are refused.
+
+## Cryptography: post-quantum where possible
+
+The rule is post-quantum protection wherever it is possible today, and saying plainly where it isn't.
+
+| What | Protection | Post-quantum? |
+|---|---|---|
+| Browser ↔ KodoKuru | TLS 1.3, key exchange **X25519MLKEM768** (X25519 + ML-KEM-768) preferred | Yes, for browsers that support it (Chrome 131+, Firefox 132+, Safari 26+). Older ones fall back to X25519, and Settings → Security shows which one *this* connection got. |
+| KodoKuru → engines, GitHub, Lima downloads | rustls with the same provider | Yes when the server supports ML-KEM; classical otherwise. Plain-HTTP engines on the network are flagged **unencrypted** in Settings → Engines. |
+| Vault (secrets) | XChaCha20-Poly1305 with a 256-bit master key; Argon2id-derived wrapping keys | Yes: symmetric 256-bit keys keep ~128-bit security against Grover's search. |
+| Recovery key | 260 random bits | Yes (was 160 bits; raised for the same reason). |
+| KodoKuru ↔ VMs | OpenSSH (Lima) over a local port; 9p shared folders over virtio | OpenSSH 9.x already defaults to the hybrid `sntrup761x25519-sha512` key exchange, and this traffic never leaves the machine. |
+| TLS certificate signature | ECDSA P-256 | No: browsers don't accept ML-DSA certificates yet. Signatures matter only at connection time, so recorded traffic stays safe. |
+| Session tokens, CSRF | random 256-bit values | Not applicable (no public-key crypto). |
+
+Implementation: every TLS connection goes through rustls with the aws-lc-rs backend (`kk_core::crypto`), installed as the process default before any client or server is built; `ring` is no longer a dependency. Tests handshake a client against the real server configuration and check that an ML-KEM-capable client gets `X25519MLKEM768` over TLS 1.3, and that an X25519-only client still connects and is reported as classical.
 
 ## Engines
 
@@ -119,26 +136,47 @@ The UI shows each helper's transcript inline under its `delegate` call.
 
 ## Environments
 
+Commands run inside **VMs that belong to the workspace**; by default a workspace is *VM-only* (`vm_only = true`), so nothing runs on the KodoKuru machine itself. The KodoKuru machine is already a VM on Proxmox, so workspace VMs are one level of nested virtualization (Proxmox → KodoKuru VM → workspace VMs); there is deliberately no extra "generic VM" layer, since a third level is unsupported and slow.
+
+**How VMs come to exist.** Templates don't predefine VMs. While designing, the agent loads the `environments` skill and calls `propose_environments`: per VM a name, a purpose the user can judge, CPUs, memory, disk, a provision script and optional `local_dirs`. The proposal is checked against the machine first (CPUs per VM, total memory leaving 4 GiB for the host). The user sees an approval card where they can edit sizes and the script, then approve or reject with a note. On approval KodoKuru writes the recipes, sets the default VM, turns on VM-only mode, and creates and starts the VMs; the tool result tells the agent exactly what was created, including the user's edits. (`env_policy = "auto"` skips the card.)
+
 The `Environment` trait has three implementations:
+- `lima`: a Lima VM (QEMU/KVM) driven through `limactl`;
+- `host`: commands on the KodoKuru machine; refused in VM-only workspaces, otherwise always needs approval;
 - `none`: file tools only.
-- `host`: commands on the KodoKuru machine in `files/`. Unisolated; approval required.
-- `lima`: a Lima VM (QEMU/KVM on Linux) driven through `limactl`.
 
-For Lima:
-- The **recipe** (`env.toml`: image, CPUs, memory, disk, provision script) lives in the workspace, so the VM can always be rebuilt.
-- With `keep_disk = true` the instance directory (disk included) lives in `envs/<name>/lima/`, so the exact VM state travels with the workspace. `LIMA_HOME` points to a short symlink in the cache because unix socket paths must stay short.
-- On every start the shared-folder mount is re-pointed at the current `files/` path (`limactl edit --set`), so a workspace copied to another machine keeps working.
-- Commands run as `limactl shell --workdir /workspace/... bash -lc …` with a guest-side `timeout` plus a host-side safety timeout. The whole process group is killed on timeout or stop.
-- The first command auto-starts the VM; progress streams to the UI.
+**Files are shared, never copied.**
+- `files/` is mounted read-write at `/workspace`, `inputs/` read-only at `/inputs` (Lima's default 9p mount on QEMU). Edits on either side are visible on the other at once.
+- The agent's file tools use the same paths: `/workspace/...` or relative for files, `/inputs/...` for read-only reads.
+- Shared folders are slow for thousands of small files, so a recipe can list `local_dirs` (`node_modules`, `target`, `.venv`). Each becomes a symlink in `files/` to `/var/lib/kodokuru-local/<dir>` on the VM's own disk. The link dangles on the host, which only means build output stays in the VM.
 
-`kodokuru doctor [--fix]` checks KVM access, QEMU, `qemu-img`, the SFTP server (needed for shared folders), ssh, non-root, and Lima. Missing apt packages can be installed after confirmation, and Lima can be downloaded into the cache with SHA-256 verification against the official `SHA256SUMS`.
+**Portability: the home folder holds everything.**
+- Each VM's Lima data lives in `envs/<name>/lima/`, used as `LIMA_HOME`: the disk, Lima's config and the ssh key the VM trusts.
+- Unix socket paths must stay short, so `LIMA_HOME` is reached through a link in the cache named after a hash of the folder's path; a moved workspace simply gets a new link.
+- Lima's image downloads go to the KodoKuru cache (`XDG_CACHE_HOME`), not `~/.cache`.
+- On every start the mounts are re-pointed at the workspace's current location (`limactl edit --set`).
+- `kodokuru stop` shuts all VMs down cleanly (in parallel, forcing after 2 minutes) and flushes the databases, so the home folder can be copied to another Ubuntu machine as is.
+- A test with the real Lima 2.2.1 creates a VM definition, moves the workspace and checks that Lima finds the VM at the new path with its mounts following.
+
+**Running commands.** `limactl shell --workdir /workspace/... bash -lc …` with a guest-side `timeout` plus a host-side safety timeout; the process group is killed on timeout or stop. The first command auto-starts a stopped VM; progress streams to the UI.
+
+**VM check.** The setup wizard (and Settings → About) runs a check:
+1. prerequisites;
+2. Lima;
+3. boot a throwaway Ubuntu VM in the cache;
+4. write through `/workspace`, read `/inputs`, and confirm `/inputs` is read-only;
+5. delete the VM.
+
+The base image stays cached for the first real VM. The result is stored per machine (`machines/<id>/vm-check.json`), so a home folder moved to a new machine shows "not checked" there.
+
+`kodokuru doctor [--fix]` checks KVM access, QEMU, `qemu-img`, the SFTP server, ssh, non-root, and Lima. Missing apt packages can be installed after confirmation, and Lima can be downloaded into the cache with SHA-256 verification against the official `SHA256SUMS`.
 
 ## Process model and updates
 
 - `kodokuru.sh` (repo root) is the launcher for source checkouts. It does `git pull --ff-only` (and re-execs itself if it changed), installs system packages via sudo/apt (build tools, QEMU, ssh, SFTP server), handles the `kvm` group (re-running under `sg kvm`), installs Rust via rustup and Node 22 into the cache (SHA-256 verified) when missing, rebuilds the web UI and binary when sources changed, then execs `kodokuru` with the original arguments. It reads but never consumes options; `--no-update` and `--no-doctor` are global flags of the binary, so they pass through to any subcommand.
 - `kodokuru start` runs the update check, then the prerequisite check (interactive prompts need a terminal), then re-launches itself detached (`setsid`) and waits until the port answers. `--foreground` is for development and systemd.
 - Updates come from GitHub releases (`kodokuru-<arch>-linux.tar.gz` + `.sha256`). The binary is verified, swapped atomically (previous kept as `kodokuru.prev`), and KodoKuru re-execs. Updates apply only at start; a restart doesn't lose work. Source builds skip the check.
-- SIGTERM/SIGINT pause runs without marking them stopped, so they resume next start.
+- SIGTERM/SIGINT pause runs without marking them stopped, so they resume next start, then stop the workspace VMs cleanly.
 
 ## Web UI
 
@@ -148,12 +186,14 @@ React + TypeScript, built by Vite and embedded in the binary (`rust-embed`). It'
 
 Built and tested:
 - **Unit tests:** vault, sandboxing, parsing, context rebuilding.
-- **Integration tests against a scripted mock engine:** checklist nudge, skill loading and tool unlocking, parallel helpers, reviewer FAIL then PASS, resume after a crash, locked runtime, an eval suite end to end.
+- **Integration tests against a scripted mock engine:** checklist nudge, skill loading and tool unlocking, parallel helpers, reviewer FAIL then PASS, resume after a crash, locked runtime, an eval suite end to end, and VM proposals (refused before any VM exists, edited on the card, created and started with a fake `limactl`, used for commands, stopped on shutdown), the memory budget, and read-only `/inputs`.
+- **TLS:** post-quantum handshake against the real server config; real Chrome negotiates `X25519MLKEM768` over TLS 1.3 with a running KodoKuru.
 - **End-to-end:** setup, login, lock and recovery over HTTPS, and UI flows in headless Chrome.
-- **Lima:** create/edit commands checked against Lima 2.2.1.
+- **Lima:** create/edit/list/delete with the real Lima 2.2.1, including a workspace moved to another path.
 
 Not yet verified or not built:
-- Booting Lima VMs on real KVM (needs the Proxmox guest with nested virtualization).
+- Booting Lima VMs on real KVM (needs the Proxmox guest with nested virtualization): the VM check and the first real proposal will be the first boots.
+- The static musl release build with aws-lc-rs (CI builds it; not built locally).
 - Network isolation for VMs (`network = false` is recorded but **not enforced**).
 - Checkpoints / rewind (restore files, conversation and memory to an earlier point).
 - Long-term memory across tasks, beyond the task ledger and compaction.

@@ -18,11 +18,27 @@ pub fn tools() -> Vec<Arc<dyn Tool>> {
 /// default, or the only one that can run commands.
 pub(crate) fn pick_env(ctx: &ToolCtx, explicit: Option<&str>) -> Result<String> {
     let recipes = ctx.ws.env_recipes()?;
-    let runnable: Vec<_> = recipes.iter().filter(|r| r.kind != EnvKind::None).collect();
+    let vm_only = ctx.ws.settings().vm_only;
+    let usable = |k: EnvKind| if vm_only { k == EnvKind::Lima } else { k != EnvKind::None };
+    let runnable: Vec<_> = recipes.iter().filter(|r| usable(r.kind)).collect();
+    if vm_only && runnable.is_empty() {
+        bail!(
+            "this workspace runs commands only inside its VMs, and it has none yet. Load the `environments` skill and \
+             propose the VMs this work needs with propose_environments; the user approves them"
+        );
+    }
     let wanted = explicit.map(str::to_string).or_else(|| ctx.ws.settings().default_environment.clone());
     if let Some(w) = wanted {
-        if recipes.iter().any(|r| r.name == w) {
-            return Ok(w);
+        if let Some(r) = recipes.iter().find(|r| r.name == w) {
+            if usable(r.kind) {
+                return Ok(w);
+            }
+            if explicit.is_some() {
+                bail!(
+                    "this workspace runs commands only inside its VMs; `{w}` is not a VM. Use one of: {}",
+                    runnable.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ")
+                );
+            }
         }
         if explicit.is_some() {
             bail!(
@@ -33,7 +49,7 @@ pub(crate) fn pick_env(ctx: &ToolCtx, explicit: Option<&str>) -> Result<String> 
     }
     match runnable.as_slice() {
         [one] => Ok(one.name.clone()),
-        [] => bail!("this workspace has no environment that can run commands; ask the lead (or the user) to define one with env_define"),
+        [] => bail!("this workspace has no environment that can run commands; load the `environments` skill and propose one with propose_environments"),
         many => bail!(
             "several environments exist ({}); pass `environment`",
             many.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ")

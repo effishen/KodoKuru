@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api } from "../api";
 import { Logo } from "./Icons";
+import { VmCheck } from "./VmCheck";
 
 function Shell({ title, subtitle, children }: { title: string; subtitle?: string; children: React.ReactNode }) {
   return (
@@ -26,6 +27,22 @@ export function Setup({ onDone }: { onDone: () => void }) {
   const [err, setErr] = useState<string | null>(null);
   const [recovery, setRecovery] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [vmStep, setVmStep] = useState(false);
+
+  if (vmStep) {
+    return (
+      <Shell
+        title="Check that VMs work here"
+        subtitle="Each workspace runs its commands inside its own VMs. Check now that this machine can run them, so a problem shows up before an agent needs one. It takes a few minutes the first time."
+      >
+        <VmCheck compact />
+        <button className="btn ghost wide" onClick={onDone}>
+          Continue to KodoKuru
+        </button>
+        <p className="muted small">You can run the check again any time in Settings → About.</p>
+      </Shell>
+    );
+  }
 
   if (recovery) {
     return (
@@ -37,7 +54,7 @@ export function Setup({ onDone }: { onDone: () => void }) {
         <label className="check">
           <input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} /> I have stored this key somewhere safe
         </label>
-        <button className="btn primary wide" disabled={!saved} onClick={onDone}>
+        <button className="btn primary wide" disabled={!saved} onClick={() => setVmStep(true)}>
           Continue
         </button>
       </Shell>

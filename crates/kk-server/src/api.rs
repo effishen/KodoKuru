@@ -49,7 +49,11 @@ fn logged_in(st: &AppState, token: String, extra: Value) -> Response {
 
 // ------------------------------------------------------------------ auth
 
-pub async fn get_state(State(st): State<AppState>, headers: HeaderMap) -> Json<Value> {
+pub async fn get_state(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    tls: Option<axum::Extension<crate::tls::TlsInfo>>,
+) -> Json<Value> {
     Json(json!({
         "version": VERSION,
         "setup_required": !st.rt.vault_exists(),
@@ -57,6 +61,9 @@ pub async fn get_state(State(st): State<AppState>, headers: HeaderMap) -> Json<V
         "authenticated": st.sessions.check(&headers).is_some(),
         "home": st.rt.home.root,
         "machine": st.rt.home.machine.hostname,
+        "vm_checked": st.rt.vm_check_result().map(|r| r.ok),
+        // This browser connection: null when serving plain HTTP (--no-tls).
+        "tls": tls.map(|t| t.0),
     }))
 }
 
@@ -351,6 +358,26 @@ pub async fn doctor(State(st): State<AppState>, _a: Authed) -> R {
     Ok(Json(json!({"report": report, "vm_ready": report.vm_ready()})))
 }
 
+pub async fn get_vm_check(State(st): State<AppState>, _a: Authed) -> R {
+    Ok(Json(json!({
+        "running": st.rt.vm_check_running(),
+        "result": st.rt.vm_check_result(),
+        "log": st.rt.vm_check_log(),
+        "cpus": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
+        "memory_gib": kk_env::host_memory_gib(),
+    })))
+}
+
+pub async fn start_vm_check(State(st): State<AppState>, _a: Authed) -> R {
+    st.rt.start_vm_check()?;
+    Ok(Json(json!({"ok": true})))
+}
+
+pub async fn cancel_vm_check(State(st): State<AppState>, _a: Authed) -> R {
+    st.rt.cancel_vm_check();
+    Ok(Json(json!({"ok": true})))
+}
+
 // ----------------------------------------------------------- workspaces
 
 async fn agent_views(w: &Workspace) -> anyhow::Result<Vec<Value>> {
@@ -468,6 +495,9 @@ pub struct ApprovalReq {
     approved: bool,
     #[serde(default)]
     note: String,
+    /// Edited arguments (for tools whose cards are editable).
+    #[serde(default)]
+    arguments: Option<Value>,
 }
 
 pub async fn resolve_approval(
@@ -477,7 +507,7 @@ pub async fn resolve_approval(
     Json(r): Json<ApprovalReq>,
 ) -> R {
     let w = ws(&st, &id).await?;
-    w.resolve_approval(&apid, r.approved, &r.note)?;
+    w.resolve_approval(&apid, r.approved, &r.note, r.arguments)?;
     Ok(Json(json!({"ok": true})))
 }
 

@@ -44,7 +44,7 @@ impl WorkspaceDir {
             root = parent.join(&slug);
             n += 1;
         }
-        for d in ["files", "skills", "envs", "attachments"] {
+        for d in ["files", "inputs", "skills", "envs", "attachments"] {
             std::fs::create_dir_all(root.join(d))?;
         }
         let manifest = WorkspaceManifest {
@@ -79,7 +79,7 @@ impl WorkspaceDir {
         if manifest.schema_version > WORKSPACE_SCHEMA_VERSION {
             bail!("workspace {} was written by a newer KodoKuru", manifest.name);
         }
-        for d in ["files", "skills", "envs", "attachments"] {
+        for d in ["files", "inputs", "skills", "envs", "attachments"] {
             std::fs::create_dir_all(root.join(d))?;
         }
         let store = Store::open(&root.join("kodokuru.db"))?;
@@ -92,6 +92,11 @@ impl WorkspaceDir {
 
     pub fn files_dir(&self) -> PathBuf {
         self.root.join("files")
+    }
+    /// Read-only material for the work (a binary to analyse, data, specs).
+    /// Mounted read-only at `/inputs` in VMs.
+    pub fn inputs_dir(&self) -> PathBuf {
+        self.root.join("inputs")
     }
     pub fn envs_dir(&self) -> PathBuf {
         self.root.join("envs")
@@ -227,7 +232,10 @@ mod tests {
         assert!(ws.root.ends_with("my-app"));
         assert!(ws.skill("review").unwrap().is_some());
         assert_eq!(ws.skills().unwrap().len(), t.skills.len());
-        assert_eq!(ws.env_recipes().unwrap()[0].name, "dev");
+        // VMs are proposed by the agent and approved by the user, not predefined.
+        assert!(ws.env_recipes().unwrap().is_empty());
+        assert!(ws.manifest.settings.vm_only);
+        assert!(ws.inputs_dir().is_dir() && ws.files_dir().is_dir());
         // Second open while held fails.
         assert!(WorkspaceDir::open(&ws.root).is_err());
         let ws2 = WorkspaceDir::create(d.path(), "My App", &t, &roles).unwrap();

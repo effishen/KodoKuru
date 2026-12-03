@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, live } from "../api";
+import { VmCheck } from "./VmCheck";
 import type { AppState, EngineHealth, EvalCase, EvalReport, Skill, SkillReport, WorkspaceSettings } from "../types";
 
 type Tab = "engines" | "secrets" | "skills" | "evals" | "workspace" | "security" | "about";
@@ -27,7 +28,7 @@ export function Settings({ app, health, wsId, onClose }: { app: AppState; health
         {tab === "skills" && <Skills />}
         {tab === "evals" && <Evals health={health} />}
         {tab === "workspace" && wsId && <WorkspaceSettingsView wsId={wsId} />}
-        {tab === "security" && <Security />}
+        {tab === "security" && <Security app={app} />}
         {tab === "about" && <About app={app} />}
       </div>
     </div>
@@ -68,10 +69,20 @@ function Engines({ health }: { health: EngineHealth[] }) {
               <td>{e.status}</td>
               <td className="muted small">{e.capacity ? `${e.busy}/${e.capacity} busy` : ""}</td>
               <td className="muted small">{e.detail}</td>
+              <td className="small">
+                {e.transport === "plain" && <span className="pill warn" title="Prompts, code and replies cross the network unencrypted">unencrypted</span>}
+                {e.transport === "tls" && <span className="pill info" title="TLS; post-quantum key exchange when the server supports it">TLS</span>}
+              </td>
             </tr>
           ))}
         </tbody>
       </table>
+      {h.some((e) => e.transport === "plain") && (
+        <p className="small warn-text">
+          Engines marked <b>unencrypted</b> use plain HTTP over the network, so prompts, code and replies can be read on the way. Serve them over HTTPS (for
+          example behind a reverse proxy on the Mac) to get TLS, which KodoKuru negotiates with post-quantum key exchange when the server supports it.
+        </p>
+      )}
       <textarea className="code" value={raw} onChange={(e) => setRaw(e.target.value)} spellCheck={false} rows={22} />
       <div className="row-actions">
         <button className="btn primary" onClick={save}>
@@ -420,7 +431,7 @@ function WorkspaceSettingsView({ wsId }: { wsId: string }) {
   }, [wsId]);
   if (!s) return null;
   const set = (k: keyof WorkspaceSettings, v: any) => setS({ ...s, [k]: v });
-  const policy = (k: "command_policy" | "paid_engine_policy" | "skill_policy", label: string) => (
+  const policy = (k: "command_policy" | "paid_engine_policy" | "skill_policy" | "env_policy", label: string) => (
     <label>
       {label}
       <select value={s[k]} onChange={(e) => set(k, e.target.value)}>
@@ -442,6 +453,10 @@ function WorkspaceSettingsView({ wsId }: { wsId: string }) {
       <label>
         Reviewer skill <input value={s.reviewer_skill} onChange={(e) => set("reviewer_skill", e.target.value)} />
       </label>
+      <label className="check">
+        <input type="checkbox" checked={s.vm_only} onChange={(e) => set("vm_only", e.target.checked)} /> Run commands only inside this workspace's VMs
+      </label>
+      {policy("env_policy", "Creating the VMs the agent proposes")}
       {policy("command_policy", "Shell commands")}
       {policy("skill_policy", "Agent saving new skills")}
       {policy("paid_engine_policy", "Paid engines")}
@@ -473,12 +488,42 @@ function WorkspaceSettingsView({ wsId }: { wsId: string }) {
         </button>
         {msg && <span className="muted">{msg}</span>}
       </div>
-      <p className="muted small">Folder: {root}</p>
+      <p className="muted small">
+        Folder: {root}. Everything about this workspace lives here, VM disks included; put material the agent may read but not change in its{" "}
+        <code>inputs</code> folder (read-only at <code>/inputs</code> in VMs). To move KodoKuru to another machine, stop it (which shuts the VMs down) and copy
+        the whole home folder.
+      </p>
     </div>
   );
 }
 
-function Security() {
+function ConnectionSecurity({ app }: { app: AppState }) {
+  const t = app.tls;
+  return (
+    <div className={`conn-sec ${t?.post_quantum ? "ok" : "warn"}`}>
+      <h3>This connection</h3>
+      {!t ? (
+        <p className="small">Not encrypted: KodoKuru is serving plain HTTP (started with --no-tls).</p>
+      ) : t.post_quantum ? (
+        <p className="small">
+          Post-quantum protected: {t.version.replace("TLSv1_3", "TLS 1.3")} with the hybrid key exchange <code>{t.key_exchange}</code> (X25519 + ML-KEM-768). Traffic
+          recorded today can't be decrypted later by a quantum computer.
+        </p>
+      ) : (
+        <p className="small">
+          Classical only: your browser negotiated <code>{t.key_exchange || "unknown"}</code>. KodoKuru offers post-quantum key exchange, but this browser doesn't
+          support it; update it (Chrome 131+, Firefox 132+, Safari 26+) for post-quantum protection.
+        </p>
+      )}
+      <p className="muted small">
+        Secrets in the vault use 256-bit keys (XChaCha20-Poly1305, Argon2id), which quantum computers don't meaningfully weaken. The certificate's signature is
+        still classical because browsers don't accept post-quantum certificates yet.
+      </p>
+    </div>
+  );
+}
+
+function Security({ app }: { app: AppState }) {
   const [cur, setCur] = useState("");
   const [nw, setNw] = useState("");
   const [pw, setPw] = useState("");
@@ -486,6 +531,7 @@ function Security() {
   const [key, setKey] = useState<string | null>(null);
   return (
     <div className="form">
+      <ConnectionSecurity app={app} />
       <h3>Change password</h3>
       <label>
         Current password <input type="password" value={cur} onChange={(e) => setCur(e.target.value)} />
@@ -526,6 +572,8 @@ function About({ app }: { app: AppState }) {
         KodoKuru <b>{app.version}</b> on <b>{app.machine}</b>
       </p>
       <p className="muted small">Home: {app.home}</p>
+      <h3>VM check</h3>
+      <VmCheck />
       <h3>VM prerequisites</h3>
       {doc && (
         <table className="health">

@@ -3,6 +3,7 @@
 
 pub mod builtin;
 pub mod config;
+pub mod crypto;
 pub mod eval;
 pub mod event;
 pub mod skill;

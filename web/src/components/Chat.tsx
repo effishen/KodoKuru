@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import type { Stream } from "../hooks";
-import type { AgentInfo, KEvent, RunState, ToolCall, WorkspaceDetail } from "../types";
+import type { AgentInfo, KEvent, ProposedEnv, RunState, ToolCall, WorkspaceDetail } from "../types";
 import { Brain, Chevron, Send, StopIcon, Tool, Users } from "./Icons";
 
 type Ctx = {
@@ -64,6 +64,8 @@ function toolSummary(c: ToolCall): string {
       return `${(a.items ?? []).length} items`;
     case "delegate":
       return a.title ?? "";
+    case "propose_environments":
+      return (a.environments ?? []).map((e: any) => e.name).join(", ");
     case "use_skill":
       return a.name ?? "";
     case "save_skill":
@@ -95,11 +97,12 @@ const TOOL_LABEL: Record<string, string> = {
   board_update: "Updated board",
   board_create: "Added task",
   board_list: "Checked board",
-  list_agents: "Listed agents",
   list_engines: "Listed engines",
-  list_roles: "Listed roles",
-  read_transcript: "Read transcript",
+  propose_environments: "Proposed VMs",
+  env_define: "Defined environment",
+  env_list: "Checked environments",
   env_start: "Started environment",
+  env_stop: "Stopped environment",
   text_to_speech: "Generated speech",
   generate_image: "Generated image",
   state_get: "Read state",
@@ -199,30 +202,99 @@ function Collapsible({ title, children, className }: { title: React.ReactNode; c
 function ApprovalCard({ ev, pending, wsId, resolved }: { ev: Extract<KEvent, { type: "approval_requested" }>; pending: boolean; wsId: string; resolved?: Extract<KEvent, { type: "approval_resolved" }> }) {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const proposal = ev.tool === "propose_environments" ? parseProposal(resolved?.arguments || ev.arguments) : null;
+  const [draft, setDraft] = useState<ProposedEnv[] | null>(proposal?.environments ?? null);
   const act = async (approved: boolean) => {
     setBusy(true);
+    setErr(null);
     try {
-      await api.post(`/workspaces/${wsId}/approvals/${ev.approval_id}`, { approved, note });
+      const body: any = { approved, note };
+      if (approved && proposal && draft) body.arguments = { ...proposal, environments: draft };
+      await api.post(`/workspaces/${wsId}/approvals/${ev.approval_id}`, body);
+    } catch (e: any) {
+      setErr(e.message);
     } finally {
       setBusy(false);
     }
   };
   return (
     <div className={`approval ${pending ? "pending" : ""}`}>
-      <div className="approval-title">{pending ? "Approval needed" : resolved?.approved ? "Approved" : "Not approved"}</div>
-      <div className="approval-summary">{ev.summary}</div>
+      <div className="approval-title">{pending ? (proposal ? "The agent proposes VMs for this workspace" : "Approval needed") : resolved?.approved ? "Approved" : "Not approved"}</div>
+      {proposal && draft ? (
+        <ProposalEditor envs={draft} onChange={pending ? setDraft : undefined} />
+      ) : (
+        <div className="approval-summary">{ev.summary}</div>
+      )}
+      {pending && proposal && <p className="muted small">Approved VMs are created and started inside this workspace's folder, and commands then run only inside them. The first VM takes a few minutes (it downloads Ubuntu once).</p>}
       {pending && (
         <div className="approval-actions">
           <input placeholder="Optional note to the agent" value={note} onChange={(e) => setNote(e.target.value)} />
           <button className="btn primary" disabled={busy} onClick={() => act(true)}>
-            Approve
+            {proposal ? `Create ${draft?.length === 1 ? "VM" : "VMs"}` : "Approve"}
           </button>
           <button className="btn ghost" disabled={busy} onClick={() => act(false)}>
-            Deny
+            {proposal ? "Reject" : "Deny"}
           </button>
         </div>
       )}
+      {err && <div className="error small">{err}</div>}
       {resolved?.note && <div className="muted small">Note: {resolved.note}</div>}
+    </div>
+  );
+}
+
+function parseProposal(args: string): { environments: ProposedEnv[]; [k: string]: unknown } | null {
+  try {
+    const v = JSON.parse(args);
+    return v && Array.isArray(v.environments) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The VMs of a proposal; editable while the card is pending. */
+function ProposalEditor({ envs, onChange }: { envs: ProposedEnv[]; onChange?: (e: ProposedEnv[]) => void }) {
+  const set = (i: number, patch: Partial<ProposedEnv>) => onChange?.(envs.map((e, j) => (j === i ? { ...e, ...patch } : e)));
+  const ro = !onChange;
+  return (
+    <div className="proposal">
+      {envs.map((e, i) => (
+        <div className="proposal-vm" key={i}>
+          <div className="proposal-head">
+            <b>{e.name}</b>
+            <span className="muted small">{e.image || "Ubuntu LTS"}</span>
+            {onChange && envs.length > 1 && (
+              <button className="btn ghost small" onClick={() => onChange(envs.filter((_, j) => j !== i))}>
+                Remove
+              </button>
+            )}
+          </div>
+          <div className="proposal-purpose">{e.purpose}</div>
+          <div className="proposal-sizes">
+            <label>
+              CPUs <input type="number" min={1} disabled={ro} value={e.cpus} onChange={(x) => set(i, { cpus: Math.max(1, Number(x.target.value) || 1) })} />
+            </label>
+            <label>
+              Memory <input disabled={ro} value={e.memory} onChange={(x) => set(i, { memory: x.target.value })} />
+            </label>
+            <label>
+              Disk <input disabled={ro} value={e.disk} onChange={(x) => set(i, { disk: x.target.value })} />
+            </label>
+          </div>
+          {!!e.local_dirs?.length && (
+            <div className="muted small">
+              Kept on the VM's own disk for speed: {e.local_dirs.map((d) => <code key={d}>{d}</code>).reduce((a: any, b: any) => [a, ", ", b] as any)}
+            </div>
+          )}
+          {e.provision && (
+            <details className="proposal-provision">
+              <summary className="small">Setup script</summary>
+              <textarea disabled={ro} rows={Math.min(12, e.provision.split("\n").length + 1)} value={e.provision} onChange={(x) => set(i, { provision: x.target.value })} />
+            </details>
+          )}
+        </div>
+      ))}
     </div>
   );
 }

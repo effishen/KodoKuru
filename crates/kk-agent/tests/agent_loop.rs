@@ -203,11 +203,12 @@ async fn skills_load_on_demand_and_unlock_tools() {
             _ => None,
         })
         .collect();
-    assert!(results[0].contains("Skill `environments` loaded") && results[0].contains("Recipes make VMs reproducible"));
+    assert!(results[0].contains("Skill `environments` loaded") && results[0].contains("Proposing VMs"));
     assert!(results[1].contains("already loaded"));
     let log = s.log.lock().unwrap();
     assert!(!tool_names(&log[0].1).contains(&"env_define".to_string()));
     assert!(tool_names(&log[1].1).contains(&"env_define".to_string()), "loading the skill unlocks env tools");
+    assert!(tool_names(&log[1].1).contains(&"propose_environments".to_string()));
     let usage = ws.store().skill_usage().unwrap();
     assert_eq!(usage[0].0, "environments");
 }
@@ -321,7 +322,9 @@ async fn saving_a_skill_waits_for_approval() {
     wait_for(|| !ws.pending_approvals().is_empty()).await;
     let ap = ws.pending_approvals()[0]["approval_id"].as_str().unwrap().to_string();
     assert!(ws.skills().unwrap().iter().all(|s| s.name != "release-checklist"));
-    ws.resolve_approval(&ap, true, "").unwrap();
+    // This card is not editable: edited arguments are refused, the card stays.
+    assert!(ws.resolve_approval(&ap, true, "", Some(json!({"name": "other"}))).is_err());
+    ws.resolve_approval(&ap, true, "", None).unwrap();
     wait_idle(&ws, &main.id, 1).await;
     let saved = ws.skills().unwrap().into_iter().find(|s| s.name == "release-checklist").unwrap();
     assert!(saved.body.contains("CHANGELOG"));
@@ -406,4 +409,140 @@ async fn eval_runner_measures_and_reports() {
     assert_eq!(saved[0].id, report.id);
     // Eval workspaces don't show up among the user's workspaces.
     assert!(rt.workspaces().await.is_empty());
+}
+
+/// A stand-in for limactl: keeps instance state in a file under LIMA_HOME
+/// and runs `shell` commands locally (except the local_dirs setup, which
+/// would need root).
+const FAKE_LIMACTL: &str = r#"#!/bin/bash
+state="$LIMA_HOME/fake-state"
+echo "$*" >> "$LIMA_HOME/calls.log"
+case "$1" in
+  list) if [ -f "$state" ]; then echo "{\"name\":\"$LIMA_INSTANCE\",\"status\":\"$(cat "$state")\"}"; fi ;;
+  create) echo Stopped > "$state" ;;
+  edit) ;;
+  start) echo Running > "$state" ;;
+  stop) echo Stopped > "$state" ;;
+  delete) rm -f "$state" ;;
+  shell)
+    if [[ "$*" == *kodokuru-local* ]]; then exit 0; fi
+    while [ "$1" != "--" ]; do shift; done; shift
+    exec "$@" ;;
+esac
+"#;
+
+#[tokio::test]
+async fn proposed_vms_are_approved_edited_created_and_used() {
+    let s = script(
+        vec![
+            tool_call("run_command", json!({"command": "echo too-early"})),
+            tool_call("use_skill", json!({"name": "environments"})),
+            tool_call(
+                "propose_environments",
+                json!({"environments": [{"name": "dev", "purpose": "Build and test the CLI.", "cpus": 1, "memory": "1GiB", "disk": "20GiB",
+                        "provision": "apt-get install -y build-essential", "local_dirs": ["target"]}]}),
+            ),
+            tool_call("run_command", json!({"command": "echo inside-the-vm"})),
+            text("VM ready and working."),
+        ],
+        vec![],
+    );
+    let (d, rt) = setup(s.clone(), 1).await;
+    // Fake Lima in the managed location in the cache (PATH has none).
+    let bin = kk_env::lima::managed_dir(&d.path().join("cache")).join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("limactl"), FAKE_LIMACTL).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(bin.join("limactl"), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let ws = rt.create_workspace("VMs", "software-dev").await.unwrap();
+    assert!(ws.settings().vm_only, "workspaces are VM-only by default");
+    assert!(ws.env_recipes().unwrap().is_empty(), "templates don't predefine VMs any more");
+    let main = ws.main_agent().unwrap();
+    ws.send_user_message("build a CLI").unwrap();
+
+    // Wait for the proposal card, then approve it with a change.
+    let mut ap = None;
+    for _ in 0..100 {
+        if let Some(a) = ws.pending_approvals().first() {
+            ap = Some(a["approval_id"].as_str().unwrap().to_string());
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let ap = ap.expect("proposal waits for approval");
+    let edited = json!({"environments": [{"name": "dev", "purpose": "Build and test the CLI.", "cpus": 1, "memory": "2GiB", "disk": "20GiB",
+                        "provision": "apt-get install -y build-essential", "local_dirs": ["target"]}]});
+    ws.resolve_approval(&ap, true, "a bit more memory", Some(edited)).unwrap();
+    wait_idle(&ws, &main.id, 1).await;
+
+    let results: Vec<String> = ws
+        .store()
+        .agent_events(&main.id, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.kind {
+            EventKind::ToolResult { output, .. } => Some(output),
+            _ => None,
+        })
+        .collect();
+    assert!(results[0].contains("only inside its VMs") && results[0].contains("propose_environments"), "{}", results[0]);
+    assert!(results[2].contains("The user edited the arguments") && results[2].contains("2GiB"), "{}", results[2]);
+    assert!(results[2].contains("a bit more memory"));
+    assert!(results[2].contains("`dev`: running") && results[2].contains("only inside these VMs"), "{}", results[2]);
+    assert!(results[3].contains("inside-the-vm"), "command ran in the VM: {}", results[3]);
+
+    // The recipe is the edited one; the workspace now uses it.
+    let r = &ws.env_recipes().unwrap()[0];
+    assert_eq!((r.name.as_str(), r.memory.as_str()), ("dev", "2GiB"));
+    assert_eq!(ws.settings().default_environment.as_deref(), Some("dev"));
+    let calls = std::fs::read_to_string(ws.root().join("envs/dev/lima/calls.log")).unwrap();
+    assert!(calls.contains("create") && calls.contains("--memory=2"), "{calls}");
+    assert!(calls.contains("/inputs"), "inputs mounted: {calls}");
+    // local_dirs: a symlink into the VM's own disk.
+    let link = std::fs::read_link(ws.files_dir().join("target")).unwrap();
+    assert_eq!(link, std::path::PathBuf::from("/var/lib/kodokuru-local/target"));
+    // Shutdown stops the VM so the folder can be copied.
+    rt.shutdown().await;
+    assert_eq!(std::fs::read_to_string(ws.root().join("envs/dev/lima/fake-state")).unwrap().trim(), "Stopped");
+}
+
+#[tokio::test]
+async fn inputs_are_read_only_and_vm_budget_is_enforced() {
+    let s = script(
+        vec![
+            tool_call("read_file", json!({"path": "/inputs/sample.bin.txt"})),
+            tool_call("write_file", json!({"path": "/inputs/new.txt", "content": "x"})),
+            tool_call("list_files", json!({"path": "/inputs"})),
+            tool_call("use_skill", json!({"name": "environments"})),
+            tool_call(
+                "propose_environments",
+                json!({"environments": [{"name": "huge", "purpose": "Too big.", "cpus": 1, "memory": "4096GiB", "disk": "20GiB"}]}),
+            ),
+            text("Done."),
+        ],
+        vec![],
+    );
+    let (_d, rt) = setup(s, 1).await;
+    let ws = rt.create_workspace("Inputs", "reverse-engineering").await.unwrap();
+    std::fs::write(ws.inputs_dir().join("sample.bin.txt"), "MAGIC 1234").unwrap();
+    let main = ws.main_agent().unwrap();
+    ws.send_user_message("look at the sample").unwrap();
+    wait_idle(&ws, &main.id, 1).await;
+    let results: Vec<String> = ws
+        .store()
+        .agent_events(&main.id, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.kind {
+            EventKind::ToolResult { output, .. } => Some(output),
+            _ => None,
+        })
+        .collect();
+    assert!(results[0].contains("MAGIC 1234"), "{}", results[0]);
+    assert!(results[1].contains("read-only"), "{}", results[1]);
+    assert!(!ws.inputs_dir().join("new.txt").exists());
+    assert!(results[2].contains("sample.bin.txt"), "{}", results[2]);
+    assert!(results[4].contains("this machine has") && ws.pending_approvals().is_empty(), "{}", results[4]);
+    assert!(ws.env_recipes().unwrap().is_empty());
 }

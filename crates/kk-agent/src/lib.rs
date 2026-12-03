@@ -37,6 +37,14 @@ pub enum Live {
     Eval { report: Box<kk_core::eval::EvalReport> },
     Lock { locked: bool },
     WorkspacesChanged,
+    /// VM check progress (`line`) or its outcome (`result`).
+    VmCheck {
+        running: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        line: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        result: Option<Box<kk_env::vmcheck::VmCheck>>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]

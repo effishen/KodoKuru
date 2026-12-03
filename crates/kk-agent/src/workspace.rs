@@ -51,7 +51,17 @@ pub struct PendingApproval {
     pub agent_id: String,
     pub tool: String,
     pub summary: String,
-    tx: oneshot::Sender<(bool, String)>,
+    editable: bool,
+    tx: oneshot::Sender<Approval>,
+}
+
+/// The user's answer to an approval card.
+#[derive(Debug, Clone, Default)]
+pub struct Approval {
+    pub approved: bool,
+    pub note: String,
+    /// Arguments as edited on the card (editable tools only).
+    pub edited: Option<serde_json::Value>,
 }
 
 pub struct Workspace {
@@ -93,6 +103,9 @@ impl Workspace {
     }
     pub fn root(&self) -> &std::path::Path {
         &self.dir.root
+    }
+    pub fn inputs_dir(&self) -> PathBuf {
+        self.dir.inputs_dir()
     }
     pub fn files_dir(&self) -> PathBuf {
         self.dir.files_dir()
@@ -301,7 +314,7 @@ impl Workspace {
             .map(|(k, _)| k.clone())
             .collect();
         for id in ids {
-            let _ = self.resolve_approval(&id, false, "agent stopped");
+            let _ = self.resolve_approval(&id, false, "agent stopped", None);
         }
     }
 
@@ -363,13 +376,14 @@ impl Workspace {
         agent_id: &str,
         call: &ToolCall,
         summary: String,
+        editable: bool,
         cancel: &CancellationToken,
-    ) -> Result<(bool, String)> {
+    ) -> Result<Approval> {
         let id = short_id("ap");
         let (tx, rx) = oneshot::channel();
         self.approvals.lock().unwrap().insert(
             id.clone(),
-            PendingApproval { agent_id: agent_id.into(), tool: call.name.clone(), summary: summary.clone(), tx },
+            PendingApproval { agent_id: agent_id.into(), tool: call.name.clone(), summary: summary.clone(), editable, tx },
         );
         self.emit(
             Some(agent_id),
@@ -383,7 +397,7 @@ impl Workspace {
         )?;
         self.set_run_state(agent_id, RunState::WaitingApproval);
         let res = tokio::select! {
-            r = rx => r.unwrap_or((false, "approval dropped".into())),
+            r = rx => r.unwrap_or(Approval { approved: false, note: "approval dropped".into(), edited: None }),
             _ = cancel.cancelled() => {
                 self.approvals.lock().unwrap().remove(&id);
                 return Err(anyhow::anyhow!("cancelled while waiting for approval"));
@@ -393,13 +407,27 @@ impl Workspace {
         Ok(res)
     }
 
-    pub fn resolve_approval(&self, id: &str, approved: bool, note: &str) -> Result<()> {
+    /// Answer an approval card. `edited` replaces the call's arguments and
+    /// is only accepted for tools that allow editing.
+    pub fn resolve_approval(&self, id: &str, approved: bool, note: &str, edited: Option<serde_json::Value>) -> Result<()> {
+        {
+            let g = self.approvals.lock().unwrap();
+            let p = g.get(id).context("no such pending approval (already resolved?)")?;
+            anyhow::ensure!(edited.is_none() || p.editable, "the {} card cannot be edited", p.tool);
+            anyhow::ensure!(edited.as_ref().is_none_or(|v| v.is_object()), "edited arguments must be a JSON object");
+        }
         let p = self.approvals.lock().unwrap().remove(id).context("no such pending approval (already resolved?)")?;
+        let edited = if approved { edited } else { None };
         self.emit(
             Some(&p.agent_id),
-            EventKind::ApprovalResolved { approval_id: id.into(), approved, note: note.into() },
+            EventKind::ApprovalResolved {
+                approval_id: id.into(),
+                approved,
+                note: note.into(),
+                arguments: edited.as_ref().map(|v| v.to_string()),
+            },
         )?;
-        let _ = p.tx.send((approved, note.to_string()));
+        let _ = p.tx.send(Approval { approved, note: note.to_string(), edited });
         Ok(())
     }
 
@@ -428,6 +456,7 @@ impl Workspace {
         let ctx = EnvContext {
             workspace_id: self.id().to_string(),
             files_dir: self.files_dir(),
+            inputs_dir: self.dir.inputs_dir(),
             env_dir: self.dir.envs_dir().join(name),
             cache_dir: self.rt.home.cache.clone(),
         };
@@ -484,13 +513,28 @@ impl Workspace {
         Ok(())
     }
 
+    /// Stop every running VM of this workspace (in parallel), so its disks
+    /// are consistent and the folder can be copied. Returns problems.
+    pub async fn stop_vms(&self) -> Vec<String> {
+        let recipes: Vec<EnvRecipe> =
+            self.env_recipes().unwrap_or_default().into_iter().filter(|r| r.kind == EnvKind::Lima).collect();
+        let mut jobs = Vec::new();
+        for r in recipes {
+            let Ok(e) = self.env(&r.name).await else { continue };
+            jobs.push(async move {
+                match e.stop().await {
+                    Ok(()) => None,
+                    Err(err) => Some(format!("{}: {err:#}", r.name)),
+                }
+            });
+        }
+        futures::future::join_all(jobs).await.into_iter().flatten().collect()
+    }
+
     /// Prepare for copying the folder elsewhere: stop VMs, flush the database.
     pub async fn prepare_migration(&self) -> Result<()> {
-        for r in self.env_recipes()? {
-            if let Ok(e) = self.env(&r.name).await {
-                e.stop().await?;
-            }
-        }
+        let problems = self.stop_vms().await;
+        anyhow::ensure!(problems.is_empty(), "could not stop: {}", problems.join("; "));
         self.store().checkpoint()
     }
 }

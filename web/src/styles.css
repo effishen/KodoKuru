@@ -1492,3 +1492,126 @@ table.evals td {
   background: var(--border);
   color: var(--muted);
 }
+
+/* ---------------------------------------------------- VMs and security */
+.proposal {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 6px 0;
+}
+.proposal-vm {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.proposal-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.proposal-head .btn {
+  margin-left: auto;
+}
+.proposal-purpose {
+  margin: 4px 0 8px;
+}
+.proposal-sizes {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.proposal-sizes label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.proposal-sizes input {
+  width: 84px;
+}
+.proposal-provision textarea {
+  width: 100%;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 12px;
+  margin-top: 6px;
+}
+.vmcheck-result {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin: 8px 0;
+}
+.vmcheck-result.ok {
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+}
+.vmcheck-result.bad {
+  border-color: color-mix(in srgb, var(--err) 45%, var(--border));
+}
+.vmcheck-result ul {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+}
+.vmcheck-result li {
+  margin-bottom: 6px;
+}
+.vmcheck-log {
+  max-height: 220px;
+  overflow: auto;
+  background: var(--code-bg, var(--card));
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+.pre-wrap {
+  white-space: pre-wrap;
+}
+.conn-sec {
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: 8px;
+  padding: 4px 12px;
+  margin-bottom: 12px;
+}
+.conn-sec.ok {
+  border-left-color: var(--ok);
+}
+.conn-sec.warn {
+  border-left-color: var(--warn);
+}
+.pill.warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.warn-text {
+  color: var(--warn);
+}
+.vm-hint {
+  display: block;
+  width: 100%;
+  text-align: left;
+  font-size: 12px;
+  color: var(--warn);
+  background: var(--warn-soft);
+  border: none;
+  border-radius: 8px;
+  padding: 6px 8px;
+  margin-bottom: 8px;
+  cursor: pointer;
+}
+.proposal-sizes input:disabled,
+.proposal-provision textarea:disabled {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text);
+  padding-left: 0;
+}
+.health td:first-child {
+  white-space: nowrap;
+}
