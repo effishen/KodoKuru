@@ -23,6 +23,8 @@ pub struct AppState {
     pub rt: Arc<Runtime>,
     pub sessions: Arc<Sessions>,
     pub tls: bool,
+    /// Cancellation for the eval run in progress, if any.
+    pub evals: Arc<std::sync::Mutex<Option<tokio_util::sync::CancellationToken>>>,
 }
 
 #[derive(rust_embed::RustEmbed)]
@@ -51,8 +53,11 @@ pub fn router(state: AppState) -> Router {
         .route("/engines/check", post(check_engines))
         .route("/secrets", get(list_secrets))
         .route("/secrets/{name}", put(put_secret).delete(delete_secret))
-        .route("/roles", get(list_roles))
-        .route("/roles/{id}", put(put_role).delete(delete_role))
+        .route("/skills", get(list_skills))
+        .route("/skills/{name}", put(put_skill).delete(delete_skill))
+        .route("/evals", get(list_evals))
+        .route("/evals/run", post(run_evals))
+        .route("/evals/cancel", post(cancel_evals))
         .route("/templates", get(list_templates))
         .route("/doctor", get(doctor))
         .route("/workspaces", get(list_workspaces).post(create_workspace))
@@ -60,8 +65,9 @@ pub fn router(state: AppState) -> Router {
         .route("/workspaces/{id}/settings", put(put_settings))
         .route("/workspaces/{id}/events", get(get_events))
         .route("/workspaces/{id}/messages", post(post_message))
-        .route("/workspaces/{id}/agents", post(spawn_agent))
-        .route("/workspaces/{id}/agents/{aid}/stop", post(stop_agent))
+        .route("/workspaces/{id}/stop", post(stop_agent))
+        .route("/workspaces/{id}/skills", get(workspace_skills))
+        .route("/workspaces/{id}/skills/{name}/{action}", post(workspace_skill_action))
         .route("/workspaces/{id}/approvals/{apid}", post(resolve_approval))
         .route("/workspaces/{id}/files", get(get_files))
         .route("/workspaces/{id}/download", get(download))
@@ -146,7 +152,7 @@ async fn live(mut socket: WebSocket, st: AppState) {
 /// Serve until SIGINT/SIGTERM, then stop agent runs so they resume next time.
 pub async fn serve(rt: Arc<Runtime>, opts: ServeOpts) -> Result<()> {
     let sessions = Arc::new(Sessions::new(opts.setup_code));
-    let state = AppState { rt: rt.clone(), sessions, tls: opts.tls };
+    let state = AppState { rt: rt.clone(), sessions, tls: opts.tls, evals: Default::default() };
     let app = router(state).into_make_service();
     let handle = axum_server::Handle::new();
     let h2 = handle.clone();

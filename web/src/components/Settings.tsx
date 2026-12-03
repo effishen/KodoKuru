@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { api } from "../api";
-import type { AppState, EngineHealth, Role, WorkspaceSettings } from "../types";
+import { api, live } from "../api";
+import type { AppState, EngineHealth, EvalCase, EvalReport, Skill, SkillReport, WorkspaceSettings } from "../types";
 
-type Tab = "engines" | "secrets" | "roles" | "workspace" | "security" | "about";
+type Tab = "engines" | "secrets" | "skills" | "evals" | "workspace" | "security" | "about";
 
 export function Settings({ app, health, wsId, onClose }: { app: AppState; health: EngineHealth[]; wsId: string | null; onClose: () => void }) {
   const [tab, setTab] = useState<Tab>("engines");
@@ -15,7 +15,7 @@ export function Settings({ app, health, wsId, onClose }: { app: AppState; health
         </button>
       </div>
       <div className="tabs">
-        {(["engines", "secrets", "roles", "workspace", "security", "about"] as Tab[]).map((t) => (
+        {(["engines", "secrets", "skills", "evals", "workspace", "security", "about"] as Tab[]).map((t) => (
           <button key={t} className={tab === t ? "on" : ""} onClick={() => setTab(t)} disabled={t === "workspace" && !wsId}>
             {t[0].toUpperCase() + t.slice(1)}
           </button>
@@ -24,7 +24,8 @@ export function Settings({ app, health, wsId, onClose }: { app: AppState; health
       <div className="settings-body">
         {tab === "engines" && <Engines health={health} />}
         {tab === "secrets" && <Secrets />}
-        {tab === "roles" && <Roles />}
+        {tab === "skills" && <Skills />}
+        {tab === "evals" && <Evals health={health} />}
         {tab === "workspace" && wsId && <WorkspaceSettingsView wsId={wsId} />}
         {tab === "security" && <Security />}
         {tab === "about" && <About app={app} />}
@@ -128,19 +129,21 @@ function Secrets() {
   );
 }
 
-function Roles() {
-  const [roles, setRoles] = useState<{ role: Role; source: string }[]>([]);
+function Skills() {
+  const [skills, setSkills] = useState<SkillReport[]>([]);
   const [groups, setGroups] = useState<[string, string][]>([]);
-  const [edit, setEdit] = useState<Role | null>(null);
+  const [edit, setEdit] = useState<Skill | null>(null);
+  const [isNew, setIsNew] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const load = () => api.get<{ roles: { role: Role; source: string }[]; groups: [string, string][] }>("/roles").then((r) => (setRoles(r.roles), setGroups(r.groups)));
+  const load = () =>
+    api.get<{ skills: SkillReport[]; groups: [string, string][] }>("/skills").then((r) => (setSkills(r.skills), setGroups(r.groups)));
   useEffect(() => {
     load();
   }, []);
   const save = async () => {
     if (!edit) return;
     try {
-      await api.put(`/roles/${encodeURIComponent(edit.id)}`, edit);
+      await api.put(`/skills/${encodeURIComponent(edit.name)}`, { description: edit.description, body: edit.body, tools: edit.tools });
       setEdit(null);
       setErr(null);
       load();
@@ -149,40 +152,27 @@ function Roles() {
     }
   };
   if (edit) {
-    const set = (k: keyof Role, v: any) => setEdit({ ...edit, [k]: v });
+    const set = (k: keyof Skill, v: any) => setEdit({ ...edit, [k]: v });
     return (
       <div className="form role-form">
         <label>
-          Id <input value={edit.id} onChange={(e) => set("id", e.target.value)} />
+          Name (lowercase-with-dashes)
+          <input value={edit.name} disabled={!isNew} onChange={(e) => set("name", e.target.value)} />
         </label>
         <label>
-          Name <input value={edit.name} onChange={(e) => set("name", e.target.value)} />
+          Description — decides when the skill is used; start with "Use when…"
+          <input value={edit.description} onChange={(e) => set("description", e.target.value)} />
         </label>
         <label>
-          Description <input value={edit.description} onChange={(e) => set("description", e.target.value)} />
-        </label>
-        <label>
-          Chat engine (empty = default) <input value={edit.engine ?? ""} onChange={(e) => set("engine", e.target.value || null)} />
-        </label>
-        <label>
-          Tool groups / tools (comma separated)
-          <input value={edit.tools.join(", ")} onChange={(e) => set("tools", e.target.value.split(",").map((s) => s.trim()).filter(Boolean))} />
+          Extra tool groups it unlocks (comma separated)
+          <input value={edit.tools.join(", ")} onChange={(e) => set("tools", e.target.value.split(",").map((x) => x.trim()).filter(Boolean))} />
         </label>
         <div className="muted small">{groups.map(([g, d]) => `${g}: ${d}`).join(" · ")}</div>
         <label>
-          Capability engines (tts/image…, comma separated)
-          <input value={edit.engines.join(", ")} onChange={(e) => set("engines", e.target.value.split(",").map((s) => s.trim()).filter(Boolean))} />
+          Instructions (Markdown)
+          <textarea rows={16} value={edit.body} onChange={(e) => set("body", e.target.value)} />
         </label>
-        <label>
-          Default environment <input value={edit.environment ?? ""} onChange={(e) => set("environment", e.target.value || null)} />
-        </label>
-        <label className="check">
-          <input type="checkbox" checked={edit.self_check} onChange={(e) => set("self_check", e.target.checked)} /> Completion self-check before final replies
-        </label>
-        <label>
-          Instructions
-          <textarea rows={12} value={edit.prompt} onChange={(e) => set("prompt", e.target.value)} />
-        </label>
+        <div className="muted small">~{Math.round((edit.body.length * 2) / 7)} tokens — keep skills short; local models have small context windows.</div>
         {err && <div className="error">{err}</div>}
         <div className="row-actions">
           <button className="btn primary" onClick={save}>
@@ -198,39 +188,225 @@ function Roles() {
   return (
     <div>
       <p className="muted">
-        The role library. Built-in roles ship with KodoKuru; saving one creates your own copy that overrides it. Workspaces keep their own copies of the roles they use, and the lead can define new roles itself.
+        Skills are procedures the agent loads only when a task needs them. Built-ins ship with KodoKuru; saving one makes your own copy that overrides it. New workspaces copy the skills their template lists. The flags help keep the library small and distinct: remove skills that are never used, shorten large ones, merge overlapping ones, and add evals so changes can be measured.
       </p>
       <button
         className="btn"
-        onClick={() => setEdit({ id: "", name: "", description: "", prompt: "", engine: null, tools: ["fs", "checklist", "board"], engines: [], environment: null, self_check: true })}
+        onClick={() => {
+          setIsNew(true);
+          setEdit({ name: "", description: "Use when ", tools: [], body: "" });
+        }}
       >
-        New role
+        New skill
       </button>
       <div className="role-list">
-        {roles.map(({ role, source }) => (
-          <div key={role.id} className="role-card" onClick={() => setEdit({ ...role })}>
+        {skills.map((r) => (
+          <div
+            key={r.skill.name}
+            className="role-card"
+            onClick={() => {
+              setIsNew(false);
+              setEdit({ ...r.skill });
+            }}
+          >
             <div>
-              <b>{role.name}</b> <span className="muted small">{role.id}</span> <span className={`pill src-${source}`}>{source}</span>
+              <b>{r.skill.name}</b> {r.source && <span className={`pill src-${r.source}`}>{r.source}</span>}
             </div>
-            <div className="muted small">{role.description}</div>
+            <div className="muted small">{r.skill.description}</div>
             <div className="small">
-              engine: {role.engine ?? "default"} · tools: {role.tools.join(", ")}
-              {role.engines.length ? ` · engines: ${role.engines.join(", ")}` : ""}
+              used {r.uses}× · in {r.workspaces} workspace{r.workspaces === 1 ? "" : "s"} · ~{r.tokens} tokens · {r.evals} eval{r.evals === 1 ? "" : "s"}
             </div>
-            {source !== "builtin" && (
+            {r.flags.length > 0 && (
+              <div className="flags">
+                {r.flags.map((f) => (
+                  <span key={f} className={`pill ${f === "never used" || f === "no evals" || f === "only in this workspace" ? "info" : "warn"}`}>
+                    {f}
+                  </span>
+                ))}
+              </div>
+            )}
+            {r.source && r.source !== "builtin" && (
               <button
                 className="link danger small"
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (confirm(source === "override" ? "Remove your override and restore the built-in role?" : "Delete this role?")) api.del(`/roles/${role.id}`).then(load);
+                  if (confirm(r.source === "override" ? "Remove your version and restore the built-in skill?" : "Delete this skill from the library?"))
+                    api.del(`/skills/${r.skill.name}`).then(load);
                 }}
               >
-                {source === "override" ? "restore built-in" : "delete"}
+                {r.source === "override" ? "restore built-in" : "delete"}
               </button>
             )}
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+function pct(r: { runs: { passed: boolean }[] }) {
+  if (!r.runs.length) return "–";
+  return `${Math.round((r.runs.filter((x) => x.passed).length / r.runs.length) * 100)}%`;
+}
+
+function reportStats(rep: EvalReport) {
+  const runs = rep.cases.flatMap((c) => c.runs);
+  const passed = runs.filter((r) => r.passed).length;
+  const tokens = runs.reduce((a, r) => a + r.prompt_tokens + r.completion_tokens, 0);
+  const ms = runs.reduce((a, r) => a + r.duration_ms, 0);
+  return { runs: runs.length, passed, tokens, avgSec: runs.length ? Math.round(ms / runs.length / 1000) : 0 };
+}
+
+function Evals({ health }: { health: EngineHealth[] }) {
+  const [cases, setCases] = useState<{ case: EvalCase; source: string }[]>([]);
+  const [reports, setReports] = useState<EvalReport[]>([]);
+  const [running, setRunning] = useState(false);
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const [engine, setEngine] = useState("");
+  const [verification, setVerification] = useState("");
+  const [runs, setRuns] = useState(0);
+  const [label, setLabel] = useState("");
+  const [open, setOpen] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const load = () =>
+    api.get<{ cases: { case: EvalCase; source: string }[]; reports: EvalReport[]; running: boolean }>("/evals").then((r) => {
+      setCases(r.cases);
+      setReports(r.reports);
+      setRunning(r.running);
+    });
+  useEffect(() => {
+    load();
+    return live.subscribe((m) => {
+      if (m.live !== "eval") return;
+      const rep: EvalReport = m.report;
+      setReports((rs) => [rep, ...rs.filter((r) => r.id !== rep.id)]);
+      setRunning(rep.status === "running");
+    });
+  }, []);
+  const run = async () => {
+    setErr(null);
+    try {
+      await api.post("/evals/run", { cases: [...sel], engine, verification: verification || null, runs, label });
+      setRunning(true);
+      setOpen(null);
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  };
+  const toggle = (id: string) => {
+    const n = new Set(sel);
+    n.has(id) ? n.delete(id) : n.add(id);
+    setSel(n);
+  };
+  const chat = health.filter((h) => h.kind === "chat");
+  return (
+    <div>
+      <p className="muted">
+        Evals run small end-to-end tasks in throwaway workspaces and check the results, several times each because agents aren't deterministic. Use them to see whether a change — a different engine, verification mode, or an edited skill — actually helps on your hardware. Add your own as TOML files in the home folder's <code>evals/</code> or a skill's <code>evals/</code> folder.
+      </p>
+      <table className="health evals">
+        <tbody>
+          {cases.map(({ case: c, source }) => (
+            <tr key={c.id}>
+              <td>
+                <input type="checkbox" checked={sel.has(c.id)} onChange={() => toggle(c.id)} />
+              </td>
+              <td>
+                <b>{c.id}</b> <span className="muted small">{source}</span>
+                <div className="muted small">{c.description || c.prompt}</div>
+              </td>
+              <td className="small">{c.template}</td>
+              <td className="small">{c.skill ?? ""}</td>
+              <td className="small">{c.checks.length} checks · {c.runs} runs</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="inline-form wrap">
+        <select value={engine} onChange={(e) => setEngine(e.target.value)}>
+          <option value="">Engine: workspace default</option>
+          {chat.map((h) => (
+            <option key={h.id} value={h.id}>
+              Engine: {h.id}
+            </option>
+          ))}
+        </select>
+        <select value={verification} onChange={(e) => setVerification(e.target.value)}>
+          <option value="">Verification: template default</option>
+          <option value="off">Verification: off</option>
+          <option value="self_check">Verification: self-check</option>
+          <option value="reviewer">Verification: independent reviewer</option>
+        </select>
+        <select value={runs} onChange={(e) => setRuns(+e.target.value)}>
+          <option value={0}>Runs: each case's own</option>
+          {[1, 2, 3, 5, 10].map((n) => (
+            <option key={n} value={n}>
+              Runs: {n} per case
+            </option>
+          ))}
+        </select>
+        <input placeholder="Label (e.g. qwen3 + reviewer)" value={label} onChange={(e) => setLabel(e.target.value)} />
+        <button className="btn primary" disabled={running} onClick={run}>
+          {running ? "Running…" : sel.size ? `Run ${sel.size} case${sel.size > 1 ? "s" : ""}` : "Run all"}
+        </button>
+        {running && (
+          <button className="btn ghost" onClick={() => api.post("/evals/cancel")}>
+            Cancel
+          </button>
+        )}
+      </div>
+      {err && <div className="error">{err}</div>}
+      <h3>Results</h3>
+      {!reports.length && <p className="muted small">No eval runs yet.</p>}
+      {reports.map((rep) => {
+        const st = reportStats(rep);
+        return (
+          <div key={rep.id} className="report" onClick={() => setOpen(open === rep.id ? null : rep.id)}>
+            <div className="report-head">
+              <b>{rep.options.label || rep.id}</b>
+              <span className="muted small">
+                {rep.status} · {rep.options.engine || "default engine"} · {rep.options.verification ?? "template verification"}
+              </span>
+              <span className="report-score">
+                {st.passed}/{st.runs} passed
+              </span>
+              <span className="muted small">
+                ~{st.avgSec}s/run · {st.tokens.toLocaleString()} tokens
+              </span>
+            </div>
+            {open === rep.id && (
+              <table className="health" onClick={(e) => e.stopPropagation()}>
+                <tbody>
+                  {rep.cases.map((c) => (
+                    <tr key={c.id}>
+                      <td>
+                        <b>{c.id}</b>
+                      </td>
+                      <td>{pct(c)}</td>
+                      <td className="small">
+                        {c.runs.map((r) => (
+                          <div key={r.run}>
+                            run {r.run}: {r.passed ? "pass" : "fail"} · {Math.round(r.duration_ms / 1000)}s · {r.llm_calls} calls · {r.helpers} helpers
+                            {r.skills_loaded.length ? ` · skills: ${r.skills_loaded.join(", ")}` : ""}
+                            {r.error && <span className="error"> · {r.error}</span>}
+                            {r.checks
+                              .filter((k) => !k.passed)
+                              .map((k, i) => (
+                                <div key={i} className="error small">
+                                  ✗ {k.check.kind}: {k.detail}
+                                </div>
+                              ))}
+                          </div>
+                        ))}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -244,7 +420,7 @@ function WorkspaceSettingsView({ wsId }: { wsId: string }) {
   }, [wsId]);
   if (!s) return null;
   const set = (k: keyof WorkspaceSettings, v: any) => setS({ ...s, [k]: v });
-  const policy = (k: "team_policy" | "command_policy" | "paid_engine_policy", label: string) => (
+  const policy = (k: "command_policy" | "paid_engine_policy" | "skill_policy", label: string) => (
     <label>
       {label}
       <select value={s[k]} onChange={(e) => set(k, e.target.value)}>
@@ -255,8 +431,19 @@ function WorkspaceSettingsView({ wsId }: { wsId: string }) {
   );
   return (
     <div className="form">
-      {policy("team_policy", "Lead may define roles and spawn agents")}
+      <label>
+        Verification before a reply counts as done
+        <select value={s.verification} onChange={(e) => set("verification", e.target.value)}>
+          <option value="off">Off</option>
+          <option value="self_check">Self-check (the agent judges its own reply)</option>
+          <option value="reviewer">Independent reviewer (a fresh helper inspects the result)</option>
+        </select>
+      </label>
+      <label>
+        Reviewer skill <input value={s.reviewer_skill} onChange={(e) => set("reviewer_skill", e.target.value)} />
+      </label>
       {policy("command_policy", "Shell commands")}
+      {policy("skill_policy", "Agent saving new skills")}
       {policy("paid_engine_policy", "Paid engines")}
       <label>
         Default chat engine (empty = global default) <input value={s.default_engine} onChange={(e) => set("default_engine", e.target.value)} />
@@ -269,14 +456,10 @@ function WorkspaceSettingsView({ wsId }: { wsId: string }) {
         Default environment <input value={s.default_environment ?? ""} onChange={(e) => set("default_environment", e.target.value || null)} />
       </label>
       <label>
-        Max agents <input type="number" value={s.max_agents} onChange={(e) => set("max_agents", +e.target.value)} />
+        Helpers at once <input type="number" min={1} max={16} value={s.max_parallel_helpers} onChange={(e) => set("max_parallel_helpers", +e.target.value)} />
       </label>
       <label>
         Max tool steps per run <input type="number" value={s.max_steps_per_run} onChange={(e) => set("max_steps_per_run", +e.target.value)} />
-      </label>
-      <label>
-        Autonomy budget (agent-to-agent messages without your input)
-        <input type="number" value={s.autonomy_budget} onChange={(e) => set("autonomy_budget", +e.target.value)} />
       </label>
       <div className="row-actions">
         <button className="btn primary" onClick={() => api.put(`/workspaces/${wsId}/settings`, s).then(() => setMsg("Saved."), (e) => setMsg(e.message))}>

@@ -51,6 +51,10 @@ async fn handler(State(s): State<Script>, Json(body): Json<Value>) -> Json<Value
     let last = msgs.last().unwrap()["content"].as_str().unwrap_or("").to_string();
     let system = msgs[0]["content"].as_str().unwrap_or("").to_string();
     let users = user_text(&msgs);
+    if system.contains("You grade the output") {
+        s.log.lock().unwrap().push(("judge".into(), body.clone()));
+        return Json(text(r#"{"pass": true, "reason": "fixed correctly"}"#));
+    }
     let key = if users.contains("Independently review") {
         "reviewer"
     } else if system.contains("You are **KodoKuru**") {
@@ -291,8 +295,10 @@ async fn reviewer_failure_sends_agent_back_to_work() {
     let names = tool_names(&review_req.1);
     assert!(names.contains(&"read_file".to_string()));
     assert!(!names.contains(&"write_file".to_string()) && !names.contains(&"edit_file".to_string()));
-    // It got the review skill preloaded.
+    // It got the review skill preloaded, and that counts as using the skill.
     assert!(review_req.1["messages"][0]["content"].as_str().unwrap().contains("## Skill: review"));
+    let usage = ws.store().skill_usage().unwrap();
+    assert!(usage.iter().any(|(s, n, _)| s == "review" && *n >= 2), "{usage:?}");
 }
 
 #[tokio::test]
@@ -350,4 +356,54 @@ async fn locked_runtime_does_not_run() {
     ws.send_user_message("hi").unwrap();
     wait_for(|| ws.store().run_state(&main.id).unwrap() == Some(RunState::Locked)).await;
     assert!(s.log.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn eval_runner_measures_and_reports() {
+    let s = script(
+        vec![
+            tool_call("edit_file", json!({"path": "calc.py", "old_string": "a - b", "new_string": "a + b"})),
+            text("Fixed."),
+            tool_call("edit_file", json!({"path": "calc.py", "old_string": "a - b", "new_string": "a + b"})),
+            text("Fixed again."),
+            text("No idea."),
+        ],
+        vec![],
+    );
+    let (_d, rt) = setup(s.clone(), 1).await;
+    let ev = rt.home.evals_dir();
+    std::fs::write(
+        ev.join("a-tiny.toml"),
+        "id = \"tiny\"\nprompt = \"fix calc\"\nruns = 2\n[files]\n\"calc.py\" = \"def add(a, b): return a - b\"\n\
+         [[checks]]\nkind = \"file_contains\"\npath = \"calc.py\"\npattern = \"a \\\\+ b\"\n\
+         [[checks]]\nkind = \"judge\"\nrubric = \"add is fixed\"\nfiles = [\"calc.py\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ev.join("b-fail.toml"),
+        "id = \"tiny-fail\"\nprompt = \"say xyz\"\nruns = 1\n[[checks]]\nkind = \"reply_contains\"\npattern = \"xyz\"\n",
+    )
+    .unwrap();
+    let opts = kk_core::eval::EvalOptions { cases: vec!["tiny".into(), "tiny-fail".into()], ..Default::default() };
+    let progress = Arc::new(Mutex::new(0u32));
+    let p2 = progress.clone();
+    let report = kk_agent::evals::run_suite(rt.clone(), opts, tokio_util::sync::CancellationToken::new(), move |_| {
+        *p2.lock().unwrap() += 1;
+    })
+    .await
+    .unwrap();
+    assert_eq!(report.status, "done");
+    let tiny = report.cases.iter().find(|c| c.id == "tiny").unwrap();
+    assert_eq!(tiny.runs.len(), 2);
+    assert_eq!(tiny.pass_rate(), 1.0, "{:?}", tiny.runs);
+    assert!(tiny.runs[0].llm_calls >= 2 && tiny.runs[0].tool_calls >= 1);
+    assert!(tiny.runs[0].checks[1].detail.contains("fixed correctly"));
+    let fail = report.cases.iter().find(|c| c.id == "tiny-fail").unwrap();
+    assert_eq!(fail.pass_rate(), 0.0);
+    assert!(fail.runs[0].checks[0].detail.contains("does not match"));
+    assert!(*progress.lock().unwrap() >= 4);
+    let saved = kk_agent::evals::list_reports(&rt).unwrap();
+    assert_eq!(saved[0].id, report.id);
+    // Eval workspaces don't show up among the user's workspaces.
+    assert!(rt.workspaces().await.is_empty());
 }

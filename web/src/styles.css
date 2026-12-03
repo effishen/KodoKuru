@@ -1372,3 +1372,123 @@ textarea.code {
   font-family: var(--mono);
   word-break: break-all;
 }
+
+/* ---------------------------------------------------------- helpers */
+.helper-box {
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+  padding: 8px 10px 10px 14px;
+}
+.helper {
+  border-left: 2px solid var(--accent);
+  padding-left: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.helper .row.assistant .md {
+  font-size: 14px;
+}
+.helper-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.helper .bubble {
+  font-size: 13px;
+}
+.notice-link {
+  font-size: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 6px 10px;
+  background: var(--card);
+}
+.notice-link.pass > .collapse-head {
+  color: var(--ok);
+}
+.notice-link.fail > .collapse-head {
+  color: var(--err);
+}
+.notice-link > .collapse-body {
+  border-left: none;
+  padding: 8px 0 0;
+}
+
+/* ---------------------------------------------------------- skills */
+.skill-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  cursor: pointer;
+}
+.skill-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+.flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.pill.warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.skill-detail {
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+  cursor: default;
+}
+pre.skill-body {
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  background: var(--code-bg);
+  border-radius: 6px;
+  padding: 8px;
+  max-height: 300px;
+  overflow: auto;
+}
+.inline-form select {
+  flex: 1;
+}
+.inline-form.wrap {
+  flex-wrap: wrap;
+}
+
+/* ----------------------------------------------------------- evals */
+table.evals td {
+  vertical-align: middle;
+}
+.report {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  cursor: pointer;
+}
+.report-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+}
+.report-score {
+  margin-left: auto;
+  font-weight: 600;
+}
+.pill.info {
+  background: var(--border);
+  color: var(--muted);
+}

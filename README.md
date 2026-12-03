@@ -1,11 +1,13 @@
 # KodoKuru
 
-A local LLM harness written in Rust. You talk to a **lead agent**; it plans the work, builds a team of role-based agents when the job needs one, hands out tasks, and reports back. Every agent's conversation, tool calls and checklist are visible in a web UI modelled on the Claude interface.
+A local LLM harness written in Rust. You talk to **one agent per workspace**. It loads skills when a task needs them, hands self-contained jobs to fresh-context helpers when that genuinely helps, and can have an independent reviewer check its work before it reports back. Its conversation, tool calls, helper transcripts and checklist are visible in a web UI modelled on the Claude interface.
 
-Each **workspace** is an isolated, portable folder with its own agents, files, VM environments and history. Use it for software projects, reverse engineering, an LLM-run game, or anything else: templates set up the roles and environments, and the lead can define new roles and pick engines itself.
+Each **workspace** is an isolated, portable folder with its own agent, skills, files, VM environments and history. Use it for software projects, reverse engineering, an LLM-run game, or anything else: templates choose the skills, verification mode and environments.
 
-- **Works like a careful engineer.** Agents plan with a checklist, work one step at a time, verify each step with tools, and get a completion self-check before a reply counts as done.
-- **Teams.** The lead can spawn agents, assign tasks with acceptance criteria, and get reports back.
+- **Works like a careful engineer.** Agents plan with a checklist, work one step at a time, verify each step with tools, and their reply is checked before it counts as done: a self-check, or an independent reviewer helper that didn't see how the work was done.
+- **Skills, loaded on demand.** Only skill descriptions sit in the prompt; the agent loads a skill's instructions (and the tools it unlocks) when it needs them, and can write new skills. A skills report flags unused, oversized, overlapping or untested skills.
+- **Helpers for the right jobs.** Independent checks, context-heavy exploration and parallel subtasks go to short-lived helpers with a fresh context; several run at once.
+- **Evals.** Small end-to-end test tasks, run several times each in throwaway workspaces, to see whether an engine, verification mode or skill edit actually helps on your hardware.
 - **Any OpenAI-compatible engine** (oMLX, llama.cpp, vLLM, Ollama…), plus text-to-speech and image engines as tools.
 - **Survives restarts and outages.** Agent work resumes after a restart, waits while an engine is offline, and compacts long conversations to fit the context window.
 - **Isolated VMs per workspace** through Lima, built from a recipe stored in the workspace.
@@ -53,7 +55,7 @@ Then in **Settings**:
    notes = "Local coding model on the Mac. Good tool use."
    ```
 
-Create a workspace from a template and start talking to its lead.
+Create a workspace from a template and start talking to its agent.
 
 ## Commands
 
@@ -69,8 +71,8 @@ Global options: `--home DIR` (default `$KODOKURU_HOME` or `~/.local/share/kodoku
 
 ## Where things live
 
-- **App:** the `kodokuru` binary, including the web UI and built-in roles and templates. Replace it any time.
-- **Home:** settings, engines, encrypted vault, role library and workspaces. Copy it to migrate.
+- **App:** the `kodokuru` binary, including the web UI and built-in skills, templates and evals. Replace it any time.
+- **Home:** settings, engines, encrypted vault, skill library, evals and workspaces. Copy it to migrate.
 - **Cache:** VM base images, downloads and the managed Lima. Safe to delete.
 
 ## VMs on Proxmox

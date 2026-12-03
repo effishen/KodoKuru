@@ -1,18 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, live } from "./api";
 import { useGlobalLive, useLocalStorage, useWorkspace } from "./hooks";
-import type { AgentView, AppState, Template, WorkspaceSummary } from "./types";
+import type { AppState, Template, WorkspaceSummary } from "./types";
 import { Login, Setup } from "./components/Auth";
 import { Chat, stateLabel } from "./components/Chat";
-import { Activity, Close, Gear, LockIcon, Logo, Panel, Plus } from "./components/Icons";
-import { Board, ChecklistView, Envs, Files } from "./components/SidePanel";
+import { Close, Gear, LockIcon, Logo, Panel, Plus } from "./components/Icons";
+import { Board, ChecklistView, Envs, Files, SkillsPanel } from "./components/SidePanel";
 import { Settings } from "./components/Settings";
-
-function StatusDot({ v }: { v: AgentView }) {
-  const s = v.run_state.state;
-  const cls = v.running ? (s === "waiting_engine" ? "waiting" : s === "waiting_approval" ? "approval" : "running") : s === "error" ? "error" : s === "paused" || s === "stopped" ? "paused" : "idle";
-  return <span className={`status-dot ${cls}`} title={stateLabel(v.run_state)} />;
-}
 
 function NewWorkspace({ onClose, onCreated }: { onClose: () => void; onCreated: (id: string) => void }) {
   const [templates, setTemplates] = useState<Template[]>([]);
@@ -42,7 +36,7 @@ function NewWorkspace({ onClose, onCreated }: { onClose: () => void; onCreated: 
             <Close />
           </button>
         </div>
-        <p className="muted small">Each workspace is an isolated folder with its own agents, files, environments and history. Copy the folder to move it to another machine.</p>
+        <p className="muted small">Each workspace is an isolated folder with its own agent, skills, files, environments and history. Copy the folder to move it to another machine.</p>
         <label className="form">
           Name
           <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Router firmware analysis" onKeyDown={(e) => e.key === "Enter" && name && create()} />
@@ -53,8 +47,8 @@ function NewWorkspace({ onClose, onCreated }: { onClose: () => void; onCreated: 
               <b>{t.name}</b>
               <span className="muted small">{t.description}</span>
               <span className="small">
-                Lead: {t.lead_role}
-                {t.initial_agents.length ? ` · team: ${t.initial_agents.join(", ")}` : ""}
+                {t.skills.length} skills{t.preload.length ? ` (always on: ${t.preload.join(", ")})` : ""} ·{" "}
+                {t.settings.verification === "reviewer" ? "independent review" : t.settings.verification === "off" ? "no verification" : "self-check"}
               </span>
             </button>
           ))}
@@ -70,12 +64,11 @@ function NewWorkspace({ onClose, onCreated }: { onClose: () => void; onCreated: 
   );
 }
 
-type PanelTab = "checklist" | "board" | "envs" | "files";
+type PanelTab = "checklist" | "tasks" | "skills" | "envs" | "files";
 
 function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [wsId, setWsId] = useLocalStorage<string | null>("kk.ws", null);
-  const [agentSel, setAgentSel] = useLocalStorage<Record<string, string>>("kk.agent", {});
   const [panel, setPanel] = useLocalStorage<boolean>("kk.panel", true);
   const [tab, setTab] = useLocalStorage<PanelTab>("kk.tab", "checklist");
   const [showInternal, setShowInternal] = useLocalStorage<boolean>("kk.internal", true);
@@ -92,11 +85,9 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   }, [workspaces, wsId, setWsId]);
 
   const { detail, events, streams, envLogs } = useWorkspace(wsId);
-  const lead = detail?.agents.find((a) => a.agent.is_lead);
-  const sel = (wsId && agentSel[wsId]) || lead?.agent.id || "all";
-  const agentId = sel === "all" || detail?.agents.some((a) => a.agent.id === sel) ? sel : lead?.agent.id ?? "all";
-  const current = detail?.agents.find((a) => a.agent.id === agentId);
+  const current = detail?.agents.find((a) => a.agent.kind === "main");
   const fileVersion = useMemo(() => events.filter((e) => e.type === "tool_result").length, [events]);
+  const skillVersion = useMemo(() => events.filter((e) => e.type === "skill_loaded" || e.type === "skill_saved").length, [events]);
 
   useEffect(() => {
     // Keep sidebar counts fresh while agents run.
@@ -104,7 +95,6 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
     return () => window.clearInterval(t);
   }, [loadWs]);
 
-  const select = (id: string) => wsId && setAgentSel({ ...agentSel, [wsId]: id });
   const logout = async () => {
     await api.post("/logout");
     location.reload();
@@ -126,24 +116,11 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           {workspaces.map((w) => (
             <div key={w.id}>
               <button className={`ws-item ${w.id === wsId ? "on" : ""}`} onClick={() => (setWsId(w.id), setSettings(false))}>
+                <span className={`status-dot ${w.running ? "running" : "idle"}`} />
                 <span className="ws-name">{w.name}</span>
                 {w.approvals > 0 && <span className="badge warn">{w.approvals}</span>}
                 {w.running > 0 && <span className="badge">{w.running}</span>}
               </button>
-              {w.id === wsId && detail && (
-                <div className="agents">
-                  <button className={`agent-item ${agentId === "all" ? "on" : ""}`} onClick={() => (select("all"), setSettings(false))}>
-                    <Activity size={13} /> <span>All activity</span>
-                  </button>
-                  {detail.agents.map((a) => (
-                    <button key={a.agent.id} className={`agent-item ${agentId === a.agent.id ? "on" : ""}`} onClick={() => (select(a.agent.id), setSettings(false))}>
-                      <StatusDot v={a} />
-                      <span>{a.agent.name}</span>
-                      {a.agent.is_lead && <span className="muted small">lead</span>}
-                    </button>
-                  ))}
-                </div>
-              )}
             </div>
           ))}
           {!workspaces.length && <p className="muted small pad">No workspaces yet.</p>}
@@ -190,17 +167,12 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           <>
             <header className="topbar">
               <div className="topbar-title">
-                <b>{agentId === "all" ? "All activity" : current?.agent.name}</b>
-                {current &&
-                  (() => {
-                    const role = detail.roles.find((r) => r.id === current.agent.role_id)?.name ?? current.agent.role_id;
-                    return role !== current.agent.name ? <span className="muted"> · {role}</span> : null;
-                  })()}
-                <span className="muted"> · {detail.manifest.name}</span>
+                <b>{detail.manifest.name}</b>
+                <span className="muted"> · {current?.agent.name}</span>
               </div>
               <div className="topbar-right">
                 {current && <span className={`state-text ${current.run_state.state}`}>{stateLabel(current.run_state)}</span>}
-                <label className="toggle small" title="Show harness messages, completion checks and internal team traffic">
+                <label className="toggle small" title="Show harness messages, completion checks and helper task details">
                   <input type="checkbox" checked={showInternal} onChange={(e) => setShowInternal(e.target.checked)} /> details
                 </label>
                 <button className={`icon-btn ${panel ? "on" : ""}`} title="Side panel" onClick={() => setPanel(!panel)}>
@@ -213,17 +185,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
                 Engine{offline.length > 1 ? "s" : ""} offline: {offline.map((o) => o.id).join(", ")}. Agents wait and retry automatically.
               </div>
             )}
-            {detail.approvals.length > 0 && agentId !== "all" && !detail.approvals.some((a) => a.agent_id === agentId) && (
-              <div className="banner info">
-                {detail.approvals.length} approval{detail.approvals.length > 1 ? "s" : ""} waiting:{" "}
-                {detail.approvals.map((a) => (
-                  <button key={a.approval_id} className="link" onClick={() => select(a.agent_id)}>
-                    {detail.agents.find((x) => x.agent.id === a.agent_id)?.agent.name}
-                  </button>
-                ))}
-              </div>
-            )}
-            <Chat ws={detail} events={events} streams={streams} agentId={agentId} showInternal={showInternal} />
+            <Chat ws={detail} events={events} streams={streams} showInternal={showInternal} />
           </>
         )}
       </main>
@@ -231,25 +193,16 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
       {panel && detail && !settings && (
         <aside className="panel">
           <div className="tabs">
-            {(["checklist", "board", "envs", "files"] as PanelTab[]).map((t) => (
+            {(["checklist", "tasks", "skills", "envs", "files"] as PanelTab[]).map((t) => (
               <button key={t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>
                 {t === "envs" ? "Environments" : t[0].toUpperCase() + t.slice(1)}
               </button>
             ))}
           </div>
           <div className="panel-body">
-            {tab === "checklist" &&
-              (current ? (
-                <ChecklistView items={current.checklist} />
-              ) : (
-                detail.agents.map((a) => (
-                  <div key={a.agent.id} className="panel-section">
-                    <div className="panel-sub">{a.agent.name}</div>
-                    <ChecklistView items={a.checklist} />
-                  </div>
-                ))
-              ))}
-            {tab === "board" && <Board tasks={detail.tasks} agents={detail.agents.map((a) => a.agent)} />}
+            {tab === "checklist" && <ChecklistView items={current?.checklist ?? []} />}
+            {tab === "tasks" && <Board tasks={detail.tasks} />}
+            {tab === "skills" && <SkillsPanel wsId={detail.manifest.id} version={skillVersion} />}
             {tab === "envs" && <Envs ws={detail} logs={envLogs} />}
             {tab === "files" && <Files wsId={detail.manifest.id} version={fileVersion} />}
           </div>

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import type { AgentInfo, ChecklistItem, Task, TaskStatus, WorkspaceDetail } from "../types";
+import type { ChecklistItem, SkillReport, Task, TaskStatus, WorkspaceDetail } from "../types";
 import { Check, FileIcon, Folder } from "./Icons";
 import { Markdown } from "./Markdown";
 
@@ -35,10 +35,9 @@ const COLUMNS: { id: TaskStatus; label: string }[] = [
   { id: "done", label: "Done" },
 ];
 
-export function Board({ tasks, agents }: { tasks: Task[]; agents: AgentInfo[] }) {
+export function Board({ tasks }: { tasks: Task[] }) {
   const [open, setOpen] = useState<string | null>(null);
-  const name = (id: string | null) => agents.find((a) => a.id === id)?.name ?? "unassigned";
-  if (!tasks.length) return <p className="muted small">The board is empty. The lead adds tasks when it delegates work.</p>;
+  if (!tasks.length) return <p className="muted small">No tasks. The agent records work here when it spans more than one conversation.</p>;
   return (
     <div className="board">
       {COLUMNS.map((c) => {
@@ -54,7 +53,6 @@ export function Board({ tasks, agents }: { tasks: Task[]; agents: AgentInfo[] })
                 <div className="task-title">
                   <span className="muted">{t.id}</span> {t.title}
                 </div>
-                <div className="muted small">{name(t.assignee)}</div>
                 {open === t.id && (
                   <div className="task-detail">
                     {t.description && <Markdown text={t.description} />}
@@ -66,7 +64,7 @@ export function Board({ tasks, agents }: { tasks: Task[]; agents: AgentInfo[] })
                     )}
                     {t.notes.map((n, i) => (
                       <div key={i} className="task-note">
-                        <b>{n.by.kind === "agent" ? name(n.by.id) : n.by.kind === "user" ? "You" : "KodoKuru"}:</b> {n.text}
+                        <b>{n.by.kind === "user" ? "You" : n.by.kind === "agent" ? "Agent" : "KodoKuru"}:</b> {n.text}
                       </div>
                     ))}
                   </div>
@@ -95,7 +93,7 @@ export function Envs({ ws, logs }: { ws: WorkspaceDetail; logs: Record<string, s
       setBusy(null);
     }
   };
-  if (!ws.envs.length) return <p className="muted small">No environments. Agents only have file tools; the lead can define a VM with env_define.</p>;
+  if (!ws.envs.length) return <p className="muted small">No environments, so the agent only has file tools. It can define a VM after loading the environments skill.</p>;
   return (
     <div className="envs">
       {err && <div className="error">{err}</div>}
@@ -207,4 +205,82 @@ function fmtSize(n: number) {
   if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MB`;
   if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${n} B`;
+}
+
+export function SkillsPanel({ wsId, version }: { wsId: string; version: number }) {
+  const [skills, setSkills] = useState<SkillReport[]>([]);
+  const [available, setAvailable] = useState<{ name: string; description: string }[]>([]);
+  const [open, setOpen] = useState<string | null>(null);
+  const [add, setAdd] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const load = () =>
+    api
+      .get<{ skills: SkillReport[]; available: { name: string; description: string }[] }>(`/workspaces/${wsId}/skills`)
+      .then((r) => (setSkills(r.skills), setAvailable(r.available)))
+      .catch((e) => setErr(e.message));
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wsId, version]);
+  const act = (name: string, action: string) =>
+    api.post(`/workspaces/${wsId}/skills/${name}/${action}`).then(load, (e) => setErr(e.message));
+  return (
+    <div className="skills-panel">
+      <p className="muted small">The agent sees each skill's description and loads the instructions only when a task needs them.</p>
+      {err && <div className="error small">{err}</div>}
+      {skills.map((r) => (
+        <div key={r.skill.name} className="skill-card" onClick={() => setOpen(open === r.skill.name ? null : r.skill.name)}>
+          <div className="skill-head">
+            <b>{r.skill.name}</b>
+            <span className="muted small">{r.uses ? `used ${r.uses}×` : "not used yet"}</span>
+          </div>
+          <div className="muted small">{r.skill.description}</div>
+          {r.flags.filter((f) => f !== "never used" && f !== "no evals").length > 0 && (
+            <div className="flags">
+              {r.flags
+                .filter((f) => f !== "never used" && f !== "no evals")
+                .map((f) => (
+                  <span key={f} className={`pill ${f === "never used" || f === "no evals" || f === "only in this workspace" ? "info" : "warn"}`}>
+                    {f}
+                  </span>
+                ))}
+            </div>
+          )}
+          {open === r.skill.name && (
+            <div className="skill-detail" onClick={(e) => e.stopPropagation()}>
+              <div className="muted small">
+                ~{r.tokens} tokens{r.skill.tools.length ? ` · unlocks ${r.skill.tools.join(", ")}` : ""} · {r.evals} eval{r.evals === 1 ? "" : "s"}
+              </div>
+              <pre className="skill-body">{r.skill.body}</pre>
+              <div className="env-actions">
+                {(r.flags.includes("only in this workspace") || r.flags.includes("differs from library")) && (
+                  <button className="btn small" onClick={() => act(r.skill.name, "promote")}>
+                    Save to library
+                  </button>
+                )}
+                <button className="btn small ghost" onClick={() => confirm(`Remove ${r.skill.name} from this workspace?`) && act(r.skill.name, "remove")}>
+                  Remove
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      ))}
+      {available.length > 0 && (
+        <div className="inline-form">
+          <select value={add} onChange={(e) => setAdd(e.target.value)}>
+            <option value="">Add a skill from the library…</option>
+            {available.map((a) => (
+              <option key={a.name} value={a.name} title={a.description}>
+                {a.name}
+              </option>
+            ))}
+          </select>
+          <button className="btn small" disabled={!add} onClick={() => act(add, "add").then(() => setAdd(""))}>
+            Add
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }

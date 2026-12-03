@@ -3,8 +3,10 @@
 
 pub mod agent;
 pub mod context;
+pub mod evals;
 pub mod prompt;
 pub mod runtime;
+pub mod skills;
 pub mod tools;
 pub mod workspace;
 
@@ -31,6 +33,8 @@ pub enum Live {
     /// Progress output from an environment (VM creation, provisioning…).
     EnvLog { name: String, line: String },
     EngineHealth { health: Vec<EngineHealth> },
+    /// Progress of an eval run.
+    Eval { report: Box<kk_core::eval::EvalReport> },
     Lock { locked: bool },
     WorkspacesChanged,
 }

@@ -15,7 +15,7 @@ const DETAIL_EVENTS = new Set([
   "approval_resolved",
   "env_state",
   "checklist",
-  "role_defined",
+  "skill_saved",
 ]);
 
 /** Everything about one open workspace, kept live over the WebSocket. */
