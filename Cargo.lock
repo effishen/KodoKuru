@@ -1147,6 +1147,7 @@ dependencies = [
  "async-trait",
  "axum",
  "chrono",
+ "futures",
  "globset",
  "kk-core",
  "kk-env",
@@ -1268,6 +1269,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "tokio-util",
  "toml",
  "tracing",
 ]

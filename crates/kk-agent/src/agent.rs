@@ -217,6 +217,10 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl, mode: M
             None => ws.notice(Some(&agent.id), "warn", format!("Skill `{n}` is missing; continuing without it.")),
         }
     }
+    // Preloaded skills are in use for this run: record them for usage stats.
+    for s in &preloaded {
+        ws.emit(Some(&agent.id), EventKind::SkillLoaded { skill: s.name.clone() })?;
+    }
     let only = match mode {
         Mode::Helper { only } => only,
         Mode::Main { .. } => None,
