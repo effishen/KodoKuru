@@ -88,7 +88,7 @@ type EventBody =
   | { type: "task_upsert"; task: Task }
   | { type: "run_state"; state: RunState }
   | { type: "approval_requested"; approval_id: string; call_id: string; tool: string; summary: string; arguments: string }
-  | { type: "approval_resolved"; approval_id: string; approved: boolean; note: string }
+  | { type: "approval_resolved"; approval_id: string; approved: boolean; note: string; arguments?: string | null }
   | { type: "compaction"; summary: string; upto_seq: number }
   | { type: "state_set"; key: string; value: unknown }
   | { type: "env_state"; name: string; state: string; detail: string }
@@ -117,8 +117,42 @@ export interface EnvRecipe {
   memory: string;
   disk: string;
   provision: string;
-  keep_disk: boolean;
+  local_dirs?: string[];
   network: boolean;
+}
+
+/** One VM in a `propose_environments` call. */
+export interface ProposedEnv {
+  name: string;
+  purpose: string;
+  image?: string;
+  cpus: number;
+  memory: string;
+  disk: string;
+  provision?: string;
+  local_dirs?: string[];
+  network?: boolean;
+}
+
+export interface VmCheckStep {
+  name: string;
+  ok: boolean;
+  detail: string;
+  ms: number;
+}
+
+export interface VmCheckState {
+  running: boolean;
+  result: { ok: boolean; at: string; steps: VmCheckStep[]; summary: string } | null;
+  log: string[];
+  cpus: number;
+  memory_gib: number;
+}
+
+export interface TlsInfo {
+  key_exchange: string;
+  version: string;
+  post_quantum: boolean;
 }
 
 export type Verification = "off" | "self_check" | "reviewer";
@@ -128,6 +162,8 @@ export interface WorkspaceSettings {
   command_policy: "auto" | "ask";
   paid_engine_policy: "auto" | "ask";
   skill_policy: "auto" | "ask";
+  env_policy: "auto" | "ask";
+  vm_only: boolean;
   verification: Verification;
   reviewer_skill: string;
   allowed_engines: string[];
@@ -174,6 +210,7 @@ export interface EngineHealth {
   models: string[];
   busy: number;
   capacity: number;
+  transport?: "tls" | "local" | "plain";
 }
 
 export interface Template {
@@ -236,4 +273,6 @@ export interface AppState {
   authenticated: boolean;
   home: string;
   machine: string;
+  vm_checked?: boolean | null;
+  tls?: TlsInfo | null;
 }

@@ -140,10 +140,13 @@ fn unwrap_master(secret: &[u8], w: &Wrap, aad: &[u8]) -> Result<Option<Zeroizing
     Ok(Some(m))
 }
 
-/// Human-friendly recovery key: 160 random bits as 8 groups of base32.
+/// Human-friendly recovery key: 260 random bits (52 base32 characters in 13
+/// groups of 4). 256+ bits keeps a 128-bit margin even against a quantum
+/// computer running Grover's search.
 fn new_recovery_key() -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let mut bytes = [0u8; 32];
+    // 32 symbols: `byte % 32` is unbiased.
+    let mut bytes = [0u8; 52];
     rand::thread_rng().fill_bytes(&mut bytes);
     let chars: Vec<char> = bytes.iter().map(|b| ALPHABET[(*b as usize) % 32] as char).collect();
     chars.chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join("-")

@@ -198,6 +198,7 @@ struct PartialCall {
 
 impl Client {
     pub fn new() -> Self {
+        kk_core::crypto::install();
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .pool_idle_timeout(Duration::from_secs(60))

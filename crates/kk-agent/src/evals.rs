@@ -103,6 +103,9 @@ async fn run_one(rt: &Arc<Runtime>, case: &EvalCase, run: u32, opts: &EvalOption
         m.settings.command_policy = Policy::Auto;
         m.settings.skill_policy = Policy::Auto;
         m.settings.paid_engine_policy = Policy::Auto;
+        // VM proposals still ask, and are declined below: evals measure the
+        // agent, not VM provisioning.
+        m.settings.env_policy = Policy::Ask;
         if !opts.engine.is_empty() {
             m.settings.default_engine = opts.engine.clone();
         }
@@ -134,6 +137,11 @@ async fn run_one(rt: &Arc<Runtime>, case: &EvalCase, run: u32, opts: &EvalOption
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
             break;
+        }
+        for ap in ws.pending_approvals() {
+            if let Some(id) = ap["approval_id"].as_str() {
+                let _ = ws.resolve_approval(id, false, "No VMs are available in evals; finish the task with the file tools.", None);
+            }
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
     }

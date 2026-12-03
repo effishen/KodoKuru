@@ -1,4 +1,6 @@
-//! File tools, confined to the workspace `files/` folder.
+//! File tools, confined to the workspace `files/` folder (also reachable as
+//! `/workspace/...`, as in the VMs). The read tools can also read the
+//! workspace's read-only `inputs/` folder as `/inputs/...`.
 
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
@@ -22,8 +24,36 @@ pub fn tools() -> Vec<Arc<dyn Tool>> {
     ]
 }
 
+/// `/inputs/x` → Some("x")
+fn inputs_rel(p: &str) -> Option<&str> {
+    let p = p.trim();
+    p.strip_prefix("/inputs/").or(if p == "/inputs" || p == "/inputs/" { Some("") } else { None })
+}
+
+/// A path the agent may change: inside the workspace files only.
 fn resolve(ctx: &ToolCtx, p: &str) -> Result<std::path::PathBuf> {
+    if inputs_rel(p).is_some() {
+        bail!("/inputs is read-only; write your results under the workspace files instead");
+    }
     kk_store::resolve_in(&ctx.ws.files_dir(), p)
+}
+
+/// A path the agent may read: workspace files, or `/inputs/...`.
+fn resolve_read(ctx: &ToolCtx, p: &str) -> Result<std::path::PathBuf> {
+    match inputs_rel(p) {
+        Some(r) => kk_store::resolve_in(&ctx.ws.inputs_dir(), r),
+        None => kk_store::resolve_in(&ctx.ws.files_dir(), p),
+    }
+}
+
+/// Path as the agent should write it back: relative for files, `/inputs/…`
+/// for inputs.
+fn display(ctx: &ToolCtx, p: &std::path::Path) -> String {
+    let inputs = ctx.ws.inputs_dir().canonicalize().unwrap_or_else(|_| ctx.ws.inputs_dir());
+    if let Ok(r) = p.strip_prefix(&inputs) {
+        return format!("/inputs/{}", r.to_string_lossy()).trim_end_matches('/').to_string();
+    }
+    rel(ctx, p)
 }
 
 fn rel(ctx: &ToolCtx, p: &std::path::Path) -> String {
@@ -54,14 +84,14 @@ impl Tool for ListFiles {
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {
-            "path": {"type": "string", "description": "Folder relative to the workspace files (default: root)"},
+            "path": {"type": "string", "description": "Folder relative to the workspace files (default: root), or /inputs for the read-only inputs"},
             "depth": {"type": "integer", "description": "How many levels to descend (default 3, max 8)"}
         }})
     }
     async fn run(&self, ctx: &ToolCtx, a: Value) -> Result<String> {
         let path = opt_s(&a, "path").unwrap_or(".");
         let depth = opt_u(&a, "depth").unwrap_or(3).clamp(1, 8) as usize;
-        let root = resolve(ctx, path)?;
+        let root = resolve_read(ctx, path)?;
         if !root.is_dir() {
             bail!("{path:?} is not a folder");
         }
@@ -77,7 +107,9 @@ impl Tool for ListFiles {
             }
             let indent = "  ".repeat(e.depth() - 1);
             let name = e.file_name().to_string_lossy();
-            if e.file_type().is_dir() {
+            if e.file_type().is_symlink() && !e.path().exists() {
+                out.push(format!("{indent}{name}  (on the VM's own disk)"));
+            } else if e.file_type().is_dir() {
                 let skip = SKIP_DIRS.contains(&name.as_ref());
                 out.push(format!("{indent}{name}/{}", if skip { " (not expanded)" } else { "" }));
                 if skip {
@@ -116,7 +148,7 @@ impl Tool for ReadFile {
     }
     async fn run(&self, ctx: &ToolCtx, a: Value) -> Result<String> {
         let path = s(&a, "path")?;
-        let p = resolve(ctx, path)?;
+        let p = resolve_read(ctx, path)?;
         let meta = std::fs::metadata(&p).with_context(|| format!("{path}: not found"))?;
         if meta.is_dir() {
             bail!("{path} is a folder; use list_files");
@@ -263,13 +295,12 @@ impl Tool for SearchText {
             .size_limit(1 << 20)
             .build()
             .context("invalid regex")?;
-        let root = resolve(ctx, opt_s(&a, "path").unwrap_or("."))?;
+        let root = resolve_read(ctx, opt_s(&a, "path").unwrap_or("."))?;
         let glob = match opt_s(&a, "glob") {
             Some(g) => Some(globset::Glob::new(g).context("invalid glob")?.compile_matcher()),
             None => None,
         };
         let max = opt_u(&a, "max_results").unwrap_or(100).clamp(1, 1000) as usize;
-        let files_root = ctx.ws.files_dir().canonicalize()?;
         let mut hits = Vec::new();
         let walker = walkdir::WalkDir::new(&root).into_iter().filter_entry(|e| {
             !(e.file_type().is_dir() && SKIP_DIRS.contains(&e.file_name().to_string_lossy().as_ref()) && e.depth() > 0)
@@ -278,9 +309,9 @@ impl Tool for SearchText {
             if !e.file_type().is_file() || e.metadata().map(|m| m.len() > 8 << 20).unwrap_or(true) {
                 continue;
             }
-            let relp = e.path().strip_prefix(&files_root).unwrap_or(e.path());
+            let shown = display(ctx, e.path());
             if let Some(g) = &glob {
-                if !g.is_match(relp) {
+                if !g.is_match(shown.trim_start_matches("/inputs/")) {
                     continue;
                 }
             }
@@ -291,7 +322,7 @@ impl Tool for SearchText {
             let text = String::from_utf8_lossy(&bytes);
             for (i, line) in text.lines().enumerate() {
                 if re.is_match(line) {
-                    hits.push(format!("{}:{}: {}", relp.display(), i + 1, kk_llm::truncate(line.trim(), 300)));
+                    hits.push(format!("{}:{}: {}", shown, i + 1, kk_llm::truncate(line.trim(), 300)));
                     if hits.len() >= max {
                         hits.push(format!("… stopped at {max} results"));
                         break 'files;

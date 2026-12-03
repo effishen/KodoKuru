@@ -103,9 +103,11 @@ export function useWorkspace(id: string | null) {
 export function useGlobalLive(onLocked: () => void, onWorkspaces: () => void) {
   const [health, setHealth] = useState<EngineHealth[]>([]);
   const [connected, setConnected] = useState(live.connected);
+  const [vmChecked, setVmChecked] = useState<boolean | null | undefined>(undefined);
   useEffect(() => {
     return live.subscribe((m) => {
-      if (m.live === "hello") setHealth(m.health ?? []);
+      if (m.live === "vm_check" && m.result) setVmChecked(m.result.ok);
+      else if (m.live === "hello") setHealth(m.health ?? []);
       else if (m.live === "engine_health") setHealth(m.health);
       else if (m.live === "lock" && m.locked) onLocked();
       else if (m.live === "workspaces_changed") onWorkspaces();
@@ -113,7 +115,7 @@ export function useGlobalLive(onLocked: () => void, onWorkspaces: () => void) {
       else if (m.live === "disconnected") setConnected(false);
     });
   }, [onLocked, onWorkspaces]);
-  return { health, setHealth, connected };
+  return { health, setHealth, connected, vmChecked };
 }
 
 export function useLocalStorage<T>(key: string, initial: T): [T, (v: T) => void] {

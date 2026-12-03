@@ -33,7 +33,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 rusqlite = { version = "0.32", features = ["bundled"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "rustls-tls-native-roots"] }
+# TLS everywhere goes through rustls with the aws-lc-rs backend, which has the
+# post-quantum hybrid key exchange X25519MLKEM768 (installed as the process
+# default by kk_core::crypto::install()).
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-webpki-roots-no-provider", "rustls-tls-native-roots-no-provider"] }
 argon2 = "0.5"
 chacha20poly1305 = "0.10"
 rand = "0.8"
@@ -47,8 +50,10 @@ globset = "0.4"
 axum = { version = "0.8", features = ["ws"] }
 axum-extra = { version = "0.10", features = ["cookie"] }
 axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-rcgen = { version = "0.13", default-features = false, features = ["ring", "pem", "crypto"] }
+rustls = { version = "0.23.27", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false }
+tower-layer = "0.3"
+rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs", "pem", "crypto"] }
 rust-embed = "8"
 mime_guess = "2"
 clap = { version = "4", features = ["derive"] }

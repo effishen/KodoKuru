@@ -131,7 +131,9 @@ fn spawn_detached(home: &kk_home::Home, o: &StartOpts) -> Result<()> {
     }
     let child = cmd.spawn().context("start background process")?;
     let pid = child.id();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    println!("Stopping KodoKuru (running VMs are shut down cleanly; this can take a minute)…");
+    // Long enough for VMs to shut down; Lima itself gives up after ~3 min.
+    let deadline = Instant::now() + Duration::from_secs(240);
     while Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(200));
         if let Some(i) = read_info(&home.root) {
@@ -230,7 +232,9 @@ pub fn stop(loc: &Locations) -> Result<()> {
     unsafe {
         libc::kill(info.pid as i32, libc::SIGTERM);
     }
-    let deadline = Instant::now() + Duration::from_secs(30);
+    println!("Stopping KodoKuru (running VMs are shut down cleanly; this can take a minute)…");
+    // Long enough for VMs to shut down; Lima itself gives up after ~3 min.
+    let deadline = Instant::now() + Duration::from_secs(240);
     while Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(250));
         if !running(&home)? {
@@ -244,7 +248,7 @@ pub fn stop(loc: &Locations) -> Result<()> {
     }
     std::thread::sleep(Duration::from_millis(500));
     let _ = std::fs::remove_file(info_path(&home.root));
-    println!("KodoKuru did not stop in 30s and was killed.");
+    println!("KodoKuru did not stop in 4 minutes and was killed. Check `limactl list` for VMs left running.");
     Ok(())
 }
 

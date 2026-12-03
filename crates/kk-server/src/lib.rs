@@ -60,6 +60,8 @@ pub fn router(state: AppState) -> Router {
         .route("/evals/cancel", post(cancel_evals))
         .route("/templates", get(list_templates))
         .route("/doctor", get(doctor))
+        .route("/vm-check", get(get_vm_check).post(start_vm_check))
+        .route("/vm-check/cancel", post(cancel_vm_check))
         .route("/workspaces", get(list_workspaces).post(create_workspace))
         .route("/workspaces/{id}", get(get_workspace))
         .route("/workspaces/{id}/settings", put(put_settings))
@@ -159,16 +161,21 @@ pub async fn serve(rt: Arc<Runtime>, opts: ServeOpts) -> Result<()> {
     let rt2 = rt.clone();
     tokio::spawn(async move {
         shutdown_signal().await;
-        tracing::info!("shutting down: pausing agent runs (they resume on next start)");
+        tracing::info!("shutting down: pausing agent runs (they resume on next start) and stopping VMs");
         rt2.shutdown().await;
         h2.graceful_shutdown(Some(std::time::Duration::from_secs(5)));
     });
     if opts.tls {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        kk_core::crypto::install();
         let certs = tls::ensure(&rt.home.tls_dir())?;
         tracing::info!("TLS certificate SHA-256 fingerprint: {}", certs.fingerprint);
-        let cfg = axum_server::tls_rustls::RustlsConfig::from_pem_file(&certs.cert, &certs.key).await?;
-        axum_server::bind_rustls(opts.addr, cfg).handle(handle).serve(app).await?;
+        tracing::info!("TLS 1.3 with post-quantum hybrid key exchange (X25519MLKEM768) preferred");
+        let cfg = axum_server::tls_rustls::RustlsConfig::from_config(tls::server_config(&certs)?);
+        axum_server::bind_rustls(opts.addr, cfg)
+            .map(|inner| tls::KxAcceptor { inner })
+            .handle(handle)
+            .serve(app)
+            .await?;
     } else {
         axum_server::bind(opts.addr).handle(handle).serve(app).await?;
     }

@@ -94,6 +94,8 @@ enum Cmd {
 }
 
 fn main() -> Result<()> {
+    // Post-quantum-preferring TLS for everything this process does.
+    kk_core::crypto::install();
     let cli = Cli::parse();
     let loc = cli.loc.clone();
     match cli.cmd.unwrap_or(Cmd::Start(StartOpts::default())) {

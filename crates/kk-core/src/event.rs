@@ -179,6 +179,9 @@ pub enum EventKind {
         approved: bool,
         #[serde(default)]
         note: String,
+        /// The arguments as the user edited them before approving.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arguments: Option<String>,
     },
     /// Older history of an agent summarised to fit the context window.
     Compaction {

@@ -494,15 +494,29 @@ async fn execute_tool(ws: &Arc<Workspace>, ctx: &ToolCtx, tools: &[Arc<dyn Tool>
         let names = tools.iter().map(|t| t.name()).collect::<Vec<_>>().join(", ");
         return Ok((format!("Unknown tool `{}`. Available tools: {names}", call.name), true));
     };
-    let args = match tools::parse_args(call) {
+    let mut args = match tools::parse_args(call) {
         Ok(a) => a,
         Err(e) => return Ok((e, true)),
     };
+    // What the user said or changed on the approval card, for the agent.
+    let mut preface = String::new();
     if let Some(summary) = tool.approval(ctx, &args).await {
-        match ws.request_approval(&ctx.agent.id, call, summary, &ctx.cancel).await {
-            Ok((true, _)) => {}
-            Ok((false, note)) => {
-                let note = if note.is_empty() { String::new() } else { format!(" Note from the user: {note}") };
+        match ws.request_approval(&ctx.agent.id, call, summary, tool.editable(), &ctx.cancel).await {
+            Ok(a) if a.approved => {
+                if let Some(edited) = a.edited {
+                    if edited != args {
+                        preface.push_str(&format!(
+                            "The user edited the arguments before approving. What was actually done uses: {edited}\n"
+                        ));
+                    }
+                    args = edited;
+                }
+                if !a.note.trim().is_empty() {
+                    preface.push_str(&format!("Note from the user on approval: {}\n", a.note.trim()));
+                }
+            }
+            Ok(a) => {
+                let note = if a.note.is_empty() { String::new() } else { format!(" Note from the user: {}", a.note) };
                 return Ok((
                     format!("The user denied this action.{note} Do not retry it unchanged; adjust your plan or ask the user."),
                     true,
@@ -517,8 +531,8 @@ async fn execute_tool(ws: &Arc<Workspace>, ctx: &ToolCtx, tools: &[Arc<dyn Tool>
         _ = ctx.cancel.cancelled() => return exit(Exit::Cancelled),
     };
     Ok(match r {
-        Ok(out) => (cap(&out), false),
-        Err(e) => (cap(&format!("Error: {e:#}")), true),
+        Ok(out) => (cap(&format!("{preface}{out}")), false),
+        Err(e) => (cap(&format!("{preface}Error: {e:#}")), true),
     })
 }
 

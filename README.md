@@ -10,9 +10,10 @@ Each **workspace** is an isolated, portable folder with its own agent, skills, f
 - **Evals.** Small end-to-end test tasks, run several times each in throwaway workspaces, to see whether an engine, verification mode or skill edit actually helps on your hardware.
 - **Any OpenAI-compatible engine** (oMLX, llama.cpp, vLLM, Ollama…), plus text-to-speech and image engines as tools.
 - **Survives restarts and outages.** Agent work resumes after a restart, waits while an engine is offline, and compacts long conversations to fit the context window.
-- **Isolated VMs per workspace** through Lima, built from a recipe stored in the workspace.
+- **Work happens in the workspace's own VMs.** While designing, the agent proposes the VMs the work needs; you edit or approve them, KodoKuru creates them (with Lima), and from then on commands run only inside them. Workspace files are shared into the VMs at `/workspace` (and read-only inputs at `/inputs`), never copied.
 - **One password** logs you in and decrypts your secrets, Proton-style, with a recovery key.
-- **Portable.** Copy the home folder (or one workspace folder) to another machine and open it there.
+- **Post-quantum where possible.** The web UI and all outbound HTTPS use TLS 1.3 with the hybrid ML-KEM key exchange (X25519MLKEM768); the vault uses 256-bit symmetric keys. Settings → Security shows what your connection actually got.
+- **Portable.** Everything, VM disks included, lives in the home folder. Stop KodoKuru (it shuts the VMs down) and copy the folder to another Ubuntu machine.
 
 ## Quick start (Linux)
 
@@ -34,7 +35,7 @@ The binary then installs Lima into the cache, runs the prerequisite check, and s
 
 All arguments are passed to `kodokuru` unchanged, so `./kodokuru.sh stop`, `./kodokuru.sh logs -f` and `./kodokuru.sh start --foreground --port 8443` all work. Two options are also honoured by the launcher itself: `--no-update` (no git pull, no release check) and `--no-doctor` (no package installs or prerequisite checks). Put it on your PATH with `ln -s "$PWD/kodokuru.sh" ~/.local/bin/kodokuru`.
 
-`start` prints the address (HTTPS with a self-signed certificate, port 7443) and, the first time, a **setup code**. Open the address, enter the code and choose your password. Save the recovery key it shows.
+`start` prints the address (HTTPS with a self-signed certificate, port 7443) and, the first time, a **setup code**. Open the address, enter the code and choose your password. Save the recovery key it shows. The next page checks that VMs work on this machine: it boots a small throwaway VM (downloading Ubuntu once, about 600 MB) and tells you what to fix if it can't.
 
 Then in **Settings**:
 
@@ -55,6 +56,8 @@ Then in **Settings**:
    notes = "Local coding model on the Mac. Good tool use."
    ```
 
+   A plain `http://` address on your network is flagged **unencrypted**: prompts and code cross the LAN readable. Serving oMLX over HTTPS (for example behind a reverse proxy on the Mac) gets you TLS, post-quantum when the proxy supports ML-KEM.
+
 Create a workspace from a template and start talking to its agent.
 
 ## Commands
@@ -72,8 +75,8 @@ Global options: `--home DIR` (default `$KODOKURU_HOME` or `~/.local/share/kodoku
 ## Where things live
 
 - **App:** the `kodokuru` binary, including the web UI and built-in skills, templates and evals. Replace it any time.
-- **Home:** settings, engines, encrypted vault, skill library, evals and workspaces. Copy it to migrate.
-- **Cache:** VM base images, downloads and the managed Lima. Safe to delete.
+- **Home:** settings, engines, encrypted vault, skill library, evals and workspaces. Each workspace folder holds its files, its read-only `inputs/`, its history and its VMs' disks. To migrate, run `kodokuru stop` (VMs shut down cleanly), copy the home folder, and start KodoKuru on the new machine.
+- **Cache:** the managed Lima, Ubuntu base images and other downloads. Safe to delete; it is filled again as needed.
 
 ## VMs on Proxmox
 

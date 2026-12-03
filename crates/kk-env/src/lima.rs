@@ -1,13 +1,20 @@
 //! Lima VM environments, driven through `limactl`.
 //!
-//! Portability: when `keep_disk = true` the Lima instance directory (disk
-//! included) lives in `<workspace>/envs/<name>/lima/`. Lima uses unix sockets
-//! under `LIMA_HOME`, whose paths must stay short, so `LIMA_HOME` points at a
-//! short symlink in the cache. On start, the mount location is re-pointed at
-//! the current `files/` folder, so a workspace copied to another machine
-//! keeps working. With `keep_disk = false` the instance lives in the cache
-//! and is rebuilt from the recipe on a new machine.
-
+//! Portability: everything about a VM lives in the workspace, under
+//! `<workspace>/envs/<name>/lima/`, which is used as Lima's `LIMA_HOME`: the
+//! instance directory with its disk, and Lima's `_config` (the ssh key the
+//! VM trusts). Copying the workspace (or the whole home folder) to another
+//! machine moves the VM as it was.
+//!
+//! Lima keeps unix sockets under `LIMA_HOME`, and socket paths must stay
+//! short, so `LIMA_HOME` is a short symlink in the cache pointing at that
+//! folder; the link is named after the folder's current path, so a moved
+//! workspace gets a fresh link. Lima's image download cache goes to the
+//! KodoKuru cache too (`XDG_CACHE_HOME`), so nothing lands in `~/.cache`.
+//!
+//! On every start the shared folders are re-pointed at the workspace's
+//! current location: `files/` at `/workspace` (read-write) and `inputs/` at
+//! `/inputs` (read-only).
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use kk_core::{EnvKind, EnvRecipe};
@@ -55,22 +62,20 @@ impl LimaEnv {
         )
     }
 
-    /// The real directory holding Lima's instance data.
+    /// The real directory holding Lima's data for this VM (`LIMA_HOME`).
     fn data_dir(&self) -> PathBuf {
-        if self.recipe.keep_disk {
-            self.ctx.env_dir.join("lima")
-        } else {
-            let short: String = self.ctx.workspace_id.chars().take(8).collect();
-            self.ctx.cache_dir.join("lima-data").join(short)
-        }
+        self.ctx.env_dir.join("lima")
     }
 
-    /// Short `LIMA_HOME` path (a symlink in the cache to [`data_dir`]).
+    /// Short `LIMA_HOME` path: a symlink in the cache to [`data_dir`], named
+    /// after the data folder's path so each VM (and each location of a moved
+    /// workspace) gets its own link.
     fn lima_home(&self) -> Result<PathBuf> {
+        use sha2::{Digest, Sha256};
         let data = self.data_dir();
         std::fs::create_dir_all(&data)?;
-        let short: String = self.ctx.workspace_id.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
-        let link = self.ctx.cache_dir.join("lh").join(short);
+        let h = hex::encode(Sha256::digest(data.to_string_lossy().as_bytes()));
+        let link = self.ctx.cache_dir.join("lh").join(&h[..12]);
         std::fs::create_dir_all(link.parent().unwrap())?;
         match std::fs::read_link(&link) {
             Ok(target) if target == data => {}
@@ -90,6 +95,8 @@ impl LimaEnv {
         let mut c = Command::new(self.limactl()?);
         c.env("LIMA_HOME", self.lima_home()?);
         c.env("LIMA_INSTANCE", &self.instance);
+        // Image downloads go to <cache>/lima/download, not ~/.cache/lima.
+        c.env("XDG_CACHE_HOME", &self.ctx.cache_dir);
         Ok(c)
     }
 
@@ -164,10 +171,64 @@ impl LimaEnv {
     }
 
     fn mount_expr(&self) -> String {
+        let q = |p: &Path| serde_json::to_string(&p.to_string_lossy()).unwrap();
         format!(
-            ".mounts = [{{\"location\": {}, \"mountPoint\": \"/workspace\", \"writable\": true}}]",
-            serde_json::to_string(&self.ctx.files_dir.to_string_lossy()).unwrap()
+            ".mounts = [{{\"location\": {}, \"mountPoint\": \"/workspace\", \"writable\": true}}, \
+             {{\"location\": {}, \"mountPoint\": \"/inputs\", \"writable\": false}}]",
+            q(&self.ctx.files_dir),
+            q(&self.ctx.inputs_dir)
         )
+    }
+
+    /// Keep `local_dirs` on the VM's own disk: each becomes a symlink in
+    /// `files/` pointing at `/var/lib/kodokuru-local/<dir>` inside the VM.
+    /// The link dangles on the host, which is fine: only the VM uses it.
+    async fn setup_local_dirs(&self, progress: &(dyn Fn(String) + Send + Sync)) -> Result<()> {
+        if self.recipe.local_dirs.is_empty() {
+            return Ok(());
+        }
+        let mut guest = Vec::new();
+        for d in &self.recipe.local_dirs {
+            let target = PathBuf::from(LOCAL_ROOT).join(d);
+            let link = self.ctx.files_dir.join(d);
+            match plan_local_dir(&link, &target)? {
+                LocalDir::Ready => {}
+                LocalDir::Create => {
+                    if link.is_dir() {
+                        std::fs::remove_dir(&link)?;
+                    }
+                    if let Some(parent) = link.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    std::os::unix::fs::symlink(&target, &link)?;
+                }
+                LocalDir::Skip(why) => {
+                    progress(format!("local_dirs: leaving {d} in the shared folder: {why}"));
+                    continue;
+                }
+            }
+            guest.push(target.to_string_lossy().into_owned());
+        }
+        if guest.is_empty() {
+            return Ok(());
+        }
+        let quoted: Vec<String> = guest.iter().map(|g| format!("'{g}'")).collect();
+        let script = format!(
+            "sudo mkdir -p {all} && sudo chown \"$(id -u):$(id -g)\" {all}",
+            all = quoted.join(" ")
+        );
+        let o = self.exec(&script, "", Duration::from_secs(60), &CancellationToken::new()).await?;
+        anyhow::ensure!(o.exit_code == Some(0), "preparing local_dirs failed:\n{}", o.render());
+        progress(format!("local_dirs on the VM disk: {}", self.recipe.local_dirs.join(", ")));
+        Ok(())
+    }
+
+    /// Re-point the shared folders at the workspace's current location (it
+    /// may have been moved or copied from another machine).
+    async fn repoint(&self, progress: &(dyn Fn(String) + Send + Sync)) -> Result<()> {
+        let mut c = self.cmd()?;
+        c.args(["edit", "--tty=false", "--set"]).arg(self.mount_expr()).arg(&self.instance);
+        self.run_logged(c, progress, Duration::from_secs(120)).await
     }
 
     async fn create(&self, progress: &(dyn Fn(String) + Send + Sync)) -> Result<()> {
@@ -224,17 +285,13 @@ impl Environment for LimaEnv {
         match self.instance_status().await? {
             None => self.create(progress).await?,
             Some(s) if s == "Running" => return Ok(()),
-            Some(_) => {
-                // Re-point the shared folder in case the workspace moved.
-                let mut c = self.cmd()?;
-                c.args(["edit", "--tty=false", "--set"]).arg(self.mount_expr()).arg(&self.instance);
-                self.run_logged(c, progress, Duration::from_secs(120)).await?;
-            }
+            Some(_) => self.repoint(progress).await?,
         }
         let mut c = self.cmd()?;
         c.args(["start", "--tty=false", &self.instance]);
         progress(format!("starting VM {}", self.instance));
-        self.run_logged(c, progress, Duration::from_secs(30 * 60)).await
+        self.run_logged(c, progress, Duration::from_secs(30 * 60)).await?;
+        self.setup_local_dirs(progress).await
     }
 
     async fn stop(&self) -> Result<()> {
@@ -242,9 +299,14 @@ impl Environment for LimaEnv {
         if self.instance_status().await?.as_deref() != Some("Running") {
             return Ok(());
         }
-        let o = self.simple(&["stop", &self.instance], Duration::from_secs(180)).await?;
-        if o.exit_code != Some(0) {
-            bail!("limactl stop failed: {}", o.stderr.trim());
+        let o = self.simple(&["stop", &self.instance], Duration::from_secs(120)).await?;
+        if o.exit_code == Some(0) {
+            return Ok(());
+        }
+        // A guest that ignores the shutdown request: power it off.
+        let f = self.simple(&["stop", "--force", &self.instance], Duration::from_secs(60)).await?;
+        if f.exit_code != Some(0) {
+            bail!("limactl stop failed: {} / {}", o.stderr.trim(), f.stderr.trim());
         }
         Ok(())
     }
@@ -277,6 +339,40 @@ impl Environment for LimaEnv {
     }
 }
 
+/// Where `local_dirs` live inside the VM.
+pub const LOCAL_ROOT: &str = "/var/lib/kodokuru-local";
+
+#[derive(Debug, PartialEq)]
+enum LocalDir {
+    /// Already a symlink to the right place.
+    Ready,
+    /// Missing or an empty folder: replace with the symlink.
+    Create,
+    /// Has real content (or is something else); leave it alone.
+    Skip(String),
+}
+
+fn plan_local_dir(link: &Path, target: &Path) -> Result<LocalDir> {
+    match std::fs::symlink_metadata(link) {
+        Err(_) => Ok(LocalDir::Create),
+        Ok(m) if m.file_type().is_symlink() => {
+            if std::fs::read_link(link)? == target {
+                Ok(LocalDir::Ready)
+            } else {
+                Ok(LocalDir::Skip("it is a symlink to somewhere else".into()))
+            }
+        }
+        Ok(m) if m.is_dir() => {
+            if std::fs::read_dir(link)?.next().is_none() {
+                Ok(LocalDir::Create)
+            } else {
+                Ok(LocalDir::Skip("it already has files (delete it to move it onto the VM disk)".into()))
+            }
+        }
+        Ok(_) => Ok(LocalDir::Skip("it is a file".into())),
+    }
+}
+
 /// Download and install the pinned Lima release into the cache, verifying
 /// the official SHA256SUMS. Returns the install directory.
 pub async fn install_managed(cache: &Path, progress: &(dyn Fn(String) + Send + Sync)) -> Result<PathBuf> {
@@ -293,6 +389,7 @@ pub async fn install_managed(cache: &Path, progress: &(dyn Fn(String) + Send + S
     };
     let asset = format!("lima-{LIMA_VERSION}-{os}-{arch}.tar.gz");
     let base = format!("https://github.com/lima-vm/lima/releases/download/v{LIMA_VERSION}");
+    kk_core::crypto::install();
     let http = reqwest::Client::builder().timeout(Duration::from_secs(600)).build()?;
     progress(format!("downloading {base}/SHA256SUMS"));
     let sums = http.get(format!("{base}/SHA256SUMS")).send().await?.error_for_status()?.text().await?;
@@ -334,12 +431,125 @@ mod tests {
         let ctx = EnvContext {
             workspace_id: "1234abcd-5678".into(),
             files_dir: "/data/ws/files".into(),
+            inputs_dir: "/data/ws/inputs".into(),
             env_dir: "/data/ws/envs/dev_1".into(),
             cache_dir: "/tmp/c".into(),
         };
         let e = LimaEnv::new(recipe, ctx);
         assert_eq!(e.instance, "kk-1234abcd-dev-1");
-        assert!(e.mount_expr().contains("\"/data/ws/files\""));
+        let m = e.mount_expr();
+        assert!(m.contains("\"/data/ws/files\", \"mountPoint\": \"/workspace\", \"writable\": true"), "{m}");
+        assert!(m.contains("\"/data/ws/inputs\", \"mountPoint\": \"/inputs\", \"writable\": false"), "{m}");
         assert_eq!(e.data_dir(), PathBuf::from("/data/ws/envs/dev_1/lima"));
+    }
+
+    #[test]
+    fn lima_home_links_per_vm_and_location() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mk = |ws: &str, env: &str| {
+            let recipe: EnvRecipe = serde_json::from_value(serde_json::json!({"name": env, "kind": "lima"})).unwrap();
+            LimaEnv::new(
+                recipe,
+                EnvContext {
+                    workspace_id: "samews00".into(),
+                    files_dir: tmp.path().join(ws).join("files"),
+                    inputs_dir: tmp.path().join(ws).join("inputs"),
+                    env_dir: tmp.path().join(ws).join("envs").join(env),
+                    cache_dir: tmp.path().join("cache"),
+                },
+            )
+        };
+        let a = mk("ws", "dev").lima_home().unwrap();
+        let b = mk("ws", "build").lima_home().unwrap();
+        let moved = mk("moved", "dev").lima_home().unwrap();
+        assert_ne!(a, b, "two VMs in one workspace must not share LIMA_HOME");
+        assert_ne!(a, moved);
+        assert_eq!(std::fs::read_link(&a).unwrap(), tmp.path().join("ws/envs/dev/lima"));
+        assert_eq!(std::fs::read_link(&moved).unwrap(), tmp.path().join("moved/envs/dev/lima"));
+        // Socket paths stay short: <cache>/lh/<12 hex>/<instance>/ha.sock
+        assert_eq!(a.file_name().unwrap().len(), 12);
+    }
+
+    #[test]
+    fn local_dir_planning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = PathBuf::from("/var/lib/kodokuru-local/node_modules");
+        let link = tmp.path().join("node_modules");
+        assert_eq!(plan_local_dir(&link, &target).unwrap(), LocalDir::Create);
+        std::fs::create_dir(&link).unwrap();
+        assert_eq!(plan_local_dir(&link, &target).unwrap(), LocalDir::Create);
+        std::fs::write(link.join("x"), "1").unwrap();
+        assert!(matches!(plan_local_dir(&link, &target).unwrap(), LocalDir::Skip(_)));
+        let l2 = tmp.path().join("target");
+        std::os::unix::fs::symlink(&target, &l2).unwrap();
+        assert_eq!(plan_local_dir(&l2, &target).unwrap(), LocalDir::Ready);
+    }
+
+    /// Real limactl, no boot: define a VM in one workspace, copy the
+    /// workspace elsewhere, and check Lima finds it there and the shared
+    /// folders follow. Run as a non-root user with limactl on PATH:
+    /// `cargo test -p kk-env -- --ignored real_limactl`
+    #[tokio::test]
+    #[ignore]
+    async fn real_limactl_survives_a_move() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let disk = root.join("dummy.qcow2");
+        let ok = std::process::Command::new("qemu-img")
+            .args(["create", "-f", "qcow2"])
+            .arg(&disk)
+            .arg("1G")
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let tmpl = root.join("t.yaml");
+        std::fs::write(
+            &tmpl,
+            format!("images:\n- location: {}\n  arch: x86_64\nvmType: qemu\n", disk.display()),
+        )
+        .unwrap();
+        let mk = |ws: &str| {
+            let recipe: EnvRecipe = serde_json::from_value(serde_json::json!({
+                "name": "dev", "kind": "lima", "image": tmpl.to_string_lossy(), "cpus": 1, "memory": "1GiB", "disk": "2GiB"
+            }))
+            .unwrap();
+            for d in ["files", "inputs"] {
+                std::fs::create_dir_all(root.join(ws).join(d)).unwrap();
+            }
+            LimaEnv::new(
+                recipe,
+                EnvContext {
+                    workspace_id: "abcd1234".into(),
+                    files_dir: root.join(ws).join("files"),
+                    inputs_dir: root.join(ws).join("inputs"),
+                    env_dir: root.join(ws).join("envs/dev"),
+                    cache_dir: root.join("cache"),
+                },
+            )
+        };
+        let log = |l: String| eprintln!("  | {l}");
+        let a = mk("ws1");
+        a.create(&log).await.unwrap();
+        assert_eq!(a.instance_status().await.unwrap().as_deref(), Some("Stopped"));
+        let inst = root.join("ws1/envs/dev/lima").join(&a.instance);
+        assert!(inst.join("lima.yaml").exists(), "instance lives in the workspace");
+        assert!(root.join("ws1/envs/dev/lima/_config/user").exists(), "ssh key lives in the workspace");
+        let y = std::fs::read_to_string(inst.join("lima.yaml")).unwrap();
+        assert!(y.contains(&root.join("ws1/files").to_string_lossy().to_string()));
+
+        // Move: copy the folder, then open it from the new place.
+        let st = std::process::Command::new("cp").arg("-a").arg(root.join("ws1")).arg(root.join("ws2")).status().unwrap();
+        assert!(st.success());
+        std::fs::remove_dir_all(root.join("ws1")).unwrap();
+        let b = mk("ws2");
+        assert_eq!(b.instance_status().await.unwrap().as_deref(), Some("Stopped"), "Lima finds the moved VM");
+        b.repoint(&log).await.unwrap();
+        let inst2 = root.join("ws2/envs/dev/lima").join(&b.instance);
+        let y2 = std::fs::read_to_string(inst2.join("lima.yaml")).unwrap();
+        assert!(y2.contains(&root.join("ws2/files").to_string_lossy().to_string()), "{y2}");
+        assert!(y2.contains(&root.join("ws2/inputs").to_string_lossy().to_string()), "{y2}");
+        assert!(!y2.contains("/ws1/"), "no stale paths in lima.yaml");
+        b.destroy().await.unwrap();
+        assert_eq!(b.instance_status().await.unwrap(), None);
     }
 }

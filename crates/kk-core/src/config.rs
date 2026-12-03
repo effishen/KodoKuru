@@ -202,6 +202,12 @@ pub struct WorkspaceSettings {
     /// Whether the agent may save new skills without approval.
     #[serde(default = "ask")]
     pub skill_policy: Policy,
+    /// Whether VMs the agent proposes are created without approval.
+    #[serde(default = "ask")]
+    pub env_policy: Policy,
+    /// Commands run only inside this workspace's VMs (never on the host).
+    #[serde(default = "yes")]
+    pub vm_only: bool,
     #[serde(default)]
     pub verification: Verification,
     /// Skill the reviewer helper uses.
@@ -300,9 +306,11 @@ pub struct EnvRecipe {
     /// Shell script run as root on first boot (and on rebuild).
     #[serde(default)]
     pub provision: String,
-    /// Keep the VM disk inside the workspace (exact state travels with it).
-    #[serde(default = "yes")]
-    pub keep_disk: bool,
+    /// Folders (relative to the workspace files, e.g. `node_modules`,
+    /// `target`) kept on the VM's own disk instead of the shared folder,
+    /// for speed. In `files/` they appear as symlinks into the VM.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_dirs: Vec<String>,
     /// Allow outbound internet from the guest. NOT ENFORCED YET: recorded in
     /// the recipe for when network isolation lands; VMs currently have network.
     #[serde(default = "yes")]
@@ -326,6 +334,13 @@ impl EnvRecipe {
     pub fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(crate::valid_ident(&self.name), "invalid environment name {:?}", self.name);
         anyhow::ensure!(self.cpus >= 1 && self.cpus <= 128, "cpus out of range");
+        for d in &self.local_dirs {
+            let ok = !d.is_empty()
+                && !d.starts_with('/')
+                && d.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
+                && d.chars().all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c));
+            anyhow::ensure!(ok, "local_dirs entry {d:?} must be a plain relative path like node_modules or web/target");
+        }
         Ok(())
     }
 }

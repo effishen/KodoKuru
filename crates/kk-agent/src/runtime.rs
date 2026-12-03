@@ -27,7 +27,34 @@ pub struct EngineHealth {
     pub busy: u32,
     pub capacity: u32,
     pub checked_at: Option<Timestamp>,
+    /// How traffic to the engine is protected: `tls` (post-quantum hybrid
+    /// key exchange when the server supports it), `local` (plain HTTP to this
+    /// machine) or `plain` (plain HTTP over the network: readable on the way).
+    pub transport: String,
 }
+
+/// See [`EngineHealth::transport`].
+pub fn engine_transport(base_url: &str) -> &'static str {
+    let u = base_url.trim().to_ascii_lowercase();
+    if u.starts_with("https://") {
+        return "tls";
+    }
+    let rest = u.strip_prefix("http://").unwrap_or(&u);
+    let authority = rest.split('/').next().unwrap_or("");
+    let host = if let Some(v6) = authority.strip_prefix('[') {
+        v6.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    let local = host == "localhost"
+        || host.parse::<std::net::IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(false);
+    if local {
+        "local"
+    } else {
+        "plain"
+    }
+}
+
 
 pub struct Runtime {
     pub home: Home,
@@ -38,6 +65,9 @@ pub struct Runtime {
     health: RwLock<Vec<EngineHealth>>,
     workspaces: RwLock<HashMap<String, Arc<Workspace>>>,
     pub live: broadcast::Sender<LiveMsg>,
+    vm_check: std::sync::Mutex<Option<tokio_util::sync::CancellationToken>>,
+    /// Recent VM check output, for pages that poll instead of streaming.
+    vm_check_log: std::sync::Mutex<Vec<String>>,
 }
 
 impl Runtime {
@@ -56,6 +86,8 @@ impl Runtime {
             health: RwLock::new(Vec::new()),
             workspaces: RwLock::new(HashMap::new()),
             live,
+            vm_check: Default::default(),
+            vm_check_log: Default::default(),
         }))
     }
 
@@ -211,6 +243,7 @@ impl Runtime {
                 busy: 0,
                 capacity: e.max_concurrent,
                 checked_at: Some(now()),
+                transport: engine_transport(&e.base_url).into(),
             };
             match self.resolve_key(&e.api_key).await {
                 Err(err) => {
@@ -317,11 +350,102 @@ impl Runtime {
         Ok(w)
     }
 
-    /// Stop all runs without marking them stopped, so they resume next start.
+    // ----------------------------------------------------------- VM check
+
+    fn vm_check_path(&self) -> std::path::PathBuf {
+        self.home.machine_dir().join("vm-check.json")
+    }
+
+    /// Last VM check on this machine, if any (machine-specific: a home
+    /// folder moved to another machine starts unchecked there).
+    pub fn vm_check_result(&self) -> Option<kk_env::vmcheck::VmCheck> {
+        let t = std::fs::read_to_string(self.vm_check_path()).ok()?;
+        serde_json::from_str(&t).ok()
+    }
+
+    pub fn vm_check_log(&self) -> Vec<String> {
+        self.vm_check_log.lock().unwrap().clone()
+    }
+
+    pub fn vm_check_running(&self) -> bool {
+        self.vm_check.lock().unwrap().is_some()
+    }
+
+    /// Start the VM check in the background; progress goes out as
+    /// `Live::VmCheck`.
+    pub fn start_vm_check(self: &Arc<Self>) -> Result<()> {
+        let cancel = {
+            let mut g = self.vm_check.lock().unwrap();
+            anyhow::ensure!(g.is_none(), "a VM check is already running");
+            let c = tokio_util::sync::CancellationToken::new();
+            *g = Some(c.clone());
+            c
+        };
+        self.vm_check_log.lock().unwrap().clear();
+        let me = self.clone();
+        tokio::spawn(async move {
+            me.publish(None, Live::VmCheck { running: true, line: None, result: None });
+            let pub_rt = me.clone();
+            let progress = move |line: String| {
+                tracing::info!("vm check: {line}");
+                {
+                    let mut log = pub_rt.vm_check_log.lock().unwrap();
+                    log.push(line.clone());
+                    let n = log.len();
+                    if n > 300 {
+                        log.drain(..n - 300);
+                    }
+                }
+                pub_rt.publish(None, Live::VmCheck { running: true, line: Some(line), result: None });
+            };
+            let r = kk_env::vmcheck::run(&me.home.cache, &progress, &cancel).await;
+            let saved = std::fs::create_dir_all(me.home.machine_dir())
+                .map_err(anyhow::Error::from)
+                .and_then(|_| kk_home::write_atomic(&me.vm_check_path(), serde_json::to_string_pretty(&r)?.as_bytes()));
+            if let Err(e) = saved {
+                tracing::error!("saving VM check result: {e:#}");
+            }
+            *me.vm_check.lock().unwrap() = None;
+            me.publish(None, Live::VmCheck { running: false, line: None, result: Some(Box::new(r)) });
+        });
+        Ok(())
+    }
+
+    pub fn cancel_vm_check(&self) {
+        if let Some(c) = self.vm_check.lock().unwrap().as_ref() {
+            c.cancel();
+        }
+    }
+
+    /// Stop all runs without marking them stopped, so they resume next start,
+    /// then shut down VMs cleanly so the home folder can be copied as is.
     pub async fn shutdown(&self) {
         let ws: Vec<_> = self.workspaces.read().await.values().cloned().collect();
-        for w in ws {
+        for w in &ws {
             w.shutdown().await;
         }
+        let stops = ws.iter().map(|w| async move { (w.name(), w.stop_vms().await) });
+        for (name, problems) in futures::future::join_all(stops).await {
+            for p in problems {
+                tracing::warn!("workspace {name}: VM did not stop cleanly: {p}");
+            }
+        }
+        for w in &ws {
+            let _ = w.store().checkpoint();
+        }
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    #[test]
+    fn classifies_engine_urls() {
+        use super::engine_transport as t;
+        assert_eq!(t("https://api.example.com/v1"), "tls");
+        assert_eq!(t("http://127.0.0.1:8000/v1"), "local");
+        assert_eq!(t("http://localhost:8000/v1"), "local");
+        assert_eq!(t("http://[::1]:8000/v1"), "local");
+        assert_eq!(t("http://192.168.1.50:8000/v1"), "plain");
+        assert_eq!(t("http://mac.local:8000/v1"), "plain");
     }
 }

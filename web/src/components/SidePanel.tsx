@@ -93,7 +93,12 @@ export function Envs({ ws, logs }: { ws: WorkspaceDetail; logs: Record<string, s
       setBusy(null);
     }
   };
-  if (!ws.envs.length) return <p className="muted small">No environments, so the agent only has file tools. It can define a VM after loading the environments skill.</p>;
+  if (!ws.envs.length)
+    return (
+      <p className="muted small">
+        No VMs yet. The agent proposes the VMs this work needs (usually while designing) and creates them once you approve. Until then it only has file tools.
+      </p>
+    );
   return (
     <div className="envs">
       {err && <div className="error">{err}</div>}
@@ -106,7 +111,8 @@ export function Envs({ ws, logs }: { ws: WorkspaceDetail; logs: Record<string, s
           {recipe.description && <div className="muted small">{recipe.description}</div>}
           {recipe.kind === "lima" && (
             <div className="muted small">
-              {recipe.cpus} CPU · {recipe.memory} · {recipe.disk} · disk {recipe.keep_disk ? "kept in workspace" : "in cache"}
+              {recipe.cpus} CPU · {recipe.memory} · {recipe.disk} disk, stored in the workspace
+              {!!recipe.local_dirs?.length && <> · on VM disk: {recipe.local_dirs.join(", ")}</>}
             </div>
           )}
           {status.message && <div className="error small">{status.message}</div>}

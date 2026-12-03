@@ -5,6 +5,7 @@
 pub mod doctor;
 pub mod host;
 pub mod lima;
+pub mod vmcheck;
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -121,6 +122,8 @@ impl Environment for NoneEnv {
 pub struct EnvContext {
     pub workspace_id: String,
     pub files_dir: PathBuf,
+    /// `<workspace>/inputs`, mounted read-only at `/inputs`.
+    pub inputs_dir: PathBuf,
     /// `<workspace>/envs/<name>`
     pub env_dir: PathBuf,
     pub cache_dir: PathBuf,
@@ -166,6 +169,18 @@ pub(crate) fn which(bin: &str) -> Option<PathBuf> {
 pub(crate) fn is_executable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     p.metadata().map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+}
+
+/// Total memory of this machine in GiB (0 if unknown).
+pub fn host_memory_gib() -> f64 {
+    std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|t| {
+            let line = t.lines().find(|l| l.starts_with("MemTotal:"))?;
+            let kb: f64 = line.split_whitespace().nth(1)?.parse().ok()?;
+            Some(kb / 1024.0 / 1024.0)
+        })
+        .unwrap_or(0.0)
 }
 
 /// Parse sizes like `8GiB`, `512MiB`, `4G` into GiB (float) for limactl.
