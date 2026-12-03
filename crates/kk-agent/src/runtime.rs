@@ -143,11 +143,12 @@ impl Runtime {
         Ok(())
     }
 
-    /// The chat engine for a role in a workspace.
-    pub async fn chat_engine_for(&self, role: &Role, settings: &WorkspaceSettings) -> Result<EngineConfig> {
+    /// The chat engine to use: an explicit override (helpers), else the
+    /// workspace default, else the global default, else the first chat engine.
+    pub async fn chat_engine(&self, settings: &WorkspaceSettings, override_id: Option<&str>) -> Result<EngineConfig> {
         let engines = self.engines.read().await;
         let candidates = [
-            role.engine.clone().unwrap_or_default(),
+            override_id.unwrap_or_default().to_string(),
             settings.default_engine.clone(),
             engines.default_chat.clone(),
         ];
@@ -288,6 +289,19 @@ impl Runtime {
     }
 
     pub async fn create_workspace(self: &Arc<Self>, name: &str, template_id: &str) -> Result<Arc<Workspace>> {
+        let w = self.create_workspace_in(&self.home.workspaces_dir(), name, template_id).await?;
+        self.workspaces.write().await.insert(w.id().to_string(), w.clone());
+        self.publish(None, Live::WorkspacesChanged);
+        Ok(w)
+    }
+
+    /// Create a workspace in `parent` without registering it (used by evals).
+    pub async fn create_workspace_in(
+        self: &Arc<Self>,
+        parent: &std::path::Path,
+        name: &str,
+        template_id: &str,
+    ) -> Result<Arc<Workspace>> {
         anyhow::ensure!(!name.trim().is_empty(), "workspace needs a name");
         let (template, _) = self
             .home
@@ -295,12 +309,11 @@ impl Runtime {
             .into_iter()
             .find(|(t, _)| t.id == template_id)
             .with_context(|| format!("unknown template {template_id:?}"))?;
-        let roles: Vec<Role> = self.home.roles()?.into_iter().map(|(r, _)| r).collect();
-        let dir = kk_store::WorkspaceDir::create(&self.home.workspaces_dir(), name, &template, &roles)?;
+        let skills: Vec<Skill> = self.home.skills()?.into_iter().map(|(s, _)| s).collect();
+        std::fs::create_dir_all(parent)?;
+        let dir = kk_store::WorkspaceDir::create(parent, name, &template, &skills)?;
         let w = Workspace::new(self.clone(), dir);
         w.initialize(&template).await?;
-        self.workspaces.write().await.insert(w.id().to_string(), w.clone());
-        self.publish(None, Live::WorkspacesChanged);
         Ok(w)
     }
 

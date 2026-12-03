@@ -4,14 +4,17 @@
 //! engine (streaming) → execute tool calls → repeat, until the agent gives a
 //! final reply that survives KodoKuru's checks:
 //!
+//! - **new input**: messages that arrived during the run are answered first;
 //! - **checklist nudge**: open checklist items must be finished or removed;
-//! - **completion self-check**: the model judges its reply against the
-//!   request (COMPLETE / CONTINUE / NEEDS_INPUT), bounded per run;
-//! - **new input**: messages that arrived during the run are answered first.
+//! - **verification** (workspace setting): the model's own completion check,
+//!   or an independent reviewer helper that inspects the result with a fresh
+//!   context and look-and-run tools only.
 //!
-//! The final reply is delivered as a report to agents that sent work. Runs
-//! survive engine outages (wait and retry), restarts (resume from the log)
-//! and context limits (compaction).
+//! The same loop runs helpers: a `delegate` call creates a helper, runs this
+//! loop for it inline and returns its final reply as the tool result.
+//! Several delegations in one reply run in parallel. Runs survive engine
+//! outages (wait and retry), restarts (resume from the log) and context
+//! limits (compaction).
 
 use anyhow::{anyhow, Context, Result};
 use kk_core::*;
@@ -22,12 +25,15 @@ use std::time::Duration;
 use crate::context;
 use crate::prompt;
 use crate::tools::{self, Tool, ToolCtx};
+use futures::StreamExt;
+use std::collections::BTreeSet;
 use crate::workspace::{RunCtl, StopReason, Workspace};
 use crate::Live;
 
 const MAX_TOOL_OUTPUT: usize = 60_000;
 const MAX_CHECKLIST_NUDGES: u32 = 1;
 const MAX_SELF_CHECKS: u32 = 2;
+const MAX_REVIEWS: u32 = 2;
 
 enum Exit {
     Cancelled,
@@ -118,8 +124,7 @@ async fn run_inner(ws: &Arc<Workspace>, agent_id: &str, ctl: &RunCtl) -> Result<
         }
         ws.set_run_state(agent_id, RunState::Running);
         let inputs_after = last_final_seq(ws, agent_id)?;
-        let final_text = run_turns(ws, &agent, ctl).await?;
-        deliver_reports(ws, &agent, inputs_after, &final_text)?;
+        run_turns(ws, &agent, ctl, Mode::Main { inputs_after }).await?;
         ws.set_run_state(agent_id, RunState::Idle);
         if !ws.finish_or_continue(agent_id, ctl) {
             return Ok(());
@@ -127,32 +132,95 @@ async fn run_inner(ws: &Arc<Workspace>, agent_id: &str, ctl: &RunCtl) -> Result<
     }
 }
 
+/// Run a helper to completion and return its final reply.
+pub async fn run_helper(ws: &Arc<Workspace>, helper: &AgentInfo, ctl: &RunCtl, only: Option<&'static [&'static str]>) -> Result<String> {
+    ws.set_run_state(&helper.id, RunState::Running);
+    // Boxed: run_turns -> review -> run_helper -> run_turns recurses.
+    let r = Box::pin(run_turns(ws, helper, ctl, Mode::Helper { only })).await;
+    match r {
+        Ok(text) => {
+            ws.set_run_state(&helper.id, RunState::Idle);
+            Ok(text)
+        }
+        Err(Abort::Exit(ExitKind::Cancelled)) => {
+            ws.set_run_state(&helper.id, RunState::Stopped);
+            Err(anyhow!("the helper was stopped"))
+        }
+        Err(Abort::Exit(ExitKind::Locked)) => Err(anyhow!("KodoKuru was locked")),
+        Err(Abort::Exit(ExitKind::Paused(reason))) => {
+            ws.set_run_state(&helper.id, RunState::Paused { reason: reason.clone() });
+            Err(anyhow!("the helper stopped early: {reason}"))
+        }
+        Err(Abort::Fail(e)) => {
+            ws.set_run_state(&helper.id, RunState::Error { message: format!("{e:#}") });
+            Err(e)
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Mode {
+    /// The workspace's agent. `inputs_after`: seq of its previous final reply.
+    Main { inputs_after: i64 },
+    /// A helper, optionally limited to some tool names.
+    Helper { only: Option<&'static [&'static str]> },
+}
+
+/// Tool groups unlocked for an agent: its base set plus the groups of
+/// preloaded skills and of every skill it has loaded.
+fn unlocked_groups(ws: &Workspace, agent: &AgentInfo, preloaded: &[Skill]) -> Result<BTreeSet<String>> {
+    let base = if agent.is_main() { tools::MAIN_BASE } else { tools::HELPER_BASE };
+    let mut g: BTreeSet<String> = base.iter().map(|s| s.to_string()).collect();
+    for s in preloaded {
+        g.extend(s.tools.iter().cloned());
+    }
+    let loaded: BTreeSet<String> = ws
+        .store()
+        .agent_events(&agent.id, 0)?
+        .into_iter()
+        .filter_map(|e| match e.kind {
+            EventKind::SkillLoaded { skill } => Some(skill),
+            _ => None,
+        })
+        .collect();
+    for name in loaded {
+        if let Some(s) = ws.skills()?.into_iter().find(|s| s.name == name) {
+            g.extend(s.tools);
+        }
+    }
+    if !agent.is_main() {
+        g.remove("delegate");
+    }
+    Ok(g)
+}
+
 /// Run model/tool turns until a final reply is accepted. Returns its text.
-async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl) -> Result<String, Abort> {
+async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl, mode: Mode) -> Result<String, Abort> {
     let store = ws.store();
     let rt = &ws.rt;
-    let role = ws.ensure_role(&agent.role_id)?;
     let settings = ws.settings();
-    let engine = rt.chat_engine_for(&role, &settings).await?;
+    let engine = rt.chat_engine(&settings, agent.engine.as_deref()).await?;
     let key = rt.resolve_key(&engine.api_key).await?;
-    let tctx = ToolCtx { ws: ws.clone(), agent: agent.clone(), role: role.clone(), cancel: ctl.cancel.clone() };
-    let tools = tools::for_role(&tctx).await;
+    let tctx = ToolCtx { ws: ws.clone(), agent: agent.clone(), cancel: ctl.cancel.clone(), ctl: ctl.clone() };
     let text_mode = engine.tool_call_mode == ToolCallMode::Text;
     let envs = ws.env_recipes().unwrap_or_default();
-    let team = ws.agents()?;
     let manifest = ws.manifest();
-    let default_env = role.environment.clone().or(settings.default_environment.clone());
-    let system = prompt::system_prompt(&prompt::PromptInput {
-        manifest: &manifest,
-        agent,
-        role: &role,
-        envs: &envs,
-        default_env: default_env.as_deref(),
-        team: &team,
-        tool_text: text_mode.then(|| tools::text_instructions(&tools)),
-    });
-    let specs = if text_mode { vec![] } else { tools::specs(&tools) };
-    let tools_chars = serde_json::to_string(&specs).map(|s| s.len()).unwrap_or(0);
+    let catalog = ws.skills().unwrap_or_default();
+    let preload_names: Vec<String> = match mode {
+        Mode::Main { .. } => manifest.preload.clone(),
+        Mode::Helper { .. } => agent.skill.iter().cloned().collect(),
+    };
+    let mut preloaded = Vec::new();
+    for n in &preload_names {
+        match ws.find_skill(n)? {
+            Some(s) => preloaded.push(s),
+            None => ws.notice(Some(&agent.id), "warn", format!("Skill `{n}` is missing; continuing without it.")),
+        }
+    }
+    let only = match mode {
+        Mode::Helper { only } => only,
+        Mode::Main { .. } => None,
+    };
     let ctx_window = engine.context_window.max(2048) as usize;
     let max_out = (engine.max_output_tokens as usize).min(ctx_window / 2).max(256);
     let budget = (ctx_window - max_out) * 85 / 100;
@@ -160,6 +228,7 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl) -> Resu
     let mut steps = 0u32;
     let mut nudges = 0u32;
     let mut checks = 0u32;
+    let mut reviews = 0u32;
     let mut empty_replies = 0u32;
     let mut did_work = false;
     let mut compacted_for_overflow = false;
@@ -168,6 +237,20 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl) -> Resu
         if ctl.cancel.is_cancelled() {
             return exit(Exit::Cancelled);
         }
+        let groups = unlocked_groups(ws, agent, &preloaded)?;
+        let tools = tools::available(&tctx, &groups, only).await;
+        let system = prompt::system_prompt(&prompt::PromptInput {
+            manifest: &manifest,
+            agent,
+            envs: &envs,
+            default_env: settings.default_environment.as_deref(),
+            catalog: &catalog,
+            preloaded: &preloaded,
+            tool_text: text_mode.then(|| tools::text_instructions(&tools)),
+        });
+        let specs = if text_mode { vec![] } else { tools::specs(&tools) };
+        let tools_chars = serde_json::to_string(&specs).map(|s| s.len()).unwrap_or(0);
+
         let agents = ws.agents()?;
         let hist = context::load(store, &agent.id)?;
         let msgs = context::to_messages(&hist, &agents, text_mode);
@@ -182,8 +265,8 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl) -> Resu
             messages,
             tools: specs.clone(),
             max_tokens: Some(max_out as u32),
-            temperature: role.temperature,
-            reasoning_effort: role.reasoning_effort.clone(),
+            temperature: None,
+            reasoning_effort: None,
             json_mode: false,
         };
         let resp = match call_llm(ws, &agent.id, &engine, key.as_deref(), &req, ctl, true).await {
@@ -210,16 +293,7 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl) -> Resu
 
         if !resp.tool_calls.is_empty() {
             did_work = true;
-            for call in &resp.tool_calls {
-                if ctl.cancel.is_cancelled() {
-                    return exit(Exit::Cancelled);
-                }
-                let (output, is_error) = execute_tool(ws, &tctx, &tools, call).await?;
-                ws.emit(
-                    Some(&agent.id),
-                    EventKind::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output, is_error },
-                )?;
-            }
+            execute_calls(ws, &tctx, &tools, &resp.tool_calls, settings.max_parallel_helpers.max(1) as usize).await?;
             steps += 1;
             if steps >= settings.max_steps_per_run {
                 return exit(Exit::Paused(format!("reached the limit of {} tool steps in one run", settings.max_steps_per_run)));
@@ -235,13 +309,12 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl) -> Resu
                 continue;
             }
         }
-        if context::has_unprocessed_input(store, &agent.id)? {
+        if matches!(mode, Mode::Main { .. }) && context::has_unprocessed_input(store, &agent.id)? {
             // Messages arrived while we were working: answer them too.
             ctl.again.store(false, std::sync::atomic::Ordering::SeqCst);
             continue;
         }
-        let open: Vec<ChecklistItem> =
-            open_items(&store.checklist(&agent.id)?).into_iter().cloned().collect();
+        let open: Vec<ChecklistItem> = open_items(&store.checklist(&agent.id)?).into_iter().cloned().collect();
         if !open.is_empty() && nudges < MAX_CHECKLIST_NUDGES {
             nudges += 1;
             let list = open.iter().map(|i| format!("- {}", i.content)).collect::<Vec<_>>().join("\n");
@@ -255,22 +328,82 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl) -> Resu
             )?;
             continue;
         }
-        if role.self_check && did_work && checks < MAX_SELF_CHECKS {
-            checks += 1;
-            match self_check(ws, agent, &engine, key.as_deref(), &system, &specs, text_mode, ctl).await? {
-                Verdict::Continue { unmet, next } => {
-                    harness(
-                        ws,
-                        &agent.id,
-                        &format!("Completion check: not finished yet.\nUnmet: {unmet}\nNext: {next}\nContinue working, then give your final report."),
-                    )?;
-                    continue;
+        if let Mode::Main { inputs_after } = mode {
+            if did_work {
+                match settings.verification {
+                    Verification::Off => {}
+                    Verification::SelfCheck if checks < MAX_SELF_CHECKS => {
+                        checks += 1;
+                        if let Verdict::Continue { unmet, next } =
+                            self_check(ws, agent, &engine, key.as_deref(), &system, &specs, text_mode, ctl).await?
+                        {
+                            harness(
+                                ws,
+                                &agent.id,
+                                &format!("Completion check: not finished yet.\nUnmet: {unmet}\nNext: {next}\nContinue working, then give your final report."),
+                            )?;
+                            continue;
+                        }
+                    }
+                    Verification::Reviewer if reviews < MAX_REVIEWS => {
+                        reviews += 1;
+                        if let Some(problems) = review(ws, agent, inputs_after, &resp.content, ctl).await? {
+                            harness(
+                                ws,
+                                &agent.id,
+                                &format!(
+                                    "An independent review of your work found problems:\n{problems}\nCheck each one against the workspace. Fix the real ones; if a finding is wrong, say why in your report. Then give your final report."
+                                ),
+                            )?;
+                            continue;
+                        }
+                    }
+                    _ => {}
                 }
-                Verdict::Complete | Verdict::NeedsInput | Verdict::Unknown => {}
             }
         }
         return Ok(resp.content);
     }
+}
+
+/// Execute one assistant turn's tool calls. Ordinary calls run in order;
+/// `delegate` calls run in parallel (bounded). Results are recorded in call
+/// order as soon as each prefix of calls has finished.
+async fn execute_calls(ws: &Arc<Workspace>, ctx: &ToolCtx, tools: &[Arc<dyn Tool>], calls: &[ToolCall], parallel: usize) -> Result<(), Abort> {
+    let n = calls.len();
+    let mut results: Vec<Option<(String, bool)>> = vec![None; n];
+    let mut emitted = 0usize;
+    let flush = |results: &mut Vec<Option<(String, bool)>>, emitted: &mut usize| -> Result<(), Abort> {
+        while *emitted < n {
+            let Some((output, is_error)) = results[*emitted].take() else { break };
+            let c = &calls[*emitted];
+            ws.emit(Some(&ctx.agent.id), EventKind::ToolResult { call_id: c.id.clone(), name: c.name.clone(), output, is_error })?;
+            *emitted += 1;
+        }
+        Ok(())
+    };
+    let is_delegate = |c: &ToolCall| c.name == tools::delegate::NAME;
+    for (i, c) in calls.iter().enumerate() {
+        if is_delegate(c) {
+            continue;
+        }
+        if ctx.cancel.is_cancelled() {
+            return exit(Exit::Cancelled);
+        }
+        results[i] = Some(execute_tool(ws, ctx, tools, c).await?);
+        flush(&mut results, &mut emitted)?;
+    }
+    let delegated: Vec<usize> = (0..n).filter(|i| is_delegate(&calls[*i])).collect();
+    if !delegated.is_empty() {
+        let mut stream = futures::stream::iter(delegated)
+            .map(|i| async move { (i, execute_tool(ws, ctx, tools, &calls[i]).await) })
+            .buffer_unordered(parallel);
+        while let Some((i, r)) = stream.next().await {
+            results[i] = Some(r?);
+            flush(&mut results, &mut emitted)?;
+        }
+    }
+    Ok(())
 }
 
 fn harness(ws: &Workspace, agent_id: &str, text: &str) -> Result<()> {
@@ -435,7 +568,7 @@ async fn self_check(
         Verdict::Unknown => "unclear (accepted)".to_string(),
         Verdict::Continue { unmet, .. } => format!("CONTINUE — {unmet}"),
     };
-    let _ = ws.emit(Some(&agent.id), EventKind::Notice { level: "check".into(), text: format!("Completion check: {label}") });
+    let _ = ws.emit(Some(&agent.id), EventKind::Notice { level: "check".into(), text: format!("Completion check: {label}"), link: None });
     Ok(v)
 }
 
@@ -500,8 +633,8 @@ async fn compact(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, 
     let req = ChatRequest {
         messages: vec![
             ChatMessage::system(format!(
-                "You maintain the working memory of {} ({}), an agent in KodoKuru. You write precise, complete summaries.",
-                agent.name, agent.role_id
+                "You maintain the working memory of {}, an agent in KodoKuru. You write precise, complete summaries.",
+                agent.name
             )),
             ChatMessage::user(user),
         ],
@@ -520,43 +653,71 @@ async fn compact(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, 
     Ok(())
 }
 
-/// Deliver the final reply to agents that sent this agent work or questions
-/// since its previous final reply, and move assigned tasks to review.
-fn deliver_reports(ws: &Arc<Workspace>, agent: &AgentInfo, after_seq: i64, text: &str) -> Result<()> {
-    let events = ws.store().agent_events(&agent.id, after_seq)?;
-    let mut senders: Vec<String> = Vec::new();
-    let mut tasks: Vec<String> = Vec::new();
-    for e in &events {
-        if let EventKind::Message { from: Sender::Agent { id }, kind, .. } = &e.kind {
-            match kind {
-                MessageKind::Chat => {}
-                MessageKind::TaskAssignment { task_id } => tasks.push(task_id.clone()),
-                // Replies to reports don't bounce back (no ping-pong).
-                MessageKind::Report | MessageKind::Harness => continue,
-            }
-            if id != &agent.id && !senders.contains(id) {
-                senders.push(id.clone());
-            }
-        }
+/// Independent review: a fresh helper with the reviewer skill and
+/// look-and-run tools checks the work. Returns the problems on FAIL.
+async fn review(ws: &Arc<Workspace>, agent: &AgentInfo, inputs_after: i64, reply: &str, ctl: &RunCtl) -> Result<Option<String>, Abort> {
+    let settings = ws.settings();
+    let Some(skill) = ws.find_skill(&settings.reviewer_skill)? else {
+        ws.notice(Some(&agent.id), "warn", format!("Reviewer skill `{}` not found; skipping the review.", settings.reviewer_skill));
+        return Ok(None);
+    };
+    let requests: Vec<String> = ws
+        .store()
+        .agent_events(&agent.id, inputs_after)?
+        .into_iter()
+        .filter_map(|e| match e.kind {
+            EventKind::Message { from: Sender::User, text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    if requests.is_empty() {
+        return Ok(None);
     }
-    for tid in &tasks {
-        if let Some(mut t) = ws.store().task(tid)? {
-            if t.status == TaskStatus::InProgress || t.status == TaskStatus::Todo {
-                t.status = TaskStatus::Review;
-                t.notes.push(TaskNote { by: Sender::Harness, text: format!("{} reported back.", agent.name), at: now() });
-                t.updated_at = now();
-                ws.emit(None, EventKind::TaskUpsert { task: t })?;
+    let checklist = tools::render_checklist(&ws.store().checklist(&agent.id)?);
+    let helper = ws.create_helper(agent, "Independent review", Some(skill.name.clone()), None)?;
+    ws.emit(
+        Some(&helper.id),
+        EventKind::Message {
+            to: helper.id.clone(),
+            from: Sender::agent(&agent.id),
+            text: prompt::review_task(&requests, reply, &checklist),
+            kind: MessageKind::Delegation,
+        },
+    )?;
+    let out = match run_helper(ws, &helper, ctl, Some(tools::REVIEWER_TOOLS)).await {
+        Ok(t) => t,
+        Err(e) => {
+            if ctl.cancel.is_cancelled() {
+                return exit(Exit::Cancelled);
             }
+            ws.emit(
+                Some(&agent.id),
+                EventKind::Notice { level: "review".into(), text: format!("Independent review failed to run: {e:#}"), link: Some(helper.id) },
+            )?;
+            return Ok(None);
         }
+    };
+    let verdict = parse_review(&out);
+    let text = match &verdict {
+        Some(p) => format!("Independent review: FAIL — {} problem(s)", p.lines().filter(|l| l.trim_start().starts_with('-')).count().max(1)),
+        None if out.to_uppercase().contains("VERDICT: PASS") => "Independent review: PASS".to_string(),
+        None => "Independent review: no clear verdict (accepted)".to_string(),
+    };
+    ws.emit(Some(&agent.id), EventKind::Notice { level: "review".into(), text, link: Some(helper.id) })?;
+    Ok(verdict)
+}
+
+/// `VERDICT: FAIL` + the problems after it, or None for PASS/unclear.
+fn parse_review(text: &str) -> Option<String> {
+    let up = text.to_uppercase();
+    let i = up.rfind("VERDICT:")?;
+    let rest = &text[i + "VERDICT:".len()..];
+    let rest_up = rest.trim_start().to_uppercase();
+    if !rest_up.starts_with("FAIL") {
+        return None;
     }
-    let body = if text.trim().is_empty() { "(no report text)".to_string() } else { text.to_string() };
-    let body = if tasks.is_empty() { body } else { format!("Tasks: {}\n\n{body}", tasks.join(", ")) };
-    for s in senders {
-        if ws.store().agent(&s)?.is_some() {
-            ws.send_message(&s, Sender::agent(&agent.id), &body, MessageKind::Report)?;
-        }
-    }
-    Ok(())
+    let after = rest.trim_start()[4..].trim().trim_matches('`').trim();
+    Some(if after.is_empty() { "(the reviewer gave no details)".to_string() } else { after.to_string() })
 }
 
 #[cfg(test)]
@@ -577,5 +738,13 @@ mod tests {
         assert!(matches!(parse_verdict(&resp(r#"{"status":"CONTINUE"}"#)), Verdict::Complete));
         assert!(matches!(parse_verdict(&resp("NEEDS_INPUT")), Verdict::NeedsInput));
         assert!(matches!(parse_verdict(&resp("whatever")), Verdict::Unknown));
+    }
+
+    #[test]
+    fn reviews() {
+        assert_eq!(parse_review("All good.\nVERDICT: PASS"), None);
+        assert_eq!(parse_review("```\nVERDICT: FAIL\n- tests missing\n```").as_deref(), Some("- tests missing"));
+        assert_eq!(parse_review("verdict: fail"), Some("(the reviewer gave no details)".into()));
+        assert_eq!(parse_review("no verdict here"), None);
     }
 }

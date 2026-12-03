@@ -124,7 +124,7 @@ impl Tool for EnvDefine {
     async fn approval(&self, ctx: &ToolCtx, a: &Value) -> Option<String> {
         let kind = a.get("kind").and_then(|v| v.as_str()).unwrap_or("");
         // Host environments are unisolated: always ask.
-        if kind == "host" || ctx.ws.settings().team_policy == Policy::Ask {
+        if kind == "host" || ctx.ws.settings().command_policy == Policy::Ask {
             return Some(format!("Define {kind} environment `{}`", a.get("name").and_then(|v| v.as_str()).unwrap_or("?")));
         }
         None

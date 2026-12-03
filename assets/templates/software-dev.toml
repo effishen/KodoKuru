@@ -1,14 +1,13 @@
 id = "software-dev"
 name = "Software development"
-description = "Architect-led team with developers and independent QA, working in a Linux VM."
-lead_role = "architect"
-roles = ["architect", "developer", "qa", "writer"]
-initial_agents = ["developer", "qa"]
+description = "Builds software in a Linux VM. Results are checked by an independent reviewer before they count as done."
+skills = ["software-design", "implementation", "debugging", "review", "report-writing", "environments", "skill-authoring"]
 workspace_prompt = "This workspace builds software. Source code lives in `src/` unless the design says otherwise. Use git in the workspace files for history."
 
 [settings]
 command_policy = "auto"
-team_policy = "auto"
+verification = "reviewer"
+reviewer_skill = "review"
 default_environment = "dev"
 
 [[environment]]

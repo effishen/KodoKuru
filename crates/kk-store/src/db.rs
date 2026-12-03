@@ -243,6 +243,17 @@ impl Store {
         .collect()
     }
 
+    /// How often each skill was loaded, and when last: (skill, count, last).
+    pub fn skill_usage(&self) -> Result<Vec<(String, u64, String)>> {
+        let conn = self.conn();
+        let mut st = conn.prepare(
+            "SELECT json_extract(data, '$.skill') AS s, COUNT(*), MAX(ts) FROM events \
+             WHERE type = 'skill_loaded' GROUP BY s",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64, r.get::<_, String>(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn meta_get(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn()
@@ -274,8 +285,11 @@ mod tests {
         let agent = AgentInfo {
             id: "a-1".into(),
             name: "Lead".into(),
-            role_id: "assistant".into(),
-            is_lead: true,
+            kind: AgentKind::Main,
+            parent: None,
+            task: None,
+            skill: None,
+            engine: None,
             created_by: Sender::User,
         };
         s.append(NewEvent::new(Some("a-1"), EventKind::AgentCreated { agent: agent.clone() })).unwrap();
@@ -298,5 +312,9 @@ mod tests {
         assert_eq!(s.events_after(0, 100).unwrap().len(), 5);
         assert_eq!(s.agent_events("a-1", 0).unwrap().len(), 2);
         assert_eq!(s.next_task_id().unwrap(), "T-1");
+        s.append(NewEvent::new(Some("a-1"), EventKind::SkillLoaded { skill: "debugging".into() })).unwrap();
+        s.append(NewEvent::new(Some("a-1"), EventKind::SkillLoaded { skill: "debugging".into() })).unwrap();
+        let u = s.skill_usage().unwrap();
+        assert_eq!((u[0].0.as_str(), u[0].1), ("debugging", 2));
     }
 }

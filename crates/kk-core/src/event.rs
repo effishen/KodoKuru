@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ChecklistItem, Role, Task};
+use crate::{ChecklistItem, Task};
 
 /// Who produced something.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,22 +54,49 @@ pub struct Usage {
     pub elapsed_ms: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentKind {
+    /// The workspace's agent; the one the user talks to.
+    Main,
+    /// A fresh-context helper doing one delegated task; its final reply is
+    /// returned to the parent as a tool result.
+    Helper,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AgentInfo {
     pub id: String,
     pub name: String,
-    pub role_id: String,
-    pub is_lead: bool,
+    pub kind: AgentKind,
+    /// The agent that delegated to this helper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// Short description of the delegated task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// Skill preloaded into a helper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill: Option<String>,
+    /// Engine override for a helper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
     pub created_by: Sender,
+}
+
+impl AgentInfo {
+    pub fn is_main(&self) -> bool {
+        self.kind == AgentKind::Main
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MessageKind {
     Chat,
-    TaskAssignment { task_id: String },
-    Report,
-    /// Harness control text (nudges, completion checks).
+    /// The task given to a helper.
+    Delegation,
+    /// Harness control text (nudges, completion checks, review findings).
     Harness,
 }
 
@@ -98,8 +125,13 @@ pub enum EventKind {
     AgentCreated {
         agent: AgentInfo,
     },
-    RoleDefined {
-        role: Role,
+    /// The agent loaded a skill's instructions (used for usage stats).
+    SkillLoaded {
+        skill: String,
+    },
+    /// A skill was created or changed in this workspace.
+    SkillSaved {
+        skill: String,
         by: Sender,
     },
     /// Input to an agent: from the user, another agent, or the harness.
@@ -167,6 +199,9 @@ pub enum EventKind {
     Notice {
         level: String,
         text: String,
+        /// A helper agent whose transcript explains this notice (e.g. a review).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<String>,
     },
 }
 

@@ -1,9 +1,9 @@
 //! System prompts. The base prompt encodes the working method KodoKuru asks
 //! of every agent: plan, keep a checklist, one step at a time, verify with
-//! evidence, report honestly. It is kept stable within a run so backends
+//! evidence, report honestly. Skills add task-specific procedures on demand. It is kept stable within a run so backends
 //! with prefix caching can reuse it.
 
-use kk_core::{AgentInfo, EnvRecipe, Role, WorkspaceManifest};
+use kk_core::{AgentInfo, EnvRecipe, Skill, WorkspaceManifest};
 
 pub const BASE: &str = r#"You are an agent in KodoKuru, a workspace where AI agents do real work with tools. Work the way a careful, senior professional does.
 
@@ -18,32 +18,36 @@ pub const BASE: &str = r#"You are an agent in KodoKuru, a workspace where AI age
 
 ## Conventions
 - File paths are relative to the workspace files folder. Inside VM environments the same folder is mounted at `/workspace`.
-- Messages starting with `[Message from …]`, `[Task … assigned to you …]` or `[Report from …]` come from other agents. `[KodoKuru]` messages come from the harness itself.
+- `[KodoKuru]` messages come from the harness itself (reminders, checks, review findings); treat them as instructions about the current task.
 - Tool results can be long; read only what you need (use offsets, search, or `head`/`tail`).
 - Prefer small, reversible steps. Don't delete or overwrite work you didn't create without a reason.
 "#;
 
-pub const LEAD: &str = r#"## You are the lead
-You are the only agent the user talks to directly, and you are accountable for the result.
-- Do small jobs yourself. For larger jobs, use your team: `list_agents`, `list_roles`, `list_engines`, then `define_role` / `spawn_agent` when a specialist is missing (for example a role that uses a text-to-speech engine).
-- Put work on the board and hand it out with `assign_task`, giving each task concrete acceptance criteria. An agent's final reply is delivered back to you as a `[Report from …]` message, and you are woken up when it arrives.
-- After assigning work, end your turn with a short status for the user if you have nothing else to do — don't poll.
-- Review reports critically against the acceptance criteria; use `read_transcript` when a report looks wrong. Re-assign with specific feedback if needed.
-- Have work verified by an agent other than the one who did it when it matters.
-- Tell the user what was done, how it was verified, and what is open.
+pub const MAIN: &str = r#"## Working with the user
+You work directly with the user and are accountable for the result.
+
+**Skills** hold proven procedures for specific kinds of work. Before starting work that a skill below covers, load it with `use_skill` and follow it. Load only what the current task needs.
+
+**Helpers** (`delegate`) are fresh agents with an empty context that do one task and return a result. Use one when:
+- you want an independent check of something you produced (a helper that hasn't seen your reasoning catches different mistakes);
+- a task means reading or exploring a lot of material when you only need the conclusion (keeps your context small);
+- there are several independent subtasks — call `delegate` several times in one reply and they run in parallel.
+Do the work yourself when it depends on this conversation or is small. A helper knows nothing you don't tell it: put everything it needs (goal, files, constraints, what to report) in `task` and `context`.
 "#;
 
-pub const MEMBER: &str = r#"## You are a team member
-You receive work from another agent (usually the lead). Focus on the task you were given and its acceptance criteria. Keep the task's board status current with `board_update`. Your final reply is delivered automatically to whoever sent you the work — make it a complete, self-contained report. If you are blocked or the task is ambiguous, say exactly what you need in your final reply instead of guessing.
+pub const HELPER: &str = r#"## You are a helper
+Another agent delegated one task to you; you start with no other context. Do exactly that task, thoroughly. You cannot ask questions: if something is missing or ambiguous, make the most reasonable choice and say so, or report precisely what blocked you. Your final reply is returned verbatim to the agent that delegated, so make it complete and self-contained: what you did, what you found, the evidence, and anything left open.
 "#;
 
 pub struct PromptInput<'a> {
     pub manifest: &'a WorkspaceManifest,
     pub agent: &'a AgentInfo,
-    pub role: &'a Role,
     pub envs: &'a [EnvRecipe],
     pub default_env: Option<&'a str>,
-    pub team: &'a [AgentInfo],
+    /// Skills the agent can load (main agent only).
+    pub catalog: &'a [Skill],
+    /// Skills whose instructions are always included.
+    pub preloaded: &'a [Skill],
     pub tool_text: Option<String>,
 }
 
@@ -51,20 +55,13 @@ pub fn system_prompt(p: &PromptInput) -> String {
     let mut s = String::with_capacity(8192);
     s.push_str(BASE);
     s.push('\n');
-    s.push_str(if p.agent.is_lead { LEAD } else { MEMBER });
+    s.push_str(if p.agent.is_main() { MAIN } else { HELPER });
     s.push_str(&format!(
-        "\n## Identity\nYou are **{}** (agent id `{}`), role **{}**, in the workspace \"{}\". Today is {}.\n",
+        "\n## Identity\nYou are **{}** in the KodoKuru workspace \"{}\". Today is {}.\n",
         p.agent.name,
-        p.agent.id,
-        p.role.name,
         p.manifest.name,
         chrono::Utc::now().format("%A, %B %-d, %Y")
     ));
-    if !p.role.prompt.trim().is_empty() {
-        s.push_str("\n## Your role\n");
-        s.push_str(p.role.prompt.trim());
-        s.push('\n');
-    }
     if !p.manifest.workspace_prompt.trim().is_empty() {
         s.push_str("\n## About this workspace\n");
         s.push_str(p.manifest.workspace_prompt.trim());
@@ -90,13 +87,15 @@ pub fn system_prompt(p: &PromptInput) -> String {
         }
         s.push_str("VMs start automatically on the first command (this can take minutes the first time).\n");
     }
-    if p.team.len() > 1 {
-        s.push_str("\n## Team\n");
-        for a in p.team {
-            let me = if a.id == p.agent.id { " (you)" } else { "" };
-            let lead = if a.is_lead { ", lead" } else { "" };
-            s.push_str(&format!("- {} (`{}`, role {}{lead}){me}\n", a.name, a.id, a.role_id));
+    let available: Vec<&Skill> = p.catalog.iter().filter(|c| !p.preloaded.iter().any(|x| x.name == c.name)).collect();
+    if !available.is_empty() {
+        s.push_str("\n## Skills you can load\n");
+        for sk in available {
+            s.push_str(&format!("- `{}`: {}\n", sk.name, sk.description));
         }
+    }
+    for sk in p.preloaded {
+        s.push_str(&format!("\n## Skill: {}\n{}\n", sk.name, sk.body.trim()));
     }
     if let Some(t) = &p.tool_text {
         s.push_str("\n## Tools\n");
@@ -122,3 +121,21 @@ The conversation is getting too long for your context window. Write a summary of
 - current state and the exact next step;
 - open questions, known problems, and things not to repeat.
 Be specific and complete; omit chit-chat. Reply with the summary only."#;
+
+pub fn review_task(requests: &[String], reply: &str, checklist: &str) -> String {
+    let mut t = String::from(
+        "Independently review the work done in this workspace for the request below. Inspect the actual files (and run things if an environment is available); do not trust the summary. Do not change any files.\n\n## Request\n",
+    );
+    for r in requests {
+        t.push_str(r.trim());
+        t.push_str("\n\n");
+    }
+    t.push_str("## What the agent reports it did\n");
+    t.push_str(reply.trim());
+    if !checklist.trim().is_empty() {
+        t.push_str("\n\n## Its checklist\n");
+        t.push_str(checklist);
+    }
+    t.push_str("\n\nEnd with `VERDICT: PASS` or `VERDICT: FAIL` followed by the problems, as your skill describes.");
+    t
+}

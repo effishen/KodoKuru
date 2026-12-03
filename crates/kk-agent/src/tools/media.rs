@@ -1,5 +1,5 @@
 //! Capability-engine tools: text-to-speech and image generation through
-//! engines listed in the role's `engines`.
+//! engines configured for the workspace.
 
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
@@ -7,17 +7,17 @@ use kk_core::{EngineConfig, EngineKind, Policy};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-use super::{opt_s, role_engines, s, Tool, ToolCtx};
+use super::{engines_of_kind, opt_s, s, Tool, ToolCtx};
 
 pub fn tools() -> Vec<Arc<dyn Tool>> {
     vec![Arc::new(TextToSpeech), Arc::new(GenerateImage)]
 }
 
 async fn pick(ctx: &ToolCtx, kind: EngineKind, wanted: Option<&str>) -> Result<EngineConfig> {
-    let engines = role_engines(ctx, kind).await;
+    let engines = engines_of_kind(ctx, kind).await;
     match wanted {
-        Some(w) => engines.into_iter().find(|e| e.id == w).with_context(|| format!("engine {w:?} is not available to your role")),
-        None => engines.into_iter().next().with_context(|| format!("your role has no {} engine", kind.as_str())),
+        Some(w) => engines.into_iter().find(|e| e.id == w).with_context(|| format!("engine {w:?} is not available in this workspace")),
+        None => engines.into_iter().next().with_context(|| format!("no {} engine is configured or allowed in this workspace", kind.as_str())),
     }
 }
 
@@ -45,7 +45,7 @@ impl Tool for TextToSpeech {
         "media"
     }
     fn description(&self) -> String {
-        "Turn text into an audio file using a text-to-speech engine available to your role.".into()
+        "Turn text into an audio file using a text-to-speech engine.".into()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "required": ["text", "output_path"], "properties": {
@@ -57,7 +57,7 @@ impl Tool for TextToSpeech {
         }})
     }
     async fn available(&self, ctx: &ToolCtx) -> bool {
-        !role_engines(ctx, EngineKind::Tts).await.is_empty()
+        !engines_of_kind(ctx, EngineKind::Tts).await.is_empty()
     }
     async fn approval(&self, ctx: &ToolCtx, a: &Value) -> Option<String> {
         let e = pick(ctx, EngineKind::Tts, opt_s(a, "engine")).await.ok()?;
@@ -88,7 +88,7 @@ impl Tool for GenerateImage {
         "media"
     }
     fn description(&self) -> String {
-        "Generate an image from a prompt using an image engine available to your role.".into()
+        "Generate an image from a prompt using an image engine.".into()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "required": ["prompt", "output_path"], "properties": {
@@ -99,7 +99,7 @@ impl Tool for GenerateImage {
         }})
     }
     async fn available(&self, ctx: &ToolCtx) -> bool {
-        !role_engines(ctx, EngineKind::Image).await.is_empty()
+        !engines_of_kind(ctx, EngineKind::Image).await.is_empty()
     }
     async fn approval(&self, ctx: &ToolCtx, a: &Value) -> Option<String> {
         let e = pick(ctx, EngineKind::Image, opt_s(a, "engine")).await.ok()?;

@@ -14,15 +14,12 @@ pub fn tools() -> Vec<Arc<dyn Tool>> {
     vec![Arc::new(RunCommand)]
 }
 
-/// Which environment a command runs in: explicit, role default, workspace
+/// Which environment a command runs in: explicit, workspace
 /// default, or the only one that can run commands.
 pub(crate) fn pick_env(ctx: &ToolCtx, explicit: Option<&str>) -> Result<String> {
     let recipes = ctx.ws.env_recipes()?;
     let runnable: Vec<_> = recipes.iter().filter(|r| r.kind != EnvKind::None).collect();
-    let wanted = explicit
-        .map(str::to_string)
-        .or_else(|| ctx.role.environment.clone())
-        .or_else(|| ctx.ws.settings().default_environment.clone());
+    let wanted = explicit.map(str::to_string).or_else(|| ctx.ws.settings().default_environment.clone());
     if let Some(w) = wanted {
         if recipes.iter().any(|r| r.name == w) {
             return Ok(w);
@@ -59,7 +56,7 @@ impl Tool for RunCommand {
     fn parameters(&self) -> Value {
         json!({"type": "object", "required": ["command"], "properties": {
             "command": {"type": "string"},
-            "environment": {"type": "string", "description": "Environment name (default: your role's or the workspace's)"},
+            "environment": {"type": "string", "description": "Environment name (default: the workspace's)"},
             "cwd": {"type": "string", "description": "Working directory relative to the workspace files"},
             "timeout_secs": {"type": "integer", "description": "Default 120, max 3600"}
         }})

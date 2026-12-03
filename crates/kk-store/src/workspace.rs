@@ -6,7 +6,7 @@
 //!   workspace.toml     id, name, template, schema version, settings
 //!   kodokuru.db        event log + projections
 //!   files/             the project's files (mounted into VMs at /workspace)
-//!   roles/             roles used by this workspace (copied in)
+//!   skills/<name>/     skills this workspace uses (copied in, so it works anywhere)
 //!   envs/<name>/       env.toml recipe (+ VM disk when kept)
 //!   attachments/
 //!   .lock              held while open, so two machines can't share it
@@ -33,9 +33,9 @@ impl std::fmt::Debug for WorkspaceDir {
 }
 
 impl WorkspaceDir {
-    /// Create a new workspace folder from a template. Roles named by the
+    /// Create a new workspace folder from a template. Skills named by the
     /// template are copied in so the workspace works without the library.
-    pub fn create(parent: &Path, name: &str, template: &Template, roles: &[Role]) -> Result<WorkspaceDir> {
+    pub fn create(parent: &Path, name: &str, template: &Template, skills: &[Skill]) -> Result<WorkspaceDir> {
         let mut slug = slugify(name);
         let mut root = parent.join(&slug);
         let mut n = 2;
@@ -44,7 +44,7 @@ impl WorkspaceDir {
             root = parent.join(&slug);
             n += 1;
         }
-        for d in ["files", "roles", "envs", "attachments"] {
+        for d in ["files", "skills", "envs", "attachments"] {
             std::fs::create_dir_all(root.join(d))?;
         }
         let manifest = WorkspaceManifest {
@@ -53,14 +53,15 @@ impl WorkspaceDir {
             template: template.id.clone(),
             schema_version: WORKSPACE_SCHEMA_VERSION,
             created_at: now(),
+            agent_name: template.agent_name.clone(),
+            preload: template.preload.clone(),
             workspace_prompt: template.workspace_prompt.clone(),
             settings: template.settings.clone(),
         };
         fsutil::write_toml(&root.join("workspace.toml"), &manifest)?;
-        for id in template.roles.iter().chain(std::iter::once(&template.lead_role)) {
-            if let Some(r) = roles.iter().find(|r| &r.id == id) {
-                fsutil::write_toml(&root.join("roles").join(format!("{}.toml", r.id)), r)?;
-            }
+        for name in &template.skills {
+            let s = skills.iter().find(|s| &s.name == name).with_context(|| format!("template needs unknown skill {name:?}"))?;
+            kk_home::save_skill_to(&root.join("skills"), s)?;
         }
         for env in &template.environments {
             std::fs::create_dir_all(root.join("envs").join(&env.name))?;
@@ -78,7 +79,7 @@ impl WorkspaceDir {
         if manifest.schema_version > WORKSPACE_SCHEMA_VERSION {
             bail!("workspace {} was written by a newer KodoKuru", manifest.name);
         }
-        for d in ["files", "roles", "envs", "attachments"] {
+        for d in ["files", "skills", "envs", "attachments"] {
             std::fs::create_dir_all(root.join(d))?;
         }
         let store = Store::open(&root.join("kodokuru.db"))?;
@@ -100,28 +101,31 @@ impl WorkspaceDir {
         fsutil::write_toml(&self.root.join("workspace.toml"), &self.manifest)
     }
 
-    pub fn roles(&self) -> Result<Vec<Role>> {
-        let mut out = Vec::new();
-        for e in std::fs::read_dir(self.root.join("roles"))? {
-            let p = e?.path();
-            if p.extension().is_some_and(|x| x == "toml") {
-                match fsutil::read_toml::<Role>(&p) {
-                    Ok(r) => out.push(r),
-                    Err(e) => tracing::warn!("skipping role {}: {e:#}", p.display()),
-                }
-            }
+    pub fn skills_dir(&self) -> PathBuf {
+        self.root.join("skills")
+    }
+
+    pub fn skills(&self) -> Result<Vec<Skill>> {
+        kk_home::load_skill_dir(&self.skills_dir())
+    }
+
+    pub fn skill(&self, name: &str) -> Result<Option<Skill>> {
+        Ok(self.skills()?.into_iter().find(|s| s.name == name))
+    }
+
+    pub fn save_skill(&self, skill: &Skill) -> Result<()> {
+        kk_home::save_skill_to(&self.skills_dir(), skill)
+    }
+
+    pub fn delete_skill(&self, name: &str) -> Result<bool> {
+        anyhow::ensure!(valid_ident(name), "invalid skill name");
+        let d = self.skills_dir().join(name);
+        if d.join("SKILL.md").exists() {
+            std::fs::remove_dir_all(d)?;
+            Ok(true)
+        } else {
+            Ok(false)
         }
-        out.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(out)
-    }
-
-    pub fn role(&self, id: &str) -> Result<Option<Role>> {
-        Ok(self.roles()?.into_iter().find(|r| r.id == id))
-    }
-
-    pub fn save_role(&self, role: &Role) -> Result<()> {
-        role.validate()?;
-        fsutil::write_toml(&self.root.join("roles").join(format!("{}.toml", role.id)), role)
     }
 
     pub fn env_recipes(&self) -> Result<Vec<EnvRecipe>> {
@@ -218,10 +222,11 @@ mod tests {
     fn create_from_template() {
         let d = tempfile::tempdir().unwrap();
         let t = kk_core::builtin::templates().into_iter().find(|t| t.id == "software-dev").unwrap();
-        let roles = kk_core::builtin::roles();
+        let roles = kk_core::builtin::skills();
         let ws = WorkspaceDir::create(d.path(), "My App", &t, &roles).unwrap();
         assert!(ws.root.ends_with("my-app"));
-        assert!(ws.role("architect").unwrap().is_some());
+        assert!(ws.skill("review").unwrap().is_some());
+        assert_eq!(ws.skills().unwrap().len(), t.skills.len());
         assert_eq!(ws.env_recipes().unwrap()[0].name, "dev");
         // Second open while held fails.
         assert!(WorkspaceDir::open(&ws.root).is_err());

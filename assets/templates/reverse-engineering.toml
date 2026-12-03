@@ -1,13 +1,14 @@
 id = "reverse-engineering"
 name = "Reverse engineering"
-description = "Investigator-led analysis of binaries, firmware and protocols in an isolated VM with RE tools."
-lead_role = "investigator"
-roles = ["investigator", "reverser", "writer"]
-initial_agents = ["reverser"]
+description = "Analyses binaries, firmware and protocols in an isolated VM with RE tools; findings are reviewed independently."
+skills = ["reverse-engineering", "report-writing", "review", "debugging", "environments", "skill-authoring"]
+preload = ["reverse-engineering"]
 workspace_prompt = "This workspace is a reverse-engineering investigation. Samples go in `samples/` (treat as untrusted), scripts in `scripts/`, findings in `notes/`."
 
 [settings]
 command_policy = "auto"
+verification = "reviewer"
+reviewer_skill = "review"
 default_environment = "re"
 
 [[environment]]
