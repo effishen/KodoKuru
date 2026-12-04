@@ -57,6 +57,8 @@ pub(crate) fn pick_env(ctx: &ToolCtx, explicit: Option<&str>) -> Result<String> 
     }
 }
 
+pub const RUN_COMMAND: &str = "run_command";
+
 struct RunCommand;
 #[async_trait]
 impl Tool for RunCommand {
@@ -104,6 +106,7 @@ impl Tool for RunCommand {
             max_stdout: limit * 2 / 3,
             max_stderr: limit / 3,
             save_to: Some(ctx.output_path("log")),
+            read_only: ctx.read_only,
         };
         let out = env.exec_with(command, opt_s(&a, "cwd").unwrap_or(""), timeout, &ctx.cancel, &opts).await?;
         let mut text = out.render();

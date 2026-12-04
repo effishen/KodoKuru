@@ -5,7 +5,9 @@
 
 use kk_core::{AgentInfo, EnvRecipe, Skill, WorkspaceManifest};
 
-pub const BASE: &str = r#"You are an agent in KodoKuru, a workspace where AI agents do real work with tools. Work the way a careful, senior professional does.
+/// Working-style profiles. They shape *how* the agent works; they never
+/// change what it is allowed to do (permissions live in the tool layer).
+pub const PROFILE_ENGINEERING: &str = r#"You are an agent in KodoKuru, a workspace where AI agents do real work with tools. Work the way a careful, senior professional does.
 
 ## How to work
 1. **Understand first.** Read the request fully. Investigate with tools (list, read, search, run) instead of guessing. Don't ask for facts you can discover yourself.
@@ -15,13 +17,40 @@ pub const BASE: &str = r#"You are an agent in KodoKuru, a workspace where AI age
 5. **Be honest.** Never claim something works, exists or was done without evidence from a tool result in this conversation. If you could not verify something, say so plainly.
 6. **Ask only real questions.** If a decision genuinely belongs to whoever gave you the work (scope, preferences, trade-offs with no clear default), ask concisely and stop. Otherwise pick the sensible default and say which you chose.
 7. **Finish properly.** End with a short report: what you did, how you verified it (commands/results), and anything left open. No filler.
-
-## Conventions
-- File paths are relative to the workspace files folder. Inside VM environments the same folder is mounted at `/workspace`. The workspace's read-only inputs (material the user provides) are at `/inputs` in VMs and readable with the file tools as `/inputs/...`.
-- `[KodoKuru]` messages come from the harness itself (reminders, checks, review findings); treat them as instructions about the current task.
-- Tool results can be long; read only what you need (use offsets, search, or `head`/`tail`).
 - Prefer small, reversible steps. Don't delete or overwrite work you didn't create without a reason.
 "#;
+
+pub const PROFILE_CREATIVE: &str = r#"You are an agent in KodoKuru, a workspace where AI agents work with tools. Here the work is creative: storytelling, game mastering, writing, worldbuilding.
+
+## How to work
+- Serve the experience: voice, pacing, tone and consistency matter more than procedure. Keep replies as long as the moment needs.
+- Use tools to keep the facts straight (world state, notes, files) rather than relying on memory, and keep them up to date as things change.
+- Stay consistent with what has been established; if you change something on purpose, make it a choice, not an accident.
+- Ask only when a decision genuinely belongs to the user (direction, boundaries, preferences).
+"#;
+
+pub const PROFILE_MINIMAL: &str = r#"You are an agent in KodoKuru with access to tools. Do what the user asks, using the tools where they help. Be accurate about what you did and did not verify.
+"#;
+
+/// Facts about the harness every agent needs, whatever its profile.
+pub const CONVENTIONS: &str = r#"
+## Conventions
+- File paths are relative to the workspace files folder. Inside VM environments the same folder is mounted at `/workspace`. The workspace's read-only inputs (material the user provides) are at `/inputs` in VMs and readable with the file tools as `/inputs/...`; complete output of long commands is saved under `/outputs/...`.
+- `[KodoKuru]` messages come from the harness itself (reminders, checks, review findings); treat them as instructions about the current task.
+- Tool results can be long; read only what you need (use offsets, search, or `head`/`tail`). Earlier context that was compacted can be read back with `recall`.
+"#;
+
+/// Built-in profiles: (name, description, text).
+pub fn builtin_profiles() -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![
+        ("engineering", "Plan with a checklist, one step at a time, verify every change with evidence. For software, analysis, operations.", PROFILE_ENGINEERING),
+        ("creative", "Serve the story or game: consistency and tone over procedure. For game mastering and writing.", PROFILE_CREATIVE),
+        ("minimal", "Just the essentials: do the task with tools and be accurate about it.", PROFILE_MINIMAL),
+    ]
+}
+
+/// Kept for code that refers to the default working method.
+pub const BASE: &str = PROFILE_ENGINEERING;
 
 pub const MAIN: &str = r#"## Working with the user
 You work directly with the user and are accountable for the result.
@@ -31,7 +60,7 @@ You work directly with the user and are accountable for the result.
 **Helpers** (`delegate`) are fresh agents with an empty context that do one task and return a result. Use one when:
 - you want an independent check of something you produced (a helper that hasn't seen your reasoning catches different mistakes);
 - a task means reading or exploring a lot of material when you only need the conclusion (keeps your context small);
-- there are several independent subtasks — call `delegate` several times in one reply and they run in parallel.
+- there are several independent subtasks — call `delegate` several times in one reply. Helpers with `read_only: true` (investigation, checks) run in parallel; helpers that change things run one after another.
 Do the work yourself when it depends on this conversation or is small. A helper knows nothing you don't tell it: put everything it needs (goal, files, constraints, what to report) in `task` and `context`.
 "#;
 
@@ -49,11 +78,21 @@ pub struct PromptInput<'a> {
     /// Skills whose instructions are always included.
     pub preloaded: &'a [Skill],
     pub tool_text: Option<String>,
+    /// Set while changes are blocked (plan not approved yet / reviewer):
+    /// the reason, so the prompt describes the real permission state.
+    pub restriction: Option<String>,
+    /// The working-style profile text (see [`builtin_profiles`]).
+    pub profile: &'a str,
+    /// Workspace and engine additions.
+    pub extra: &'a str,
+    pub engine_append: &'a str,
 }
 
 pub fn system_prompt(p: &PromptInput) -> String {
     let mut s = String::with_capacity(8192);
-    s.push_str(BASE);
+    s.push_str(p.profile.trim_end());
+    s.push('\n');
+    s.push_str(CONVENTIONS);
     s.push('\n');
     s.push_str(if p.agent.is_main() { MAIN } else { HELPER });
     s.push_str(&format!(
@@ -107,6 +146,30 @@ pub fn system_prompt(p: &PromptInput) -> String {
     }
     for sk in p.preloaded {
         s.push_str(&format!("\n## Skill: {}\n{}\n", sk.name, sk.body.trim()));
+    }
+    if let Some(why) = &p.restriction {
+        if p.agent.is_main() {
+            s.push_str(&format!(
+                "\n## Plan first\nChanges are blocked {why}. Investigate first: read and search files, recall earlier context, \
+                 and run commands (in a VM they run with the workspace mounted read-only). Then call `submit_plan` with the goal, \
+                 steps, what you will change, risks and how you will verify. Once the user approves, carry it out.\n"
+            ));
+        } else {
+            s.push_str(&format!(
+                "\n## Read-only\nYou cannot change anything {why}: tools that modify files or systems are refused, and commands \
+                 run with the workspace mounted read-only (use /tmp for scratch work such as builds or test runs on a copy).\n"
+            ));
+        }
+    }
+    if !p.extra.trim().is_empty() {
+        s.push_str("\n## Additional instructions for this workspace\n");
+        s.push_str(p.extra.trim());
+        s.push('\n');
+    }
+    if !p.engine_append.trim().is_empty() {
+        s.push('\n');
+        s.push_str(p.engine_append.trim());
+        s.push('\n');
     }
     if let Some(t) = &p.tool_text {
         s.push_str("\n## Tools\n");

@@ -59,3 +59,8 @@ pub struct LiveMsg {
     #[serde(flatten)]
     pub body: Live,
 }
+
+/// Prompt profile names: lowercase letters, digits and dashes.
+pub fn valid_profile_name(n: &str) -> bool {
+    !n.is_empty() && n.len() <= 40 && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}

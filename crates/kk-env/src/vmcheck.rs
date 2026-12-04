@@ -12,7 +12,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
-use crate::{doctor, lima, EnvContext};
+use crate::{doctor, lima, EnvContext, Environment};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Step {
@@ -29,6 +29,10 @@ pub struct VmCheck {
     pub steps: Vec<Step>,
     /// One-line outcome for the UI.
     pub summary: String,
+    /// Whether `network = false` can be enforced in VMs on this machine
+    /// (None = not checked).
+    #[serde(default)]
+    pub network_isolation: Option<bool>,
 }
 
 /// Where the throwaway VM lives while the check runs.
@@ -42,6 +46,7 @@ pub const CHECK_IMAGE: &str = "template:ubuntu-lts";
 pub async fn run(cache: &Path, progress: &(dyn Fn(String) + Send + Sync), cancel: &CancellationToken) -> VmCheck {
     let mut steps = Vec::new();
     let ok = run_steps(cache, progress, cancel, &mut steps).await;
+    let network_isolation = steps.iter().find(|s| s.name == NET_STEP).map(|s| s.ok);
     let summary = if ok {
         "VMs work on this machine.".to_string()
     } else {
@@ -51,8 +56,14 @@ pub async fn run(cache: &Path, progress: &(dyn Fn(String) + Send + Sync), cancel
             .map(|s| format!("{} failed: {}", s.name, s.detail.lines().next().unwrap_or("")))
             .unwrap_or_else(|| "VM check failed.".into())
     };
-    VmCheck { ok, at: kk_core::now(), steps, summary }
+    let summary = match (ok, network_isolation) {
+        (true, Some(false)) => "VMs work on this machine, but network isolation (network = false) can't be enforced; see the step.".to_string(),
+        _ => summary,
+    };
+    VmCheck { ok, at: kk_core::now(), steps, summary, network_isolation }
 }
+
+const NET_STEP: &str = "Network isolation";
 
 async fn step<T>(
     steps: &mut Vec<Step>,
@@ -141,7 +152,7 @@ async fn run_steps(
         "description": "throwaway VM for the VM check"
     }))
     .expect("recipe");
-    let env = crate::build(recipe, ctx.clone());
+    let env = std::sync::Arc::new(lima::LimaEnv::new(recipe, ctx.clone()));
     let booted = step(steps, "Boot a test VM", progress, async {
         let t = Instant::now();
         tokio::select! {
@@ -172,7 +183,26 @@ async fn run_steps(
         .is_some();
     }
 
-    // 5. Clean up whatever happened.
+    // 5. Network isolation, as used for `network = false` VMs: after the
+    //    lock, outgoing connections fail and commands can't use sudo.
+    //    (Reported separately: VMs work without it.)
+    if ok {
+        let _ = step(steps, NET_STEP, progress, async {
+            env.lock_network().await?;
+            let probe = "if timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' 2>/dev/null; then echo EGRESS-OPEN; else echo egress-blocked; fi; \
+                         if sudo -n true 2>/dev/null; then echo SUDO-WORKS; else echo no-sudo; fi";
+            let mut r = env.recipe().clone();
+            r.network = false;
+            let locked = lima::LimaEnv::new(r, ctx.clone());
+            let o = locked.exec(probe, "", Duration::from_secs(60), cancel).await?;
+            anyhow::ensure!(o.stdout.contains("egress-blocked"), "outgoing connections still work after the lock:\n{}", o.render());
+            anyhow::ensure!(o.stdout.contains("no-sudo"), "commands could still use sudo (the lock could be lifted):\n{}", o.render());
+            Ok(((), "outgoing connections blocked; commands cannot gain privileges".to_string()))
+        })
+        .await;
+    }
+
+    // 6. Clean up whatever happened.
     let cleaned = step(steps, "Clean up", progress, async {
         env.destroy().await?;
         std::fs::remove_dir_all(&dir).ok();

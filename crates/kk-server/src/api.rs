@@ -619,3 +619,88 @@ pub async fn prepare_migration(State(st): State<AppState>, _a: Authed, Path(id):
     w.prepare_migration().await?;
     Ok(Json(json!({"ok": true, "path": w.root()})))
 }
+
+// ------------------------------------------------------ prompts & inspector
+
+pub async fn list_prompts(State(st): State<AppState>, _a: Authed) -> R {
+    Ok(Json(json!({"profiles": st.rt.prompt_profiles()})))
+}
+
+#[derive(Deserialize)]
+pub struct PromptBody {
+    text: String,
+}
+
+pub async fn save_prompt(State(st): State<AppState>, _a: Authed, Path(name): Path<String>, Json(b): Json<PromptBody>) -> R {
+    st.rt.save_prompt_profile(&name, &b.text)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+pub async fn delete_prompt(State(st): State<AppState>, _a: Authed, Path(name): Path<String>) -> R {
+    st.rt.delete_prompt_profile(&name)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+/// What the agent's next request looks like, plus recent model calls.
+pub async fn inspector(State(st): State<AppState>, _a: Authed, Path(id): Path<String>) -> R {
+    let w = ws(&st, &id).await?;
+    let mut v = kk_agent::agent::inspect(&w).await?;
+    v["calls"] = json!(llm_calls(&w, 200)?);
+    Ok(Json(v))
+}
+
+fn llm_calls(w: &kk_agent::Workspace, limit: usize) -> anyhow::Result<Vec<Value>> {
+    let agents = w.agents()?;
+    let mut calls: Vec<Value> = Vec::new();
+    for a in &agents {
+        for e in w.store().agent_events(&a.id, 0)? {
+            if let EventKind::LlmCall { .. } = &e.kind {
+                let mut v = serde_json::to_value(&e.kind)?;
+                v["seq"] = json!(e.seq);
+                v["ts"] = json!(e.ts);
+                v["agent"] = json!(a.name);
+                calls.push(v);
+            }
+        }
+    }
+    calls.sort_by_key(|c| std::cmp::Reverse(c["seq"].as_i64().unwrap_or(0)));
+    calls.truncate(limit);
+    Ok(calls)
+}
+
+/// Diagnostics to share when reporting a problem: versions, settings,
+/// effective limits and the record of model calls. Never prompts, file
+/// contents, conversation text, secrets or saved request bodies.
+pub async fn diagnostics(State(st): State<AppState>, _a: Authed, Path(id): Path<String>) -> R {
+    let w = ws(&st, &id).await?;
+    let mut calls = llm_calls(&w, 1000)?;
+    for c in &mut calls {
+        if let Some(o) = c.as_object_mut() {
+            o.remove("request_file");
+            o.remove("error"); // can quote server responses
+        }
+    }
+    let engines: Vec<Value> = st
+        .rt
+        .engines()
+        .await
+        .engines
+        .iter()
+        .map(|e| {
+            json!({"id": e.id, "kind": e.kind, "model": e.model, "limits": e.limits(None),
+                   "api_key": if e.api_key.is_empty() { "none" } else { "configured" },
+                   "temperature": e.temperature, "reasoning_effort": e.reasoning_effort, "extra_fields": e.extra.keys().collect::<Vec<_>>(),
+                   "timeouts": {"connect": e.connect_timeout_secs, "first_token": e.first_token_timeout_secs, "idle": e.idle_timeout_secs},
+                   "reasoning_history": e.reasoning_history, "tool_call_mode": e.tool_call_mode})
+        })
+        .collect();
+    Ok(Json(json!({
+        "kodokuru": env!("CARGO_PKG_VERSION"),
+        "exported_at": kk_core::now(),
+        "note": "No prompts, file contents, conversation text or secrets are included.",
+        "engines": engines,
+        "health": st.rt.health().await,
+        "workspace_settings": w.settings(),
+        "llm_calls": calls,
+    })))
+}

@@ -190,6 +190,96 @@ fn unlocked_groups(ws: &Workspace, agent: &AgentInfo, preloaded: &[Skill]) -> Re
     Ok(g)
 }
 
+/// The system prompt and tools of the agent's next request, built the same
+/// way for a run and for the inspector.
+struct Prepared {
+    system: String,
+    tools: Vec<Arc<dyn Tool>>,
+    specs: Vec<kk_llm::ToolSpec>,
+}
+
+async fn prepare(
+    tctx: &ToolCtx,
+    engine: &EngineConfig,
+    preloaded: &[Skill],
+    only: Option<&'static [&'static str]>,
+    profile_text: &str,
+) -> Result<Prepared> {
+    let ws = &tctx.ws;
+    let agent = &tctx.agent;
+    let settings = ws.settings();
+    let manifest = ws.manifest();
+    let envs = ws.env_recipes().unwrap_or_default();
+    let catalog = ws.skills().unwrap_or_default();
+    let text_mode = engine.tool_call_mode == ToolCallMode::Text;
+    let groups = unlocked_groups(ws, agent, preloaded)?;
+    let tools = tools::available(tctx, &groups, only).await;
+    let system = prompt::system_prompt(&prompt::PromptInput {
+        manifest: &manifest,
+        agent,
+        envs: &envs,
+        default_env: settings.default_environment.as_deref(),
+        catalog: &catalog,
+        preloaded,
+        tool_text: text_mode.then(|| tools::text_instructions(&tools)),
+        restriction: ws.restriction(agent)?,
+        profile: profile_text,
+        extra: &settings.prompt_extra,
+        engine_append: &engine.prompt_append,
+    });
+    let specs = if text_mode { vec![] } else { tools::specs(&tools) };
+    Ok(Prepared { system, tools, specs })
+}
+
+/// What the main agent's next request would look like (inference
+/// inspector): engine, effective limits, sampling, system prompt, tools,
+/// and the context size, without sending anything.
+pub async fn inspect(ws: &Arc<Workspace>) -> Result<serde_json::Value> {
+    let agent = ws.main_agent()?;
+    let settings = ws.settings();
+    let rt = &ws.rt;
+    let engine = rt.chat_engine(&settings, agent.engine.as_deref()).await?;
+    let limits = rt.engine_limits(&engine).await;
+    let tctx = ToolCtx {
+        ws: ws.clone(),
+        agent: agent.clone(),
+        cancel: Default::default(),
+        ctl: RunCtl::detached(),
+        call_id: String::new(),
+        read_only: false,
+    };
+    let mut preloaded = Vec::new();
+    for n in &ws.manifest().preload {
+        if let Some(s) = ws.find_skill(n)? {
+            preloaded.push(s);
+        }
+    }
+    let profile = rt.prompt_profile(&settings.prompt_profile).unwrap_or_else(|| prompt::PROFILE_ENGINEERING.to_string());
+    let p = prepare(&tctx, &engine, &preloaded, None, &profile).await?;
+    let hist = context::load(ws.store(), &agent.id)?;
+    let msgs = context::to_messages(&hist, &ws.agents()?, engine.tool_call_mode == ToolCallMode::Text, engine.reasoning_history);
+    let tools_chars = serde_json::to_string(&p.specs).map(|s| s.len()).unwrap_or(0);
+    let est = context::approx_tokens(&msgs, &p.system, tools_chars);
+    let budget = (limits.prompt_budget as f32 * settings.compaction.trigger.clamp(0.3, 1.0)) as usize;
+    let mut eng = serde_json::to_value(&engine)?;
+    // Never show credentials: only whether a key is configured.
+    eng["api_key"] = serde_json::json!(if engine.api_key.is_empty() { "none" } else { "configured" });
+    Ok(serde_json::json!({
+        "agent": agent.name,
+        "engine": eng,
+        "limits": limits,
+        "compaction_budget": budget,
+        "context_estimate": est,
+        "messages": msgs.len(),
+        "restriction": ws.restriction(&agent)?,
+        "prompt_profile": settings.prompt_profile,
+        "system_prompt": p.system,
+        "tools": p.specs.iter().map(|t| serde_json::json!({"name": t.name, "description": t.description, "parameters": t.parameters})).collect::<Vec<_>>(),
+        "tool_names": p.tools.iter().map(|t| t.name()).collect::<Vec<_>>(),
+        "settings": settings,
+    }))
+}
+
 /// Run model/tool turns until a final reply is accepted. Returns its text.
 async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl, mode: Mode) -> Result<String, Abort> {
     let store = ws.store();
@@ -197,11 +287,9 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl, mode: M
     let settings = ws.settings();
     let engine = rt.chat_engine(&settings, agent.engine.as_deref()).await?;
     let key = rt.resolve_key(&engine.api_key).await?;
-    let tctx = ToolCtx { ws: ws.clone(), agent: agent.clone(), cancel: ctl.cancel.clone(), ctl: ctl.clone(), call_id: String::new() };
+    let tctx = ToolCtx { ws: ws.clone(), agent: agent.clone(), cancel: ctl.cancel.clone(), ctl: ctl.clone(), call_id: String::new(), read_only: false };
     let text_mode = engine.tool_call_mode == ToolCallMode::Text;
-    let envs = ws.env_recipes().unwrap_or_default();
     let manifest = ws.manifest();
-    let catalog = ws.skills().unwrap_or_default();
     let preload_names: Vec<String> = match mode {
         Mode::Main { .. } => manifest.preload.clone(),
         Mode::Helper { .. } => agent.skill.iter().cloned().collect(),
@@ -221,6 +309,10 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl, mode: M
         Mode::Helper { only } => only,
         Mode::Main { .. } => None,
     };
+    let profile_text = rt.prompt_profile(&settings.prompt_profile).unwrap_or_else(|| {
+        ws.notice(Some(&agent.id), "warn", format!("Prompt profile `{}` not found; using `engineering`.", settings.prompt_profile));
+        prompt::PROFILE_ENGINEERING.to_string()
+    });
     // Effective limits: the engine's settings, narrowed only by what the
     // server itself reports (shown in Settings → Engines and the inspector).
     let limits = rt.engine_limits(&engine).await;
@@ -234,6 +326,8 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl, mode: M
     let mut reviews = 0u32;
     let mut empty_replies = 0u32;
     let mut cutoffs = 0u32;
+    let mut last_problems: Option<String> = None;
+    let mut last_reviewer: Option<String> = None;
     let mut last_compaction: Option<usize> = None;
     let mut did_work = false;
     let mut compacted_for_overflow = false;
@@ -242,18 +336,7 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl, mode: M
         if ctl.cancel.is_cancelled() {
             return exit(Exit::Cancelled);
         }
-        let groups = unlocked_groups(ws, agent, &preloaded)?;
-        let tools = tools::available(&tctx, &groups, only).await;
-        let system = prompt::system_prompt(&prompt::PromptInput {
-            manifest: &manifest,
-            agent,
-            envs: &envs,
-            default_env: settings.default_environment.as_deref(),
-            catalog: &catalog,
-            preloaded: &preloaded,
-            tool_text: text_mode.then(|| tools::text_instructions(&tools)),
-        });
-        let specs = if text_mode { vec![] } else { tools::specs(&tools) };
+        let Prepared { system, tools, specs } = prepare(&tctx, &engine, &preloaded, only, &profile_text).await?;
         let tools_chars = serde_json::to_string(&specs).map(|s| s.len()).unwrap_or(0);
 
         let agents = ws.agents()?;
@@ -286,7 +369,7 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl, mode: M
             reasoning_effort: None,
             json_mode: false,
         };
-        let resp = match call_llm(ws, &agent.id, &engine, key.as_deref(), &req, ctl, true).await {
+        let resp = match call_llm(ws, &agent.id, &engine, key.as_deref(), &req, ctl, true, "turn").await {
             Ok(r) => r,
             Err(Abort::Fail(e)) if e.downcast_ref::<Overflow>().is_some() && !compacted_for_overflow => {
                 compacted_for_overflow = true;
@@ -397,35 +480,84 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl, mode: M
         }
         if let Mode::Main { inputs_after } = mode {
             if did_work {
-                match settings.verification {
-                    Verification::Off => {}
+                // Only affirmative evidence counts as verified. Every other
+                // outcome is recorded and shown as what it is.
+                let (status, method, detail, link) = match settings.verification {
+                    Verification::Off => (VerificationStatus::NotReviewed, "none", "verification is off for this workspace".to_string(), None),
                     Verification::SelfCheck if checks < settings.max_self_checks => {
                         checks += 1;
-                        if let Verdict::Continue { unmet, next } =
-                            self_check(ws, agent, &engine, key.as_deref(), &system, &specs, text_mode, control_tokens, ctl).await?
-                        {
-                            harness(
-                                ws,
-                                &agent.id,
-                                &format!("Completion check: not finished yet.\nUnmet: {unmet}\nNext: {next}\nContinue working, then give your final report."),
-                            )?;
-                            continue;
+                        match self_check(ws, agent, &engine, key.as_deref(), &system, &specs, text_mode, control_tokens, ctl).await? {
+                            Verdict::Continue { unmet, next } => {
+                                last_problems = Some(unmet.clone());
+                                harness(
+                                    ws,
+                                    &agent.id,
+                                    &format!("Completion check: not finished yet.\nUnmet: {unmet}\nNext: {next}\nContinue working, then give your final report."),
+                                )?;
+                                continue;
+                            }
+                            Verdict::Complete => (VerificationStatus::Pass, "self_check", "the agent's completion check found the request met (self-assessed)".into(), None),
+                            Verdict::NeedsInput => (VerificationStatus::NeedsInput, "self_check", "the agent is waiting for your answer".into(), None),
+                            Verdict::Unknown => (VerificationStatus::Inconclusive, "self_check", "the completion check gave no clear answer".into(), None),
                         }
                     }
+                    Verification::SelfCheck => (
+                        VerificationStatus::Fail,
+                        "self_check",
+                        format!("still unmet after {} completion checks: {}", settings.max_self_checks, last_problems.clone().unwrap_or_default()),
+                        None,
+                    ),
                     Verification::Reviewer if reviews < settings.max_reviews => {
                         reviews += 1;
-                        if let Some(problems) = review(ws, agent, inputs_after, &resp.content, ctl).await? {
-                            harness(
-                                ws,
-                                &agent.id,
-                                &format!(
-                                    "An independent review of your work found problems:\n{problems}\nCheck each one against the workspace. Fix the real ones; if a finding is wrong, say why in your report. Then give your final report."
-                                ),
-                            )?;
-                            continue;
+                        match review(ws, agent, inputs_after, &resp.content, ctl).await? {
+                            ReviewOutcome::Fail { problems, helper } => {
+                                last_problems = Some(problems.clone());
+                                last_reviewer = Some(helper);
+                                harness(
+                                    ws,
+                                    &agent.id,
+                                    &format!(
+                                        "An independent review of your work found problems:\n{problems}\nCheck each one against the workspace. Fix the real ones; if a finding is wrong, say why in your report. Then give your final report."
+                                    ),
+                                )?;
+                                continue;
+                            }
+                            ReviewOutcome::Pass { helper } => (VerificationStatus::Pass, "reviewer", "an independent reviewer checked the work and passed it".into(), Some(helper)),
+                            ReviewOutcome::Inconclusive { helper, text } => (
+                                VerificationStatus::Inconclusive,
+                                "reviewer",
+                                format!("the reviewer gave no clear verdict: {}", kk_llm::truncate(text.trim(), 300)),
+                                Some(helper),
+                            ),
+                            ReviewOutcome::Unavailable(why) => (VerificationStatus::Unavailable, "reviewer", why, None),
+                            ReviewOutcome::NothingToReview => (VerificationStatus::NotReviewed, "reviewer", "no request from the user to review against".into(), None),
                         }
                     }
-                    _ => {}
+                    Verification::Reviewer => (
+                        VerificationStatus::Fail,
+                        "reviewer",
+                        format!(
+                            "the last of {} reviews still found problems; they were not resolved:\n{}",
+                            settings.max_reviews,
+                            last_problems.clone().unwrap_or_default()
+                        ),
+                        last_reviewer.clone(),
+                    ),
+                };
+                let label = match status {
+                    VerificationStatus::Pass => "PASS",
+                    VerificationStatus::Fail => "FAIL",
+                    VerificationStatus::Inconclusive => "INCONCLUSIVE",
+                    VerificationStatus::Unavailable => "UNAVAILABLE",
+                    VerificationStatus::NotReviewed => "NOT REVIEWED",
+                    VerificationStatus::NeedsInput => "NEEDS INPUT",
+                };
+                ws.emit(
+                    Some(&agent.id),
+                    EventKind::Verification { status, method: method.into(), detail: detail.clone(), link: link.clone() },
+                )?;
+                if !matches!(status, VerificationStatus::Pass | VerificationStatus::NotReviewed | VerificationStatus::NeedsInput) {
+                    ws.notice(Some(&agent.id), "warn", format!("Not verified ({label}): {detail}"));
                 }
             }
         }
@@ -460,15 +592,29 @@ async fn execute_calls(ws: &Arc<Workspace>, ctx: &ToolCtx, tools: &[Arc<dyn Tool
         results[i] = Some(execute_tool(ws, ctx, tools, c).await?);
         flush(&mut results, &mut emitted)?;
     }
-    let delegated: Vec<usize> = (0..n).filter(|i| is_delegate(&calls[*i])).collect();
-    if !delegated.is_empty() {
-        let mut stream = futures::stream::iter(delegated)
+    // Read-only helpers run in parallel; helpers that may change things run
+    // one at a time, so two of them never edit the same files at once.
+    let is_ro = |c: &ToolCall| {
+        ctx.agent.read_only
+            || serde_json::from_str::<serde_json::Value>(&c.arguments).ok().and_then(|a| a["read_only"].as_bool()).unwrap_or(false)
+    };
+    let readers: Vec<usize> = (0..n).filter(|i| is_delegate(&calls[*i]) && is_ro(&calls[*i])).collect();
+    let writers: Vec<usize> = (0..n).filter(|i| is_delegate(&calls[*i]) && !is_ro(&calls[*i])).collect();
+    if !readers.is_empty() {
+        let mut stream = futures::stream::iter(readers)
             .map(|i| async move { (i, execute_tool(ws, ctx, tools, &calls[i]).await) })
             .buffer_unordered(parallel);
         while let Some((i, r)) = stream.next().await {
             results[i] = Some(r?);
             flush(&mut results, &mut emitted)?;
         }
+    }
+    for i in writers {
+        if ctx.cancel.is_cancelled() {
+            return exit(Exit::Cancelled);
+        }
+        results[i] = Some(execute_tool(ws, ctx, tools, &calls[i]).await?);
+        flush(&mut results, &mut emitted)?;
     }
     Ok(())
 }
@@ -491,8 +637,64 @@ impl std::fmt::Display for Overflow {
 }
 impl std::error::Error for Overflow {}
 
+/// Record a model call for the inference inspector (and optionally save
+/// the exact request body locally).
+fn record_call(ws: &Workspace, agent_id: &str, engine: &EngineConfig, req: &ChatRequest, purpose: &str, r: &Result<ChatResponse, LlmError>, started: std::time::Instant) {
+    let body = kk_llm::Client::request_body(engine, req);
+    let prompt_chars = body["messages"].to_string().len() as u64 + body.get("tools").map(|t| t.to_string().len() as u64).unwrap_or(0);
+    let request_file = ws.settings().capture_requests.then(|| {
+        let dir = ws.root().join("debug").join("requests");
+        let name = format!("{}-{purpose}-{agent_id}.json", kk_core::now().format("%Y%m%dT%H%M%S%.3f"));
+        let ok = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(&name), serde_json::to_vec_pretty(&body).unwrap_or_default())).is_ok();
+        ok.then(|| format!("debug/requests/{name}"))
+    }).flatten();
+    let (outcome, finish_reason, first_token_ms, usage, error) = match r {
+        Ok(resp) => (
+            match &resp.termination {
+                Termination::Complete => "complete",
+                Termination::Length => "length",
+                Termination::Filtered(_) => "filtered",
+                Termination::Incomplete(_) => "incomplete",
+            },
+            resp.finish_reason.clone(),
+            resp.first_token_ms,
+            resp.usage.clone(),
+            None,
+        ),
+        Err(LlmError::Cancelled) => ("cancelled", None, None, None, None),
+        Err(e) => ("error", None, None, None, Some(kk_llm::truncate(&e.to_string(), 300))),
+    };
+    let known = |n: u32| (n > 0).then_some(n);
+    let _ = ws.emit(
+        Some(agent_id),
+        EventKind::LlmCall {
+            purpose: purpose.into(),
+            engine: engine.id.clone(),
+            model: engine.model.clone(),
+            max_tokens: req.max_tokens,
+            temperature: req.temperature.or(engine.temperature),
+            reasoning_effort: req.reasoning_effort.clone().or(engine.reasoning_effort.clone()),
+            extra_fields: engine.extra.keys().cloned().collect(),
+            messages: req.messages.len() as u32,
+            tools: req.tools.len() as u32,
+            prompt_chars,
+            est_prompt_tokens: (prompt_chars * 2 / 7) as u32,
+            context_window: engine.context_window,
+            prompt_tokens: usage.as_ref().and_then(|u| known(u.prompt_tokens)),
+            completion_tokens: usage.as_ref().and_then(|u| known(u.completion_tokens)),
+            finish_reason,
+            outcome: outcome.into(),
+            first_token_ms,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            error,
+            request_file,
+        },
+    );
+}
+
 /// Call the engine, waiting for a free slot and retrying while it is
 /// offline. Streams deltas to the UI when `stream_ui` is set.
+#[allow(clippy::too_many_arguments)]
 async fn call_llm(
     ws: &Arc<Workspace>,
     agent_id: &str,
@@ -501,6 +703,7 @@ async fn call_llm(
     req: &ChatRequest,
     ctl: &RunCtl,
     stream_ui: bool,
+    purpose: &str,
 ) -> Result<ChatResponse, Abort> {
     let rt = ws.rt.clone();
     let mut backoff = Duration::from_secs(3);
@@ -540,8 +743,10 @@ async fn call_llm(
             };
             rt2.publish(Some(&wid), Live::Delta { agent_id: aid.clone(), text, reasoning });
         };
+        let started = std::time::Instant::now();
         let r = rt.client.chat(engine, key, req, &mut on_event, &ctl.cancel).await;
         drop(permit);
+        record_call(ws, agent_id, engine, req, purpose, &r, started);
         match r {
             Ok(resp) => return Ok(resp),
             Err(LlmError::Cancelled) => return exit(Exit::Cancelled),
@@ -587,11 +792,21 @@ async fn call_llm(
 }
 
 async fn execute_tool(ws: &Arc<Workspace>, ctx: &ToolCtx, tools: &[Arc<dyn Tool>], call: &ToolCall) -> Result<(String, bool), Abort> {
-    let ctx = &ToolCtx { call_id: call.id.clone(), ..ctx.clone() };
     let Some(tool) = tools.iter().find(|t| t.name() == call.name) else {
         let names = tools.iter().map(|t| t.name()).collect::<Vec<_>>().join(", ");
         return Ok((format!("Unknown tool `{}`. Available tools: {names}", call.name), true));
     };
+    // Permission boundary, enforced here rather than by the prompt.
+    let restriction = ws.restriction(&ctx.agent)?;
+    if let Some(why) = &restriction {
+        if tool.changes_things() && tool.name() != tools::shell::RUN_COMMAND && tool.name() != tools::envs::PROPOSE {
+            return Ok((
+                format!("`{}` is not allowed {why}. Use read-only tools (read, search, list, recall, confined run_command) only.", call.name),
+                true,
+            ));
+        }
+    }
+    let ctx = &ToolCtx { call_id: call.id.clone(), read_only: restriction.is_some(), ..ctx.clone() };
     let mut args = match tools::parse_args(call) {
         Ok(a) => a,
         Err(e) => return Ok((e, true)),
@@ -682,7 +897,7 @@ async fn self_check(
     // The engine's own sampling settings, and a full output budget:
     // reasoning models think before they answer.
     let req = ChatRequest { messages, tools: specs.to_vec(), max_tokens: Some(max_tokens), temperature: None, reasoning_effort: None, json_mode: false };
-    let resp = match call_llm(ws, &agent.id, engine, key, &req, ctl, false).await {
+    let resp = match call_llm(ws, &agent.id, engine, key, &req, ctl, false, "self_check").await {
         Ok(r) => r,
         Err(Abort::Fail(e)) if e.downcast_ref::<Overflow>().is_some() => return Ok(Verdict::Unknown),
         Err(e) => return Err(e),
@@ -832,7 +1047,7 @@ async fn summarize(
             reasoning_effort: None,
             json_mode: false,
         };
-        let resp = call_llm(ws, &agent.id, engine, key, &req, ctl, false).await?;
+        let resp = call_llm(ws, &agent.id, engine, key, &req, ctl, false, "compaction").await?;
         let summary = resp.content.trim().to_string();
         match resp.termination {
             Termination::Complete if !summary.is_empty() => return Ok(summary),
@@ -849,13 +1064,21 @@ async fn summarize(
     )))
 }
 
-/// Independent review: a fresh helper with the reviewer skill and
-/// look-and-run tools checks the work. Returns the problems on FAIL.
-async fn review(ws: &Arc<Workspace>, agent: &AgentInfo, inputs_after: i64, reply: &str, ctl: &RunCtl) -> Result<Option<String>, Abort> {
+enum ReviewOutcome {
+    Pass { helper: String },
+    Fail { problems: String, helper: String },
+    Inconclusive { helper: String, text: String },
+    Unavailable(String),
+    NothingToReview,
+}
+
+/// Independent review: a fresh, read-only helper (enforced) with the
+/// reviewer skill checks the work. It never counts as passed unless the
+/// reviewer says PASS.
+async fn review(ws: &Arc<Workspace>, agent: &AgentInfo, inputs_after: i64, reply: &str, ctl: &RunCtl) -> Result<ReviewOutcome, Abort> {
     let settings = ws.settings();
     let Some(skill) = ws.find_skill(&settings.reviewer_skill)? else {
-        ws.notice(Some(&agent.id), "warn", format!("Reviewer skill `{}` not found; skipping the review.", settings.reviewer_skill));
-        return Ok(None);
+        return Ok(ReviewOutcome::Unavailable(format!("the reviewer skill `{}` was not found", settings.reviewer_skill)));
     };
     let requests: Vec<String> = ws
         .store()
@@ -867,10 +1090,12 @@ async fn review(ws: &Arc<Workspace>, agent: &AgentInfo, inputs_after: i64, reply
         })
         .collect();
     if requests.is_empty() {
-        return Ok(None);
+        return Ok(ReviewOutcome::NothingToReview);
     }
     let checklist = tools::render_checklist(&ws.store().checklist(&agent.id)?);
-    let helper = ws.create_helper(agent, "Independent review", Some(skill.name.clone()), None)?;
+    // Read-only, enforced: the reviewer can look and run things (confined)
+    // but cannot change the work it is judging.
+    let helper = ws.create_helper_with(agent, "Independent review", Some(skill.name.clone()), settings.reviewer_engine.clone(), true)?;
     ws.emit(
         Some(&helper.id),
         EventKind::Message {
@@ -886,34 +1111,47 @@ async fn review(ws: &Arc<Workspace>, agent: &AgentInfo, inputs_after: i64, reply
             if ctl.cancel.is_cancelled() {
                 return exit(Exit::Cancelled);
             }
-            ws.emit(
-                Some(&agent.id),
-                EventKind::Notice { level: "review".into(), text: format!("Independent review failed to run: {e:#}"), link: Some(helper.id) },
-            )?;
-            return Ok(None);
+            return Ok(ReviewOutcome::Unavailable(format!("the reviewer failed to run: {e:#}")));
         }
     };
-    let verdict = parse_review(&out);
-    let text = match &verdict {
-        Some(p) => format!("Independent review: FAIL — {} problem(s)", p.lines().filter(|l| l.trim_start().starts_with('-')).count().max(1)),
-        None if out.to_uppercase().contains("VERDICT: PASS") => "Independent review: PASS".to_string(),
-        None => "Independent review: no clear verdict (accepted)".to_string(),
+    let outcome = match parse_review(&out) {
+        Some(ReviewVerdict::Fail(p)) => ReviewOutcome::Fail { problems: p, helper: helper.id.clone() },
+        Some(ReviewVerdict::Pass) => ReviewOutcome::Pass { helper: helper.id.clone() },
+        None => ReviewOutcome::Inconclusive { helper: helper.id.clone(), text: out.clone() },
+    };
+    let text = match &outcome {
+        ReviewOutcome::Fail { problems, .. } => {
+            format!("Independent review: FAIL — {} problem(s)", problems.lines().filter(|l| l.trim_start().starts_with('-')).count().max(1))
+        }
+        ReviewOutcome::Pass { .. } => "Independent review: PASS".to_string(),
+        _ => "Independent review: no clear verdict".to_string(),
     };
     ws.emit(Some(&agent.id), EventKind::Notice { level: "review".into(), text, link: Some(helper.id) })?;
-    Ok(verdict)
+    Ok(outcome)
 }
 
-/// `VERDICT: FAIL` + the problems after it, or None for PASS/unclear.
-fn parse_review(text: &str) -> Option<String> {
+#[derive(Debug, PartialEq)]
+enum ReviewVerdict {
+    Pass,
+    Fail(String),
+}
+
+/// The reviewer's last `VERDICT:` line: PASS, or FAIL with the problems
+/// after it. None when there is no clear verdict.
+fn parse_review(text: &str) -> Option<ReviewVerdict> {
     let up = text.to_uppercase();
     let i = up.rfind("VERDICT:")?;
     let rest = &text[i + "VERDICT:".len()..];
-    let rest_up = rest.trim_start().to_uppercase();
+    let rest_up = rest.trim_start().trim_start_matches(['*', '`']).to_uppercase();
+    if rest_up.starts_with("PASS") {
+        return Some(ReviewVerdict::Pass);
+    }
     if !rest_up.starts_with("FAIL") {
         return None;
     }
-    let after = rest.trim_start()[4..].trim().trim_matches('`').trim();
-    Some(if after.is_empty() { "(the reviewer gave no details)".to_string() } else { after.to_string() })
+    let r = rest.trim_start().trim_start_matches(['*', '`']);
+    let after = r[4..].trim().trim_matches(['`', '*']).trim();
+    Some(ReviewVerdict::Fail(if after.is_empty() { "(the reviewer gave no details)".to_string() } else { after.to_string() }))
 }
 
 #[cfg(test)]
@@ -938,9 +1176,11 @@ mod tests {
 
     #[test]
     fn reviews() {
-        assert_eq!(parse_review("All good.\nVERDICT: PASS"), None);
-        assert_eq!(parse_review("```\nVERDICT: FAIL\n- tests missing\n```").as_deref(), Some("- tests missing"));
-        assert_eq!(parse_review("verdict: fail"), Some("(the reviewer gave no details)".into()));
-        assert_eq!(parse_review("no verdict here"), None);
+        assert_eq!(parse_review("All good.\nVERDICT: PASS"), Some(ReviewVerdict::Pass));
+        assert_eq!(parse_review("**VERDICT: PASS**"), Some(ReviewVerdict::Pass));
+        assert_eq!(parse_review("```\nVERDICT: FAIL\n- tests missing\n```"), Some(ReviewVerdict::Fail("- tests missing".into())));
+        assert_eq!(parse_review("verdict: fail"), Some(ReviewVerdict::Fail("(the reviewer gave no details)".into())));
+        assert_eq!(parse_review("no verdict here"), None, "unclear is not a pass");
+        assert_eq!(parse_review("VERDICT: probably fine"), None);
     }
 }

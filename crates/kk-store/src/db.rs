@@ -299,6 +299,7 @@ mod tests {
             skill: None,
             engine: None,
             created_by: Sender::User,
+            read_only: false,
         };
         s.append(NewEvent::new(Some("a-1"), EventKind::AgentCreated { agent: agent.clone() })).unwrap();
         s.append(NewEvent::new(

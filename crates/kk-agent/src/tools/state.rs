@@ -20,6 +20,9 @@ impl Tool for StateGet {
     fn name(&self) -> &'static str {
         "state_get"
     }
+    fn changes_things(&self) -> bool {
+        false
+    }
     fn group(&self) -> &'static str {
         "state"
     }
@@ -100,6 +103,9 @@ struct RollDice;
 impl Tool for RollDice {
     fn name(&self) -> &'static str {
         "roll_dice"
+    }
+    fn changes_things(&self) -> bool {
+        false
     }
     fn group(&self) -> &'static str {
         "state"

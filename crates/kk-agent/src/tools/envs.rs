@@ -96,6 +96,8 @@ fn check_proposal(ctx: &ToolCtx, a: &Value) -> Result<Proposal> {
 
 /// Propose VMs for this workspace; the user approves (and may edit) them,
 /// then KodoKuru creates and starts them.
+pub const PROPOSE: &str = "propose_environments";
+
 struct ProposeEnvironments;
 #[async_trait]
 impl Tool for ProposeEnvironments {
@@ -186,6 +188,9 @@ struct EnvList;
 impl Tool for EnvList {
     fn name(&self) -> &'static str {
         "env_list"
+    }
+    fn changes_things(&self) -> bool {
+        false
     }
     fn group(&self) -> &'static str {
         "env"

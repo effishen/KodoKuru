@@ -20,6 +20,9 @@ impl Tool for Recall {
     fn name(&self) -> &'static str {
         "recall"
     }
+    fn changes_things(&self) -> bool {
+        false
+    }
     fn group(&self) -> &'static str {
         "core"
     }
