@@ -437,7 +437,7 @@ Not yet verified on real hardware:
   - read-only confinement inside a VM;
   - the built-in VM evals.
 - Real local models through oMLX: reasoning-history settings per model, prefill timings, and whether the continuation prompt works well for a given model.
-- The static musl release build with aws-lc-rs (CI builds it; not built locally), and the signed release workflow end to end, which needs the `KODOKURU_RELEASE_KEY` secret.
+- The signed release workflow end to end, which needs the `KODOKURU_RELEASE_KEY` secret and a first tag. (The static musl build with aws-lc-rs that it uses passes in CI on every push.)
 
 ### Intentional limits
 
