@@ -1,3 +1,4 @@
+import { History, Inspector, Ledger } from "./components/Panels";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, live } from "./api";
 import { useGlobalLive, useLocalStorage, useWorkspace } from "./hooks";
@@ -64,7 +65,7 @@ function NewWorkspace({ onClose, onCreated }: { onClose: () => void; onCreated: 
   );
 }
 
-type PanelTab = "checklist" | "tasks" | "skills" | "envs" | "files";
+type PanelTab = "checklist" | "tasks" | "ledger" | "skills" | "envs" | "files" | "history" | "inference";
 
 function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
@@ -85,10 +86,12 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
     if (workspaces.length && (!wsId || !workspaces.some((w) => w.id === wsId))) setWsId(workspaces[0].id);
   }, [workspaces, wsId, setWsId]);
 
-  const { detail, events, streams, envLogs } = useWorkspace(wsId);
+  const { detail, events, streams, envLogs, phases } = useWorkspace(wsId);
   const current = detail?.agents.find((a) => a.agent.kind === "main");
   const fileVersion = useMemo(() => events.filter((e) => e.type === "tool_result").length, [events]);
   const skillVersion = useMemo(() => events.filter((e) => e.type === "skill_loaded" || e.type === "skill_saved").length, [events]);
+  const ledgerVersion = useMemo(() => events.filter((e) => e.type === "ledger_entry").length, [events]);
+  const historyVersion = useMemo(() => events.filter((e) => e.type === "checkpoint" || e.type === "rewind").length, [events]);
 
   useEffect(() => {
     // Keep sidebar counts fresh while agents run.
@@ -191,7 +194,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
                 Engine{offline.length > 1 ? "s" : ""} offline: {offline.map((o) => o.id).join(", ")}. Agents wait and retry automatically.
               </div>
             )}
-            <Chat ws={detail} events={events} streams={streams} showInternal={showInternal} />
+            <Chat ws={detail} events={events} streams={streams} showInternal={showInternal} phases={phases} />
           </>
         )}
       </main>
@@ -199,9 +202,9 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
       {panel && detail && !settings && (
         <aside className="panel">
           <div className="tabs">
-            {(["checklist", "tasks", "skills", "envs", "files"] as PanelTab[]).map((t) => (
+            {(["checklist", "tasks", "ledger", "skills", "envs", "files", "history", "inference"] as PanelTab[]).map((t) => (
               <button key={t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>
-                {t === "envs" ? "Environments" : t[0].toUpperCase() + t.slice(1)}
+                {t === "envs" ? "VMs" : t[0].toUpperCase() + t.slice(1)}
               </button>
             ))}
           </div>
@@ -211,6 +214,9 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
             {tab === "skills" && <SkillsPanel wsId={detail.manifest.id} version={skillVersion} />}
             {tab === "envs" && <Envs ws={detail} logs={envLogs} />}
             {tab === "files" && <Files wsId={detail.manifest.id} version={fileVersion} />}
+            {tab === "ledger" && <Ledger wsId={detail.manifest.id} version={ledgerVersion} />}
+            {tab === "history" && <History wsId={detail.manifest.id} version={historyVersion} running={!!current?.running} />}
+            {tab === "inference" && <Inspector wsId={detail.manifest.id} events={events} />}
           </div>
         </aside>
       )}

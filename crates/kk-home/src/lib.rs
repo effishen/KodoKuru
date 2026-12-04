@@ -126,10 +126,25 @@ impl Home {
     /// Open a home folder, creating it on first use and upgrading older
     /// layouts (with a backup). Refuses folders written by a newer version.
     pub fn open(root: &Path, cache: &Path) -> Result<Home> {
+        // Only folders KodoKuru owns get their permissions tightened below,
+        // never a shared one someone pointed --cache or --home at.
+        let ours = [!root.exists() || root.join("kodokuru.toml").exists(), !cache.exists()];
         std::fs::create_dir_all(root).with_context(|| format!("create home {}", root.display()))?;
         std::fs::create_dir_all(cache).with_context(|| format!("create cache {}", cache.display()))?;
         let root = root.canonicalize()?;
         let cache = cache.canonicalize()?;
+        // Workspace data isn't encrypted at rest (see DESIGN.md), so at least
+        // keep other local users out of the home and cache.
+        #[cfg(unix)]
+        for (d, ours) in [(&root, ours[0]), (&cache, ours[1])] {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(m) = std::fs::metadata(d) {
+                // Never a sticky shared folder such as /tmp.
+                if ours && m.permissions().mode() & 0o1077 != 0 && m.permissions().mode() & 0o1000 == 0 {
+                    let _ = std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700));
+                }
+            }
+        }
         for d in ["skills", "templates", "evals/results", "machines", "workspaces", "logs", "run"] {
             std::fs::create_dir_all(root.join(d))?;
         }
@@ -437,6 +452,18 @@ mod tests {
         let h2 = Home::open(&h.root, &h.cache).unwrap();
         assert_eq!(h2.settings.home_id, id);
         assert!(h.root.join("machines").join(format!("{}.toml", h.machine.machine_id)).exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&h.root).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(std::fs::metadata(&h.cache).unwrap().permissions().mode() & 0o777, 0o700);
+            // A shared folder that already existed is left alone.
+            let shared = d.path().join("shared");
+            std::fs::create_dir(&shared).unwrap();
+            std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
+            Home::open(&d.path().join("home2"), &shared).unwrap();
+            assert_eq!(std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777, 0o755);
+        }
     }
 
     #[test]

@@ -16,6 +16,10 @@ const DETAIL_EVENTS = new Set([
   "env_state",
   "checklist",
   "skill_saved",
+  "checkpoint",
+  "rewind",
+  "ledger_entry",
+  "verification",
 ]);
 
 /** Everything about one open workspace, kept live over the WebSocket. */
@@ -24,6 +28,8 @@ export function useWorkspace(id: string | null) {
   const [events, setEvents] = useState<KEvent[]>([]);
   const [streams, setStreams] = useState<Record<string, Stream>>({});
   const [envLogs, setEnvLogs] = useState<Record<string, string[]>>({});
+  /** Per agent: "waiting" (prompt being processed) or "generating". */
+  const [phases, setPhases] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const lastSeq = useRef(0);
   const timer = useRef<number | null>(null);
@@ -90,13 +96,15 @@ export function useWorkspace(id: string | null) {
             [m.agent_id]: { text: cur.text + (m.text ?? ""), reasoning: cur.reasoning + (m.reasoning ?? "") },
           };
         });
+      } else if (m.live === "phase") {
+        setPhases((p) => ({ ...p, [m.agent_id]: m.phase }));
       } else if (m.live === "env_log") {
         setEnvLogs((l) => ({ ...l, [m.name]: [...(l[m.name] ?? []), m.line].slice(-300) }));
       }
     });
   }, [id, refresh, catchUp]);
 
-  return { detail, events, streams, envLogs, error, refresh };
+  return { detail, events, streams, envLogs, phases, error, refresh };
 }
 
 /** Engine health and lock state from the live socket. */

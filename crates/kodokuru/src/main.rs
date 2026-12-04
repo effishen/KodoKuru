@@ -10,7 +10,7 @@ use kk_home::Home;
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "kodokuru", version, about = "A local LLM harness: role-based agent teams in isolated, portable workspaces")]
+#[command(name = "kodokuru", version, about = "A local LLM harness: one capable agent with skills, in isolated, portable workspaces")]
 struct Cli {
     #[command(flatten)]
     loc: Locations,
