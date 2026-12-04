@@ -151,6 +151,13 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<Usage>,
         engine: String,
+        /// The backend's finish reason (`stop`, `tool_calls`, `length`, …).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        finish_reason: Option<String>,
+        /// Cut off (output limit or broken stream). Its tool calls, if any,
+        /// were dropped unrun and are listed here by name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cut_off: Option<CutOff>,
     },
     ToolResult {
         call_id: String,
@@ -189,6 +196,11 @@ pub enum EventKind {
         /// Events with seq <= this are replaced by the summary.
         upto_seq: i64,
     },
+    /// Lossless first stage of compaction: large tool results with
+    /// seq <= this are shown as references (readable with `recall`).
+    ContextTrim {
+        elide_upto: i64,
+    },
     StateSet {
         key: String,
         value: serde_json::Value,
@@ -206,6 +218,16 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         link: Option<String>,
     },
+}
+
+/// Why an assistant reply was cut off, and what was not run because of it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CutOff {
+    /// `length` (output limit) or `incomplete: <why>` (stream broke).
+    pub reason: String,
+    /// Names of tool calls that were incomplete and therefore not run.
+    #[serde(default)]
+    pub dropped_calls: Vec<String>,
 }
 
 /// A persisted event.

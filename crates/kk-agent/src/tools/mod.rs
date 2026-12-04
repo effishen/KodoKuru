@@ -10,6 +10,7 @@ pub(crate) mod delegate;
 mod envs;
 mod fs;
 mod media;
+mod recall;
 mod shell;
 mod skills;
 mod state;
@@ -23,12 +24,25 @@ use tokio_util::sync::CancellationToken;
 
 use crate::workspace::Workspace;
 
+#[derive(Clone)]
 pub struct ToolCtx {
     pub ws: Arc<Workspace>,
     pub agent: AgentInfo,
     pub cancel: CancellationToken,
     /// The run this tool call belongs to (helpers share their parent's).
     pub ctl: crate::workspace::RunCtl,
+    /// Id of the tool call being executed (empty outside a call).
+    pub call_id: String,
+}
+
+impl ToolCtx {
+    /// Where the complete output of this call is saved when it is too long
+    /// for the context (`/outputs/<call>` for the agent).
+    pub fn output_path(&self, ext: &str) -> std::path::PathBuf {
+        let id: String = self.call_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').take(64).collect();
+        let id = if id.is_empty() { format!("out-{}", kk_core::now().timestamp_millis()) } else { id };
+        self.ws.outputs_dir().join(format!("{id}.{ext}"))
+    }
 }
 
 #[async_trait]
@@ -63,6 +77,7 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
     v.extend(envs::tools());
     v.extend(state::tools());
     v.extend(media::tools());
+    v.extend(recall::tools());
     v
 }
 
@@ -71,7 +86,7 @@ pub const GROUPS: &[(&str, &str)] = &[
     ("shell", "Run shell commands in an environment"),
     ("checklist", "Maintain a step-by-step checklist"),
     ("tasks", "Workspace task list that persists across conversations"),
-    ("core", "Load skills and list engines"),
+    ("core", "Load skills, list engines, recall earlier context"),
     ("delegate", "Hand a task to a fresh-context helper"),
     ("env", "Define, start, stop and rebuild environments"),
     ("state", "Structured world state and dice"),
@@ -85,7 +100,7 @@ pub const MAIN_BASE: &[&str] = &["fs", "shell", "checklist", "tasks", "core", "d
 pub const HELPER_BASE: &[&str] = &["fs", "shell", "checklist", "core"];
 /// Tools an independent reviewer may use: look and run, but not change files.
 pub const REVIEWER_TOOLS: &[&str] =
-    &["list_files", "read_file", "search_text", "run_command", "use_skill", "update_checklist", "state_get", "env_list"];
+    &["list_files", "read_file", "search_text", "run_command", "use_skill", "update_checklist", "state_get", "env_list", "recall"];
 
 /// Tools available given the unlocked groups, optionally restricted to names.
 pub async fn available(ctx: &ToolCtx, groups: &std::collections::BTreeSet<String>, only: Option<&[&str]>) -> Vec<Arc<dyn Tool>> {

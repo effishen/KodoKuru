@@ -23,6 +23,11 @@ pub enum Live {
     /// A persisted event.
     Event { event: Box<Event> },
     /// A streamed fragment of an assistant turn (not persisted).
+    /// `waiting` (request sent, prompt being processed) or `generating`.
+    Phase {
+        agent_id: String,
+        phase: String,
+    },
     Delta {
         agent_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]

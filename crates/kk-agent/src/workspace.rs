@@ -107,6 +107,12 @@ impl Workspace {
     pub fn inputs_dir(&self) -> PathBuf {
         self.dir.inputs_dir()
     }
+    pub fn outputs_dir(&self) -> PathBuf {
+        self.dir.outputs_dir()
+    }
+    pub fn prune_outputs(&self) {
+        self.dir.prune_outputs()
+    }
     pub fn files_dir(&self) -> PathBuf {
         self.dir.files_dir()
     }

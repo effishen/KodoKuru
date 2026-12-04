@@ -44,7 +44,7 @@ impl WorkspaceDir {
             root = parent.join(&slug);
             n += 1;
         }
-        for d in ["files", "inputs", "skills", "envs", "attachments"] {
+        for d in ["files", "inputs", "outputs", "skills", "envs", "attachments"] {
             std::fs::create_dir_all(root.join(d))?;
         }
         let manifest = WorkspaceManifest {
@@ -79,7 +79,7 @@ impl WorkspaceDir {
         if manifest.schema_version > WORKSPACE_SCHEMA_VERSION {
             bail!("workspace {} was written by a newer KodoKuru", manifest.name);
         }
-        for d in ["files", "inputs", "skills", "envs", "attachments"] {
+        for d in ["files", "inputs", "outputs", "skills", "envs", "attachments"] {
             std::fs::create_dir_all(root.join(d))?;
         }
         let store = Store::open(&root.join("kodokuru.db"))?;
@@ -97,6 +97,30 @@ impl WorkspaceDir {
     /// Mounted read-only at `/inputs` in VMs.
     pub fn inputs_dir(&self) -> PathBuf {
         self.root.join("inputs")
+    }
+    /// Complete tool/command output that was too long for the context.
+    /// Readable by the agent as `/outputs/...`.
+    pub fn outputs_dir(&self) -> PathBuf {
+        self.root.join("outputs")
+    }
+    /// Keep `outputs/` bounded: the newest 300 files and at most 2 GiB.
+    pub fn prune_outputs(&self) {
+        let Ok(rd) = std::fs::read_dir(self.outputs_dir()) else { return };
+        let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = rd
+            .flatten()
+            .filter_map(|e| {
+                let m = e.metadata().ok()?;
+                m.is_file().then(|| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len(), e.path()))
+            })
+            .collect();
+        files.sort_by_key(|f| std::cmp::Reverse(f.0));
+        let mut total = 0u64;
+        for (i, (_, len, p)) in files.into_iter().enumerate() {
+            total += len;
+            if i >= 300 || total > 2 << 30 {
+                let _ = std::fs::remove_file(p);
+            }
+        }
     }
     pub fn envs_dir(&self) -> PathBuf {
         self.root.join("envs")

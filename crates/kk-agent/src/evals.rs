@@ -170,14 +170,14 @@ async fn run_one(rt: &Arc<Runtime>, case: &EvalCase, run: u32, opts: &EvalOption
     let mut reply = String::new();
     for e in &events {
         match &e.kind {
-            EventKind::Assistant { content, tool_calls, usage, .. } => {
+            EventKind::Assistant { content, tool_calls, usage, cut_off, .. } => {
                 r.llm_calls += 1;
                 r.tool_calls += tool_calls.len() as u32;
                 if let Some(u) = usage {
                     r.prompt_tokens += u.prompt_tokens as u64;
                     r.completion_tokens += u.completion_tokens as u64;
                 }
-                if e.agent_id.as_deref() == Some(main.id.as_str()) && tool_calls.is_empty() {
+                if e.agent_id.as_deref() == Some(main.id.as_str()) && tool_calls.is_empty() && cut_off.is_none() {
                     reply = content.clone();
                 }
             }

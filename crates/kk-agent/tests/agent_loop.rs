@@ -75,10 +75,57 @@ async fn handler(State(s): State<Script>, Json(body): Json<Value>) -> Json<Value
         return Json(text(&format!("Done: {task}")));
     }
     let mut turns = s.turns.lock().unwrap();
-    Json(turns.get_mut(key).and_then(|q| q.pop_front()).unwrap_or_else(|| text("(script exhausted)")))
+    let next = turns.get_mut(key).and_then(|q| q.pop_front()).unwrap_or_else(|| text("(script exhausted)"));
+    Json(dynamic(next, &msgs))
+}
+
+/// Scripted responses that depend on what the agent saw: `{"dynamic":
+/// "read_saved"}` reads the /outputs file named in the last tool result;
+/// `{"dynamic": "recall_req"}` recalls the first verbatim user request.
+fn dynamic(v: Value, msgs: &[Value]) -> Value {
+    match v["dynamic"].as_str() {
+        Some("read_saved") => {
+            let last_tool = msgs.iter().rev().find(|m| m["role"] == "tool").and_then(|m| m["content"].as_str()).unwrap_or("");
+            let i = last_tool.find("/outputs/").expect("a saved output is mentioned");
+            let path: String = last_tool[i..].chars().take_while(|c| !c.is_whitespace() && *c != ')').collect();
+            tool_call("read_file", json!({"path": path, "offset": 1, "limit": 4000}))
+        }
+        Some("recall_req") => {
+            let first = msgs.iter().find(|m| m["role"] == "user").and_then(|m| m["content"].as_str()).unwrap_or("");
+            let i = first.find("[#").expect("verbatim requests carry references");
+            let n: String = first[i + 2..].chars().take_while(|c| c.is_ascii_digit()).collect();
+            tool_call("recall", json!({"ref": n.parse::<i64>().unwrap()}))
+        }
+        _ => v,
+    }
+}
+
+/// A reply cut off by the output limit, with an unfinished tool call.
+fn cut_call(name: &str, partial_args: &str) -> Value {
+    json!({"choices": [{"message": {"content": "Writing it now.", "tool_calls": [{"id": format!("call_{}", next_id()), "type": "function", "function": {"name": name, "arguments": partial_args}}]}, "finish_reason": "length"}]})
+}
+
+fn cut_text(t: &str) -> Value {
+    json!({"choices": [{"message": {"content": t}, "finish_reason": "length"}]})
+}
+
+fn results(ws: &kk_agent::Workspace, agent: &str) -> Vec<String> {
+    ws.store()
+        .agent_events(agent, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.kind {
+            EventKind::ToolResult { output, .. } => Some(output),
+            _ => None,
+        })
+        .collect()
 }
 
 async fn setup(script: Script, max_concurrent: u32) -> (tempfile::TempDir, Arc<Runtime>) {
+    setup_cfg(script, &format!("max_concurrent = {max_concurrent}")).await
+}
+
+async fn setup_cfg(script: Script, engine_cfg: &str) -> (tempfile::TempDir, Arc<Runtime>) {
     let app = Router::new().route("/v1/chat/completions", post(handler)).with_state(script);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
@@ -87,7 +134,7 @@ async fn setup(script: Script, max_concurrent: u32) -> (tempfile::TempDir, Arc<R
     let d = tempfile::tempdir().unwrap();
     let home = Home::open(&d.path().join("home"), &d.path().join("cache")).unwrap();
     home.save_engines_raw(&format!(
-        "default_chat = \"mock\"\n[[engine]]\nid = \"mock\"\nbase_url = \"http://{addr}/v1\"\nmodel = \"m\"\napi_key = \"secret:mock\"\nmax_concurrent = {max_concurrent}\n"
+        "default_chat = \"mock\"\n[[engine]]\nid = \"mock\"\nbase_url = \"http://{addr}/v1\"\nmodel = \"m\"\napi_key = \"secret:mock\"\n{engine_cfg}\n"
     ))
     .unwrap();
     let (mut v, _) = UnlockedVault::create(&home.vault_path(), "password123", KdfParams::TEST).unwrap();
@@ -110,7 +157,7 @@ fn finals(ws: &kk_agent::Workspace, agent: &str) -> Vec<String> {
         .unwrap()
         .into_iter()
         .filter_map(|e| match e.kind {
-            EventKind::Assistant { content, tool_calls, .. } if tool_calls.is_empty() => Some(content),
+            EventKind::Assistant { content, tool_calls, cut_off: None, .. } if tool_calls.is_empty() => Some(content),
             _ => None,
         })
         .collect()
@@ -132,6 +179,13 @@ async fn wait_for(mut f: impl FnMut() -> bool) {
 
 async fn wait_idle(ws: &kk_agent::Workspace, id: &str, finals_wanted: usize) {
     wait_for(|| finals(ws, id).len() >= finals_wanted && !ws.is_running(id)).await;
+}
+
+/// Wait until the run is over, however it ended, and return its state.
+async fn wait_settled(ws: &kk_agent::Workspace, id: &str) -> RunState {
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    wait_for(|| !ws.is_running(id)).await;
+    ws.store().run_state(id).unwrap().unwrap_or(RunState::Idle)
 }
 
 #[tokio::test]
@@ -338,7 +392,7 @@ async fn resume_marks_interrupted_tool_calls() {
     let main = ws.main_agent().unwrap();
     ws.emit(Some(&main.id), EventKind::Message { to: main.id.clone(), from: Sender::User, text: "go".into(), kind: MessageKind::Chat }).unwrap();
     ws.emit(Some(&main.id), EventKind::Assistant {
-        content: String::new(), reasoning: None, engine: "mock".into(), usage: None,
+        content: String::new(), reasoning: None, engine: "mock".into(), usage: None, finish_reason: None, cut_off: None,
         tool_calls: vec![ToolCall { id: "c9".into(), name: "write_file".into(), arguments: "{}".into() }],
     }).unwrap();
     ws.set_run_state(&main.id, RunState::Running);
@@ -545,4 +599,164 @@ async fn inputs_are_read_only_and_vm_budget_is_enforced() {
     assert!(results[2].contains("sample.bin.txt"), "{}", results[2]);
     assert!(results[4].contains("this machine has") && ws.pending_approvals().is_empty(), "{}", results[4]);
     assert!(ws.env_recipes().unwrap().is_empty());
+}
+
+// ------------------------------------------------ P0 regression tests
+
+#[tokio::test]
+async fn cut_off_replies_never_run_partial_tool_calls() {
+    let s = script(
+        vec![
+            cut_call("write_file", "{\"path\": \"big.txt\", \"content\": \"abc"),
+            tool_call("write_file", json!({"path": "big.txt", "content": "complete"})),
+            text("Done."),
+        ],
+        vec![],
+    );
+    let (_d, rt) = setup(s.clone(), 1).await;
+    let ws = rt.create_workspace("Cut", "general").await.unwrap();
+    ws.update_manifest(|m| m.settings.verification = Verification::Off).unwrap();
+    let main = ws.main_agent().unwrap();
+    ws.send_user_message("write big.txt").unwrap();
+    wait_idle(&ws, &main.id, 1).await;
+    // The unfinished call was recorded as dropped, not run.
+    let ev = ws.store().agent_events(&main.id, 0).unwrap();
+    let cut = ev.iter().find_map(|e| match &e.kind {
+        EventKind::Assistant { cut_off: Some(c), tool_calls, .. } => Some((c.clone(), tool_calls.len())),
+        _ => None,
+    });
+    let (c, ran) = cut.expect("cut-off recorded");
+    assert_eq!((c.reason.as_str(), c.dropped_calls.clone(), ran), ("length", vec!["write_file".to_string()], 0));
+    let r = results(&ws, &main.id);
+    assert_eq!(r.len(), 1, "only the complete call ran: {r:?}");
+    assert_eq!(std::fs::read_to_string(ws.files_dir().join("big.txt")).unwrap(), "complete");
+    // The model was told, and the run finished normally afterwards.
+    let log = s.log.lock().unwrap();
+    let second = user_text(log[1].1["messages"].as_array().unwrap());
+    assert!(second.contains("cut off by the output limit") && second.contains("NOT run"), "{second}");
+    assert_eq!(finals(&ws, &main.id).last().unwrap(), "Done.");
+}
+
+#[tokio::test]
+async fn repeated_cut_offs_pause_instead_of_finishing() {
+    let s = script(vec![cut_text("The answer is"), cut_text(" still going"), text("never reached")], vec![]);
+    let (_d, rt) = setup(s, 1).await;
+    let ws = rt.create_workspace("Cut2", "general").await.unwrap();
+    ws.update_manifest(|m| m.settings.max_continuations = 1).unwrap();
+    let main = ws.main_agent().unwrap();
+    ws.send_user_message("explain").unwrap();
+    let st = wait_settled(&ws, &main.id).await;
+    match st {
+        RunState::Paused { reason } => assert!(reason.contains("cut off"), "{reason}"),
+        other => panic!("expected paused, got {other:?}"),
+    }
+    assert!(finals(&ws, &main.id).iter().all(|f| f != "never reached"));
+}
+
+#[tokio::test]
+async fn large_files_and_long_outputs_are_fully_reachable() {
+    let s = script(
+        vec![
+            tool_call("read_file", json!({"path": "huge.log", "offset": 60000, "limit": 3})),
+            tool_call("search_text", json!({"pattern": "needle", "path": "."})),
+            json!({"dynamic": "read_saved"}),
+            text("Done."),
+        ],
+        vec![],
+    );
+    let (_d, rt) = setup(s, 1).await;
+    let ws = rt.create_workspace("Big", "general").await.unwrap();
+    ws.update_manifest(|m| {
+        m.settings.verification = Verification::Off;
+        m.settings.tool_output_limit = 4000;
+    })
+    .unwrap();
+    // ~3.5 MiB: well past the old 2 MiB read limit.
+    let mut big = String::new();
+    for i in 1..=60010 {
+        big.push_str(&format!("line {i:06} {}\n", "x".repeat(50)));
+    }
+    assert!(big.len() > 3 * 1024 * 1024);
+    std::fs::write(ws.files_dir().join("huge.log"), &big).unwrap();
+    let mut hay = String::new();
+    for i in 0..400 {
+        hay.push_str(&format!("needle number {i:03} in a haystack line\n"));
+    }
+    std::fs::write(ws.files_dir().join("hay.txt"), &hay).unwrap();
+    let main = ws.main_agent().unwrap();
+    ws.send_user_message("look").unwrap();
+    wait_idle(&ws, &main.id, 1).await;
+    let r = results(&ws, &main.id);
+    assert!(r[0].contains("60000│ line 060000") && r[0].contains("60002│"), "{}", &r[0]);
+    assert!(r[0].contains("of 60010") && r[0].contains("next: offset=60003"), "{}", &r[0]);
+    assert!(r[1].contains("/outputs/") && r[1].len() < 4600, "long result capped and saved: {} bytes", r[1].len());
+    // The saved copy has what the capped result left out.
+    let omitted_hit = (0..400).map(|i| format!("needle number {i:03}")).find(|h| !r[1].contains(h.as_str())).expect("something was omitted");
+    assert!(r[2].contains(&omitted_hit), "saved output is complete");
+}
+
+#[tokio::test]
+async fn compaction_keeps_requirements_and_originals() {
+    let mut main = Vec::new();
+    for i in 0..14 {
+        main.push(tool_call("write_file", json!({"path": format!("part{i}.txt"), "content": "y".repeat(3000)})));
+    }
+    main.push(json!({"dynamic": "recall_req"}));
+    main.push(text("Done."));
+    let s = script(main, vec![]);
+    let (_d, rt) = setup_cfg(s.clone(), "context_window = 16384\nmax_output_tokens = 1024").await;
+    let ws = rt.create_workspace("Compact", "general").await.unwrap();
+    ws.update_manifest(|m| m.settings.verification = Verification::Off).unwrap();
+    let main_agent = ws.main_agent().unwrap();
+    ws.send_user_message("REQ-ALPHA: every part file must be exactly 3000 bytes of y. Do not use tabs.").unwrap();
+    let st = wait_settled(&ws, &main_agent.id).await;
+    if finals(&ws, &main_agent.id).is_empty() {
+        for e in ws.store().agent_events(&main_agent.id, 0).unwrap() {
+            match &e.kind {
+                EventKind::Notice { text, .. } => eprintln!("NOTICE #{}: {text}", e.seq),
+                EventKind::Compaction { upto_seq, .. } => eprintln!("COMPACTION #{} upto {upto_seq}", e.seq),
+                EventKind::ContextTrim { elide_upto } => eprintln!("TRIM #{} upto {elide_upto}", e.seq),
+                _ => {}
+            }
+        }
+        panic!("run ended as {st:?}");
+    }
+    let ev = ws.store().agent_events(&main_agent.id, 0).unwrap();
+    assert!(ev.iter().any(|e| matches!(e.kind, EventKind::Compaction { .. })), "compaction happened");
+    let log = s.log.lock().unwrap();
+    // The summariser got the transcript with references and the structured prompt.
+    let summ = log.iter().find(|(_, b)| b["messages"][0]["content"].as_str().unwrap_or("").contains("working memory")).expect("summary call");
+    let su = summ.1["messages"][1]["content"].as_str().unwrap();
+    assert!(su.contains("[#") && su.contains("## Requirements and constraints"));
+    assert_eq!(summ.1.get("temperature"), None, "no forced sampling for control calls");
+    // After compaction the request still has the user's words verbatim.
+    let after = log.iter().rfind(|(k, _)| k == "main").unwrap();
+    let first_user = after.1["messages"].as_array().unwrap().iter().find(|m| m["role"] == "user").unwrap()["content"].as_str().unwrap().to_string();
+    assert!(first_user.contains("REQ-ALPHA: every part file must be exactly 3000 bytes of y. Do not use tabs."), "{first_user}");
+    // And the original is recallable.
+    let r = results(&ws, &main_agent.id);
+    assert!(r.last().unwrap().contains("REQ-ALPHA") && r.last().unwrap().contains("(message)"), "{}", r.last().unwrap());
+    assert_eq!(finals(&ws, &main_agent.id).last().unwrap(), "Done.");
+}
+
+#[tokio::test]
+async fn engine_settings_survive_the_agent_loop() {
+    let s = script(vec![text("Hello.")], vec![]);
+    let (_d, rt) = setup_cfg(
+        s.clone(),
+        "temperature = 0.6\nreasoning_effort = \"high\"\nmax_output_tokens = 3000\ncontext_window = 65536\n[engine.extra]\ntop_k = 20\nchat_template_kwargs = { enable_thinking = true }",
+    )
+    .await;
+    let ws = rt.create_workspace("Fidelity", "general").await.unwrap();
+    let main = ws.main_agent().unwrap();
+    ws.send_user_message("hi").unwrap();
+    wait_idle(&ws, &main.id, 1).await;
+    let log = s.log.lock().unwrap();
+    let body = &log.iter().find(|(k, _)| k == "main").unwrap().1;
+    assert_eq!(body["model"], "m");
+    assert!((body["temperature"].as_f64().unwrap() - 0.6).abs() < 1e-6);
+    assert_eq!(body["reasoning_effort"], "high");
+    assert_eq!(body["max_tokens"], 3000, "the configured output budget, not a harness cap");
+    assert_eq!(body["top_k"], 20);
+    assert_eq!(body["chat_template_kwargs"]["enable_thinking"], true);
 }
