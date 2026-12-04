@@ -85,6 +85,8 @@ pub struct PromptInput<'a> {
     pub profile: &'a str,
     /// Workspace and engine additions.
     pub extra: &'a str,
+    /// The engineering ledger (main agent: active entries are summarised).
+    pub ledger: &'a [kk_core::LedgerItem],
     pub engine_append: &'a str,
 }
 
@@ -161,6 +163,23 @@ pub fn system_prompt(p: &PromptInput) -> String {
             ));
         }
     }
+    if p.agent.is_main() {
+        let active: Vec<&kk_core::LedgerItem> = p.ledger.iter().filter(|e| e.status == "active").collect();
+        s.push_str("\n## Engineering ledger\nLasting requirements, constraints, decisions, known failures and regression tests live in the ledger, not in the conversation. Record new ones with `ledger_record` as they come up; read details with `ledger_search`.\n");
+        let key: Vec<&&kk_core::LedgerItem> = active
+            .iter()
+            .filter(|e| matches!(e.kind, kk_core::LedgerKind::Requirement | kk_core::LedgerKind::Constraint | kk_core::LedgerKind::Decision))
+            .take(40)
+            .collect();
+        for e in &key {
+            s.push_str(&format!("- [{}] {:?}: {}\n", e.id, e.kind, e.title));
+        }
+        let failures = active.iter().filter(|e| e.kind == kk_core::LedgerKind::Failure).count();
+        let tests = active.iter().filter(|e| e.kind == kk_core::LedgerKind::RegressionTest).count();
+        if failures + tests > 0 {
+            s.push_str(&format!("Also {failures} open known failure(s) and {tests} regression test(s): see ledger_search.\n"));
+        }
+    }
     if !p.extra.trim().is_empty() {
         s.push_str("\n## Additional instructions for this workspace\n");
         s.push_str(p.extra.trim());
@@ -204,7 +223,7 @@ Current state, the exact next step, known problems, and things not to repeat.
 
 If a "Summary so far" is given, merge into it: keep what still holds, update what changed. Be specific; no chit-chat. Reply with the summary only."#;
 
-pub fn review_task(requests: &[String], reply: &str, checklist: &str) -> String {
+pub fn review_task(requests: &[String], reply: &str, checklist: &str, ledger: &[kk_core::LedgerItem]) -> String {
     let mut t = String::from(
         "Independently review the work done in this workspace for the request below. Inspect the actual files (and run things if an environment is available); do not trust the summary. Do not change any files.\n\n## Request\n",
     );
@@ -217,6 +236,24 @@ pub fn review_task(requests: &[String], reply: &str, checklist: &str) -> String 
     if !checklist.trim().is_empty() {
         t.push_str("\n\n## Its checklist\n");
         t.push_str(checklist);
+    }
+    let active: Vec<&kk_core::LedgerItem> = ledger.iter().filter(|e| e.status == "active").collect();
+    if !active.is_empty() {
+        t.push_str("\n\n## The workspace's engineering ledger (check the work against it)\n");
+        for e in active {
+            t.push_str(&format!("- [{}] {:?}: {}", e.id, e.kind, e.title));
+            if !e.detail.trim().is_empty() {
+                t.push_str(&format!(" — {}", e.detail.trim()));
+            }
+            if let Some(c) = &e.command {
+                t.push_str(&format!("\n  run: `{c}`"));
+                if let Some(x) = &e.expect {
+                    t.push_str(&format!(" — expect: {x}"));
+                }
+            }
+            t.push('\n');
+        }
+        t.push_str("Run the regression tests if an environment is available; a failing one is a FAIL.");
     }
     t.push_str("\n\nEnd with `VERDICT: PASS` or `VERDICT: FAIL` followed by the problems, as your skill describes.");
     t

@@ -1322,15 +1322,18 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "hex",
  "kk-core",
  "kk-home",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "toml",
  "tracing",
  "uuid",
+ "walkdir",
 ]
 
 [[package]]

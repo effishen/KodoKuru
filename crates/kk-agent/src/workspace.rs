@@ -235,6 +235,52 @@ impl Workspace {
         Ok(agent)
     }
 
+    // ------------------------------------------------------- checkpoints
+
+    pub fn checkpoints(&self) -> kk_store::checkpoints::Checkpoints {
+        kk_store::checkpoints::Checkpoints::new(self.root())
+    }
+
+    /// Snapshot the files now (runs on a blocking thread).
+    pub async fn create_checkpoint(self: &Arc<Self>, label: &str, auto: bool) -> Result<kk_store::checkpoints::Checkpoint> {
+        let seq = self.store().last_seq()?;
+        self.create_checkpoint_at(label, auto, seq).await
+    }
+
+    /// Snapshot the files, recording `seq` as the conversation point a
+    /// rewind goes back to.
+    pub async fn create_checkpoint_at(self: &Arc<Self>, label: &str, auto: bool, seq: i64) -> Result<kk_store::checkpoints::Checkpoint> {
+        let me = self.clone();
+        let label = label.to_string();
+        let c = tokio::task::spawn_blocking(move || {
+            let cps = me.checkpoints();
+            let c = cps.create(&me.files_dir(), &label, seq, auto)?;
+            cps.prune(me.settings().keep_checkpoints.max(1) as usize)?;
+            anyhow::Ok(c)
+        })
+        .await??;
+        self.emit(
+            None,
+            EventKind::Checkpoint { id: c.id.clone(), label: c.label.clone(), auto, files: c.files.len() as u32, bytes: c.total_bytes() },
+        )?;
+        Ok(c)
+    }
+
+    /// Restore the files to checkpoint `id` (and, with `conversation`, take
+    /// the agent's conversation back to that point). The current state is
+    /// checkpointed first, so a rewind can itself be undone.
+    pub async fn rewind(self: &Arc<Self>, id: &str, conversation: bool) -> Result<String> {
+        let main = self.main_agent()?;
+        anyhow::ensure!(!self.is_running(&main.id), "stop the agent before rewinding");
+        let target = self.checkpoints().get(id)?;
+        let undo = self.create_checkpoint(&format!("Before rewinding to “{}”", target.label), false).await?;
+        let me = self.clone();
+        let tid = id.to_string();
+        tokio::task::spawn_blocking(move || me.checkpoints().restore(&tid, &me.files_dir())).await??;
+        self.emit(None, EventKind::Rewind { checkpoint: id.into(), to_seq: target.seq, conversation, undo: undo.id.clone() })?;
+        Ok(undo.id)
+    }
+
     // ------------------------------------------------------- permissions
 
     /// Why `agent` may not change anything right now, if it may not:

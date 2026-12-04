@@ -157,6 +157,41 @@ impl Store {
         rows.map(|r| decode(r?)).collect()
     }
 
+    /// The engineering ledger: the latest version of every entry.
+    pub fn ledger(&self) -> Result<Vec<LedgerItem>> {
+        let conn = self.conn();
+        let mut st = conn.prepare(
+            "SELECT seq, ts, agent_id, visibility, data FROM events WHERE data LIKE '%\"type\":\"ledger_entry\"%' ORDER BY seq",
+        )?;
+        let rows = st.query_map([], row_to_event)?;
+        let mut by_id: std::collections::BTreeMap<String, LedgerItem> = Default::default();
+        let mut order: Vec<String> = Vec::new();
+        for r in rows {
+            if let EventKind::LedgerEntry { entry } = decode(r?)?.kind {
+                if !by_id.contains_key(&entry.id) {
+                    order.push(entry.id.clone());
+                }
+                by_id.insert(entry.id.clone(), entry);
+            }
+        }
+        Ok(order.into_iter().filter_map(|id| by_id.remove(&id)).collect())
+    }
+
+    /// Ranges (exclusive) hidden from agents by conversation rewinds.
+    pub fn rewound_ranges(&self) -> Result<Vec<(i64, i64)>> {
+        let conn = self.conn();
+        let mut st = conn.prepare("SELECT seq, ts, agent_id, visibility, data FROM events WHERE data LIKE '%\"type\":\"rewind\"%' ORDER BY seq")?;
+        let rows = st.query_map([], row_to_event)?;
+        let mut out = Vec::new();
+        for r in rows {
+            let e = decode(r?)?;
+            if let EventKind::Rewind { to_seq, conversation: true, .. } = e.kind {
+                out.push((to_seq, e.seq));
+            }
+        }
+        Ok(out)
+    }
+
     /// One event by its sequence number.
     pub fn event(&self, seq: i64) -> Result<Option<Event>> {
         let conn = self.conn();

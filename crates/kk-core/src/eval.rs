@@ -28,6 +28,10 @@ pub struct EvalCase {
     pub runs: u32,
     #[serde(default = "default_timeout")]
     pub timeout_secs: u64,
+    /// Run in a disposable VM built from this recipe (pre-provisioned before
+    /// the agent starts; deleted afterwards). Needs a passing VM check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm: Option<crate::EnvRecipe>,
 }
 
 fn general() -> String {
@@ -60,6 +64,15 @@ pub enum Check {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<serde_json::Value>,
     },
+    /// A command run in the case's VM after the agent finishes: must exit
+    /// with `exit_code` and (optionally) print something matching `pattern`.
+    Command {
+        command: String,
+        #[serde(default)]
+        exit_code: i32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pattern: Option<String>,
+    },
     /// An engine grades the reply and files against a rubric.
     Judge {
         rubric: String,
@@ -75,6 +88,15 @@ impl EvalCase {
         anyhow::ensure!(!self.prompt.trim().is_empty(), "eval {} has no prompt", self.id);
         anyhow::ensure!(!self.checks.is_empty(), "eval {} has no checks", self.id);
         anyhow::ensure!((1..=20).contains(&self.runs), "eval {}: runs must be 1-20", self.id);
+        if let Some(vm) = &self.vm {
+            anyhow::ensure!(vm.kind == crate::EnvKind::Lima, "eval {}: vm must be a lima recipe", self.id);
+            vm.validate()?;
+        }
+        anyhow::ensure!(
+            self.vm.is_some() || !self.checks.iter().any(|c| matches!(c, Check::Command { .. })),
+            "eval {}: command checks need a vm",
+            self.id
+        );
         for c in &self.checks {
             let pats: Vec<&str> = match c {
                 Check::FileContains { pattern, .. }
@@ -132,8 +154,15 @@ pub struct RunResult {
     pub passed: bool,
     pub checks: Vec<CheckResult>,
     pub duration_ms: u64,
-    pub prompt_tokens: u64,
-    pub completion_tokens: u64,
+    /// Tokens as reported by the server; None when any call did not report
+    /// them (unknown, not zero).
+    #[serde(default)]
+    pub prompt_tokens: Option<u64>,
+    #[serde(default)]
+    pub completion_tokens: Option<u64>,
+    /// Summed time to first token over all model calls (prompt processing).
+    #[serde(default)]
+    pub prefill_ms: Option<u64>,
     pub llm_calls: u32,
     pub tool_calls: u32,
     pub helpers: u32,
@@ -142,6 +171,10 @@ pub struct RunResult {
     pub error: Option<String>,
     /// Workspace folder kept for inspection.
     pub workspace: String,
+    /// Not run (e.g. needs a VM and this machine has none); excluded from
+    /// pass rates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -151,11 +184,14 @@ pub struct CaseResult {
 }
 
 impl CaseResult {
-    pub fn pass_rate(&self) -> f32 {
-        if self.runs.is_empty() {
-            return 0.0;
+    /// Passed runs / runs that ran (skipped runs don't count). None when
+    /// nothing ran.
+    pub fn pass_rate(&self) -> Option<f32> {
+        let ran: Vec<&RunResult> = self.runs.iter().filter(|r| r.skipped.is_none()).collect();
+        if ran.is_empty() {
+            return None;
         }
-        self.runs.iter().filter(|r| r.passed).count() as f32 / self.runs.len() as f32
+        Some(ran.iter().filter(|r| r.passed).count() as f32 / ran.len() as f32)
     }
 }
 
@@ -175,6 +211,10 @@ pub struct EvalOptions {
     pub runs: u32,
     #[serde(default)]
     pub label: String,
+    /// Use this version of a skill instead of the library's (to compare a
+    /// candidate against the baseline before promoting it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_override: Option<crate::Skill>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -188,6 +228,10 @@ pub struct EvalReport {
     pub cases: Vec<CaseResult>,
     #[serde(default)]
     pub status: String,
+    /// Effective limits of the engines used, so reports compare like with
+    /// like (a model with a bigger budget is not a better model).
+    #[serde(default)]
+    pub limits: std::collections::BTreeMap<String, crate::EngineLimits>,
 }
 
 #[cfg(test)]

@@ -120,6 +120,23 @@ async fn run_inner(ws: &Arc<Workspace>, agent_id: &str, ctl: &RunCtl) -> Result<
         }
         ws.set_run_state(agent_id, RunState::Running);
         let inputs_after = last_final_seq(ws, agent_id)?;
+        if ws.settings().auto_checkpoints {
+            let label = ws
+                .store()
+                .agent_events(agent_id, inputs_after)?
+                .iter()
+                .rev()
+                .find_map(|e| match &e.kind {
+                    EventKind::Message { from: Sender::User, text, .. } => Some(text.lines().next().unwrap_or("").to_string()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| "continuing".into());
+            // The conversation point is just before this request, so a
+            // rewind undoes the request itself too.
+            if let Err(e) = ws.create_checkpoint_at(&format!("Before: {}", kk_llm::truncate(&label, 80)), true, inputs_after).await {
+                ws.notice(Some(agent_id), "warn", format!("Could not take a checkpoint before this run: {e:#}"));
+            }
+        }
         run_turns(ws, &agent, ctl, Mode::Main { inputs_after }).await?;
         ws.set_run_state(agent_id, RunState::Idle);
         if !ws.finish_or_continue(agent_id, ctl) {
@@ -226,6 +243,7 @@ async fn prepare(
         profile: profile_text,
         extra: &settings.prompt_extra,
         engine_append: &engine.prompt_append,
+        ledger: &ws.store().ledger().unwrap_or_default(),
     });
     let specs = if text_mode { vec![] } else { tools::specs(&tools) };
     Ok(Prepared { system, tools, specs })
@@ -1101,7 +1119,7 @@ async fn review(ws: &Arc<Workspace>, agent: &AgentInfo, inputs_after: i64, reply
         EventKind::Message {
             to: helper.id.clone(),
             from: Sender::agent(&agent.id),
-            text: prompt::review_task(&requests, reply, &checklist),
+            text: prompt::review_task(&requests, reply, &checklist, &ws.store().ledger().unwrap_or_default()),
             kind: MessageKind::Delegation,
         },
     )?;

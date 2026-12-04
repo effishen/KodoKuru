@@ -412,6 +412,12 @@ pub struct WorkspaceSettings {
     pub tool_output_limit: u32,
     #[serde(default)]
     pub compaction: CompactionSettings,
+    /// Take a checkpoint of the files before every agent run.
+    #[serde(default = "yes")]
+    pub auto_checkpoints: bool,
+    /// Automatic checkpoints kept (manual ones are always kept).
+    #[serde(default = "default_keep_checkpoints")]
+    pub keep_checkpoints: u32,
     /// Save every request body under `debug/requests/` in the workspace
     /// (local only; contains prompts and file contents; never exported).
     #[serde(default)]
@@ -423,6 +429,10 @@ pub struct WorkspaceSettings {
     /// Extra instructions appended to the system prompt.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub prompt_extra: String,
+}
+
+fn default_keep_checkpoints() -> u32 {
+    30
 }
 
 fn default_profile() -> String {

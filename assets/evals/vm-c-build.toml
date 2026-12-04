@@ -1,0 +1,28 @@
+id = "vm-c-build"
+description = "In a VM: write, build and run a small C program, with a Makefile."
+template = "software-dev"
+prompt = "Write a C program primes.c that prints the prime numbers below 50, one per line, and a Makefile whose default target builds ./primes. Build and run it to check."
+runs = 2
+timeout_secs = 1500
+
+[vm]
+name = "eval"
+kind = "lima"
+cpus = 2
+memory = "2GiB"
+disk = "12GiB"
+provision = """
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y build-essential
+"""
+
+[[checks]]
+kind = "command"
+command = "make clean >/dev/null 2>&1; make && ./primes | tr '\\n' ' '"
+exit_code = 0
+pattern = "^.*2 3 5 7 11 13 17 19 23 29 31 37 41 43 47 $"
+
+[[checks]]
+kind = "file_exists"
+path = "Makefile"
