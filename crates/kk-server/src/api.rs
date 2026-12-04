@@ -1,0 +1,836 @@
+//! JSON API handlers.
+
+use axum::body::Body;
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use kk_agent::Workspace;
+use kk_core::*;
+use kk_home::vault::{KdfParams, UnlockError, UnlockedVault};
+use kk_core::Skill;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+use crate::auth::{clear_cookie, set_cookie, Authed};
+use crate::AppState;
+
+pub struct ApiError(StatusCode, String);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"error": self.1}))).into_response()
+    }
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(e: anyhow::Error) -> Self {
+        ApiError(StatusCode::BAD_REQUEST, format!("{e:#}"))
+    }
+}
+
+type R<T = Json<Value>> = Result<T, ApiError>;
+
+fn err(code: StatusCode, msg: impl Into<String>) -> ApiError {
+    ApiError(code, msg.into())
+}
+
+async fn ws(st: &AppState, id: &str) -> Result<Arc<Workspace>, ApiError> {
+    st.rt.workspace(id).await.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such workspace"))
+}
+
+fn logged_in(st: &AppState, token: String, extra: Value) -> Response {
+    let mut res = Json(extra).into_response();
+    res.headers_mut().insert(header::SET_COOKIE, set_cookie(&token, st.tls).parse().unwrap());
+    let _ = st;
+    res
+}
+
+// ------------------------------------------------------------------ auth
+
+pub async fn get_state(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    tls: Option<axum::Extension<crate::tls::TlsInfo>>,
+) -> Json<Value> {
+    Json(json!({
+        "version": VERSION,
+        "setup_required": !st.rt.vault_exists(),
+        "locked": st.rt.is_locked().await,
+        "authenticated": st.sessions.check(&headers).is_some(),
+        "home": st.rt.home.root,
+        "machine": st.rt.home.machine.hostname,
+        "vm_checked": st.rt.vm_check_result().map(|r| r.ok),
+        // This browser connection: null when serving plain HTTP (--no-tls).
+        "tls": tls.map(|t| t.0),
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct SetupReq {
+    code: String,
+    password: String,
+}
+
+pub async fn setup(State(st): State<AppState>, Json(r): Json<SetupReq>) -> Result<Response, ApiError> {
+    if st.rt.vault_exists() {
+        return Err(err(StatusCode::CONFLICT, "already set up"));
+    }
+    kk_home::vault::validate_password(&r.password)?;
+    if !st.sessions.take_setup_code(&r.code) {
+        return Err(err(StatusCode::FORBIDDEN, "wrong setup code (see the terminal where KodoKuru was started)"));
+    }
+    let path = st.rt.home.vault_path();
+    let (v, recovery) = tokio::task::spawn_blocking(move || UnlockedVault::create(&path, &r.password, KdfParams::DEFAULT))
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    st.rt.unlock(v).await;
+    let _ = std::fs::remove_file(st.rt.home.run_dir().join("setup-code"));
+    let token = st.sessions.create();
+    Ok(logged_in(&st, token, json!({"recovery_key": recovery})))
+}
+
+#[derive(Deserialize)]
+pub struct LoginReq {
+    password: String,
+}
+
+pub async fn login(State(st): State<AppState>, Json(r): Json<LoginReq>) -> Result<Response, ApiError> {
+    if !st.rt.vault_exists() {
+        return Err(err(StatusCode::CONFLICT, "not set up yet"));
+    }
+    tokio::time::sleep(st.sessions.backoff()).await;
+    let ok = if st.rt.is_locked().await {
+        let path = st.rt.home.vault_path();
+        let pw = r.password.clone();
+        match tokio::task::spawn_blocking(move || UnlockedVault::unlock_password(&path, &pw)).await {
+            Ok(Ok(v)) => {
+                st.rt.unlock(v).await;
+                true
+            }
+            Ok(Err(UnlockError::WrongCredentials)) => false,
+            Ok(Err(UnlockError::Other(e))) => return Err(e.into()),
+            Err(e) => return Err(err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
+        }
+    } else {
+        st.rt.verify_password(&r.password).await?
+    };
+    st.sessions.record(ok);
+    if !ok {
+        return Err(err(StatusCode::UNAUTHORIZED, "wrong password"));
+    }
+    let token = st.sessions.create();
+    Ok(logged_in(&st, token, json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+pub struct RecoverReq {
+    recovery_key: String,
+    new_password: String,
+}
+
+pub async fn recover(State(st): State<AppState>, Json(r): Json<RecoverReq>) -> Result<Response, ApiError> {
+    kk_home::vault::validate_password(&r.new_password)?;
+    tokio::time::sleep(st.sessions.backoff()).await;
+    let path = st.rt.home.vault_path();
+    let res = tokio::task::spawn_blocking(move || -> Result<UnlockedVault, UnlockError> {
+        let mut v = UnlockedVault::unlock_recovery(&path, &r.recovery_key)?;
+        v.change_password(&r.new_password)?;
+        Ok(v)
+    })
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    match res {
+        Ok(v) => {
+            st.sessions.record(true);
+            st.sessions.clear();
+            st.rt.unlock(v).await;
+            let token = st.sessions.create();
+            Ok(logged_in(&st, token, json!({"ok": true})))
+        }
+        Err(UnlockError::WrongCredentials) => {
+            st.sessions.record(false);
+            Err(err(StatusCode::UNAUTHORIZED, "wrong recovery key"))
+        }
+        Err(UnlockError::Other(e)) => Err(e.into()),
+    }
+}
+
+pub async fn logout(State(st): State<AppState>, a: Authed) -> Response {
+    st.sessions.remove(&a.token);
+    let mut res = Json(json!({"ok": true})).into_response();
+    res.headers_mut().insert(header::SET_COOKIE, clear_cookie(st.tls).parse().unwrap());
+    res
+}
+
+pub async fn lock(State(st): State<AppState>, _a: Authed) -> R {
+    st.rt.lock().await;
+    st.sessions.clear();
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+pub struct PasswordReq {
+    current: String,
+    new: String,
+}
+
+pub async fn change_password(State(st): State<AppState>, _a: Authed, Json(r): Json<PasswordReq>) -> R {
+    if !st.rt.verify_password(&r.current).await? {
+        return Err(err(StatusCode::UNAUTHORIZED, "current password is wrong"));
+    }
+    st.rt.with_vault(|v| v.change_password(&r.new)).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+pub async fn rotate_recovery(State(st): State<AppState>, _a: Authed, Json(r): Json<LoginReq>) -> R {
+    if !st.rt.verify_password(&r.password).await? {
+        return Err(err(StatusCode::UNAUTHORIZED, "wrong password"));
+    }
+    let key = st.rt.with_vault(|v| v.rotate_recovery()).await?;
+    Ok(Json(json!({"recovery_key": key})))
+}
+
+// ---------------------------------------------------- engines & secrets
+
+pub async fn get_engines(State(st): State<AppState>, _a: Authed) -> R {
+    Ok(Json(json!({
+        "raw": st.rt.home.engines_raw()?,
+        "engines": st.rt.engines().await,
+        "health": st.rt.health().await,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct RawReq {
+    raw: String,
+}
+
+pub async fn put_engines(State(st): State<AppState>, _a: Authed, Json(r): Json<RawReq>) -> R {
+    st.rt.set_engines(&r.raw).await?;
+    Ok(Json(json!({"engines": st.rt.engines().await})))
+}
+
+pub async fn check_engines(State(st): State<AppState>, _a: Authed) -> R {
+    st.rt.check_health().await;
+    Ok(Json(json!({"health": st.rt.health().await})))
+}
+
+pub async fn list_secrets(State(st): State<AppState>, _a: Authed) -> R {
+    let names = st.rt.with_vault(|v| Ok(v.names())).await?;
+    Ok(Json(json!({"names": names})))
+}
+
+#[derive(Deserialize)]
+pub struct SecretReq {
+    value: String,
+}
+
+pub async fn put_secret(State(st): State<AppState>, _a: Authed, Path(name): Path<String>, Json(r): Json<SecretReq>) -> R {
+    st.rt.with_vault(|v| v.set(&name, &r.value)).await?;
+    let rt = st.rt.clone();
+    tokio::spawn(async move { rt.check_health().await });
+    Ok(Json(json!({"ok": true})))
+}
+
+pub async fn delete_secret(State(st): State<AppState>, _a: Authed, Path(name): Path<String>) -> R {
+    let had = st.rt.with_vault(|v| v.remove(&name)).await?;
+    Ok(Json(json!({"deleted": had})))
+}
+
+// ------------------------------------------------- skills & templates
+
+pub async fn list_skills(State(st): State<AppState>, _a: Authed) -> R {
+    let report = kk_agent::skills::library_report(&st.rt).await?;
+    Ok(Json(json!({"skills": report, "groups": kk_agent::tools::GROUPS})))
+}
+
+#[derive(Deserialize)]
+pub struct SkillReq {
+    description: String,
+    body: String,
+    #[serde(default)]
+    tools: Vec<String>,
+}
+
+pub async fn put_skill(State(st): State<AppState>, _a: Authed, Path(name): Path<String>, Json(r): Json<SkillReq>) -> R {
+    let skill = Skill { name, description: r.description, tools: r.tools, body: r.body };
+    st.rt.home.save_skill(&skill)?;
+    Ok(Json(json!({"skill": skill})))
+}
+
+pub async fn delete_skill(State(st): State<AppState>, _a: Authed, Path(name): Path<String>) -> R {
+    Ok(Json(json!({"deleted": st.rt.home.delete_skill(&name)?})))
+}
+
+pub async fn workspace_skills(State(st): State<AppState>, _a: Authed, Path(id): Path<String>) -> R {
+    let w = ws(&st, &id).await?;
+    let report = kk_agent::skills::workspace_report(&st.rt, &w)?;
+    let library: Vec<Value> = st
+        .rt
+        .home
+        .skills()?
+        .into_iter()
+        .filter(|(s, _)| !report.iter().any(|r| r.skill.name == s.name))
+        .map(|(s, _)| json!({"name": s.name, "description": s.description}))
+        .collect();
+    Ok(Json(json!({"skills": report, "available": library})))
+}
+
+/// add: copy from the library into the workspace · remove · promote: copy
+/// the workspace's version into the library.
+pub async fn workspace_skill_action(
+    State(st): State<AppState>,
+    _a: Authed,
+    Path((id, name, action)): Path<(String, String, String)>,
+) -> R {
+    let w = ws(&st, &id).await?;
+    match action.as_str() {
+        "add" => {
+            let s = st.rt.home.skill(&name)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such skill in the library"))?;
+            w.save_skill(&s, Sender::User)?;
+        }
+        "remove" => {
+            w.delete_skill(&name)?;
+        }
+        "promote" => {
+            let s = w.dir().skill(&name)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such skill in this workspace"))?;
+            st.rt.home.save_skill(&s)?;
+        }
+        // Measure first: run the skill's evals with the library version
+        // (baseline) and this workspace's version (candidate); promote only
+        // if the candidate does at least as well.
+        "evaluate-promote" => {
+            let s = w.dir().skill(&name)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such skill in this workspace"))?;
+            if st.rt.is_locked().await {
+                return Err(err(StatusCode::CONFLICT, "KodoKuru is locked"));
+            }
+            let token = {
+                let mut g = st.evals.lock().unwrap();
+                if g.is_some() {
+                    return Err(err(StatusCode::CONFLICT, "an eval run is already in progress"));
+                }
+                let t = tokio_util::sync::CancellationToken::new();
+                *g = Some(t.clone());
+                t
+            };
+            let rt = st.rt.clone();
+            let slot = st.evals.clone();
+            let w2 = w.clone();
+            tokio::spawn(async move {
+                let rt2 = rt.clone();
+                let progress = move |rep: &kk_core::eval::EvalReport| rt2.publish(None, kk_agent::Live::Eval { report: Box::new(rep.clone()) });
+                let msg = match kk_agent::evals::compare_skill(rt.clone(), s.clone(), 0, token, progress).await {
+                    Ok((base, cand)) => {
+                        let (b, c) = (kk_agent::evals::overall_pass_rate(&base), kk_agent::evals::overall_pass_rate(&cand));
+                        let pct = |x: Option<f32>| x.map(|v| format!("{:.0}%", v * 100.0)).unwrap_or_else(|| "n/a".into());
+                        match (b, c) {
+                            (Some(b), Some(c)) if c >= b => match rt.home.save_skill(&s) {
+                                Ok(()) => (format!("Promoted skill `{}` to the library: candidate {} vs baseline {} on its evals (reports {} / {}).", s.name, pct(Some(c)), pct(Some(b)), cand.id, base.id), "info"),
+                                Err(e) => (format!("Evaluation passed but promoting `{}` failed: {e:#}", s.name), "error"),
+                            },
+                            _ => (format!("Not promoted: skill `{}` scored {} against the library version's {} (reports {} / {}). Promote anyway from the skills panel if you're sure.", s.name, pct(c), pct(b), cand.id, base.id), "warn"),
+                        }
+                    }
+                    Err(e) => (format!("Could not evaluate skill `{}`: {e:#}", s.name), "warn"),
+                };
+                if let Ok(main) = w2.main_agent() {
+                    w2.notice(Some(&main.id), msg.1, msg.0);
+                }
+                *slot.lock().unwrap() = None;
+            });
+            return Ok(Json(json!({"ok": true, "started": true})));
+        }
+        _ => return Err(err(StatusCode::BAD_REQUEST, "action must be add, remove, promote or evaluate-promote")),
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
+// ----------------------------------------------------------------- evals
+
+pub async fn list_evals(State(st): State<AppState>, _a: Authed) -> R {
+    let cases: Vec<Value> = st.rt.home.evals()?.into_iter().map(|(c, s)| json!({"case": c, "source": s})).collect();
+    let reports = kk_agent::evals::list_reports(&st.rt)?;
+    let running = st.evals.lock().unwrap().is_some();
+    Ok(Json(json!({"cases": cases, "reports": reports, "running": running})))
+}
+
+pub async fn run_evals(State(st): State<AppState>, _a: Authed, Json(opts): Json<kk_core::eval::EvalOptions>) -> R {
+    if st.rt.is_locked().await {
+        return Err(err(StatusCode::CONFLICT, "KodoKuru is locked"));
+    }
+    let token = {
+        let mut g = st.evals.lock().unwrap();
+        if g.is_some() {
+            return Err(err(StatusCode::CONFLICT, "an eval run is already in progress"));
+        }
+        let t = tokio_util::sync::CancellationToken::new();
+        *g = Some(t.clone());
+        t
+    };
+    let rt = st.rt.clone();
+    let slot = st.evals.clone();
+    tokio::spawn(async move {
+        let rt2 = rt.clone();
+        let r = kk_agent::evals::run_suite(rt.clone(), opts, token, move |rep| {
+            rt2.publish(None, kk_agent::Live::Eval { report: Box::new(rep.clone()) });
+        })
+        .await;
+        if let Err(e) = r {
+            tracing::warn!("eval run failed: {e:#}");
+        }
+        *slot.lock().unwrap() = None;
+    });
+    Ok(Json(json!({"ok": true})))
+}
+
+pub async fn cancel_evals(State(st): State<AppState>, _a: Authed) -> R {
+    if let Some(t) = st.evals.lock().unwrap().as_ref() {
+        t.cancel();
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
+pub async fn list_templates(State(st): State<AppState>, _a: Authed) -> R {
+    let t: Vec<Value> = st.rt.home.templates()?.into_iter().map(|(t, s)| json!({"template": t, "source": s})).collect();
+    Ok(Json(json!({"templates": t})))
+}
+
+pub async fn doctor(State(st): State<AppState>, _a: Authed) -> R {
+    let report = kk_env::doctor::check(&st.rt.home.cache);
+    Ok(Json(json!({"report": report, "vm_ready": report.vm_ready()})))
+}
+
+pub async fn get_vm_check(State(st): State<AppState>, _a: Authed) -> R {
+    Ok(Json(json!({
+        "running": st.rt.vm_check_running(),
+        "result": st.rt.vm_check_result(),
+        "log": st.rt.vm_check_log(),
+        "cpus": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
+        "memory_gib": kk_env::host_memory_gib(),
+    })))
+}
+
+pub async fn start_vm_check(State(st): State<AppState>, _a: Authed) -> R {
+    st.rt.start_vm_check()?;
+    Ok(Json(json!({"ok": true})))
+}
+
+pub async fn cancel_vm_check(State(st): State<AppState>, _a: Authed) -> R {
+    st.rt.cancel_vm_check();
+    Ok(Json(json!({"ok": true})))
+}
+
+// ----------------------------------------------------------- workspaces
+
+async fn agent_views(w: &Workspace) -> anyhow::Result<Vec<Value>> {
+    // Main agent first, then helpers newest first.
+    let mut out = Vec::new();
+    for a in w.agents()? {
+        let st = w.store().run_state(&a.id)?.unwrap_or(RunState::Idle);
+        out.push(json!({
+            "agent": a,
+            "run_state": st,
+            "running": w.is_running(&a.id),
+            "checklist": w.store().checklist(&a.id)?,
+        }));
+    }
+    Ok(out)
+}
+
+pub async fn list_workspaces(State(st): State<AppState>, _a: Authed) -> R {
+    let mut out = Vec::new();
+    for w in st.rt.workspaces().await {
+        let agents = w.agents()?;
+        let running = agents.iter().filter(|a| w.is_running(&a.id)).count();
+        out.push(json!({
+            "id": w.id(),
+            "name": w.name(),
+            "template": w.manifest().template,
+            "created_at": w.created_at(),
+            "agents": agents.len(),
+            "running": running,
+            "approvals": w.pending_approvals().len(),
+        }));
+    }
+    Ok(Json(json!({"workspaces": out})))
+}
+
+#[derive(Deserialize)]
+pub struct CreateWs {
+    name: String,
+    template: String,
+}
+
+pub async fn create_workspace(State(st): State<AppState>, _a: Authed, Json(r): Json<CreateWs>) -> R {
+    let w = st.rt.create_workspace(&r.name, &r.template).await?;
+    Ok(Json(json!({"id": w.id()})))
+}
+
+pub async fn get_workspace(State(st): State<AppState>, _a: Authed, Path(id): Path<String>) -> R {
+    let w = ws(&st, &id).await?;
+    let envs: Vec<Value> = w
+        .env_statuses()
+        .await
+        .into_iter()
+        .map(|(r, s)| json!({"recipe": r, "status": s}))
+        .collect();
+    Ok(Json(json!({
+        "manifest": w.manifest(),
+        "root": w.root(),
+        "agents": agent_views(&w).await?,
+        "tasks": w.store().tasks()?,
+        "skills": w.skills()?.into_iter().map(|s| json!({"name": s.name, "description": s.description})).collect::<Vec<_>>(),
+        "envs": envs,
+        "approvals": w.pending_approvals(),
+        "last_seq": w.store().last_seq()?,
+    })))
+}
+
+pub async fn put_settings(State(st): State<AppState>, _a: Authed, Path(id): Path<String>, Json(s): Json<WorkspaceSettings>) -> R {
+    let w = ws(&st, &id).await?;
+    w.update_manifest(|m| m.settings = s)?;
+    Ok(Json(json!({"settings": w.settings()})))
+}
+
+#[derive(Deserialize)]
+pub struct EventsQ {
+    #[serde(default)]
+    after: i64,
+    #[serde(default)]
+    limit: Option<u32>,
+    #[serde(default)]
+    agent: Option<String>,
+}
+
+pub async fn get_events(State(st): State<AppState>, _a: Authed, Path(id): Path<String>, Query(q): Query<EventsQ>) -> R {
+    let w = ws(&st, &id).await?;
+    let events = match q.agent {
+        Some(a) => w.store().agent_events(&a, q.after)?,
+        None => w.store().events_after(q.after, q.limit.unwrap_or(5000).min(20000))?,
+    };
+    Ok(Json(json!({"events": events})))
+}
+
+#[derive(Deserialize)]
+pub struct MessageReq {
+    text: String,
+}
+
+pub async fn post_message(State(st): State<AppState>, _a: Authed, Path(id): Path<String>, Json(r): Json<MessageReq>) -> R {
+    let w = ws(&st, &id).await?;
+    if r.text.trim().is_empty() {
+        return Err(err(StatusCode::BAD_REQUEST, "empty message"));
+    }
+    let ev = w.send_user_message(&r.text)?;
+    let locked = st.rt.is_locked().await;
+    Ok(Json(json!({"event": ev, "locked": locked})))
+}
+
+pub async fn stop_agent(State(st): State<AppState>, _a: Authed, Path(id): Path<String>) -> R {
+    let w = ws(&st, &id).await?;
+    w.stop(&w.main_agent()?.id);
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+pub struct ApprovalReq {
+    approved: bool,
+    #[serde(default)]
+    note: String,
+    /// Edited arguments (for tools whose cards are editable).
+    #[serde(default)]
+    arguments: Option<Value>,
+}
+
+pub async fn resolve_approval(
+    State(st): State<AppState>,
+    _a: Authed,
+    Path((id, apid)): Path<(String, String)>,
+    Json(r): Json<ApprovalReq>,
+) -> R {
+    let w = ws(&st, &id).await?;
+    w.resolve_approval(&apid, r.approved, &r.note, r.arguments)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+pub struct PathQ {
+    #[serde(default)]
+    path: String,
+}
+
+pub async fn get_files(State(st): State<AppState>, _a: Authed, Path(id): Path<String>, Query(q): Query<PathQ>) -> R {
+    let w = ws(&st, &id).await?;
+    let p = kk_store::resolve_in(&w.files_dir(), &q.path)?;
+    let meta = std::fs::metadata(&p).map_err(|_| err(StatusCode::NOT_FOUND, "not found"))?;
+    if meta.is_dir() {
+        let mut entries = Vec::new();
+        for e in std::fs::read_dir(&p).map_err(anyhow::Error::from)? {
+            let e = e.map_err(anyhow::Error::from)?;
+            let m = e.metadata().map_err(anyhow::Error::from)?;
+            entries.push(json!({"name": e.file_name().to_string_lossy(), "dir": m.is_dir(), "size": m.len()}));
+        }
+        entries.sort_by(|a, b| {
+            (!a["dir"].as_bool().unwrap_or(false), a["name"].as_str().unwrap_or(""))
+                .cmp(&(!b["dir"].as_bool().unwrap_or(false), b["name"].as_str().unwrap_or("")))
+        });
+        return Ok(Json(json!({"kind": "dir", "path": q.path, "entries": entries})));
+    }
+    const MAX: u64 = 1 << 20;
+    let bytes = if meta.len() <= MAX { std::fs::read(&p).map_err(anyhow::Error::from)? } else { vec![] };
+    let binary = meta.len() > MAX || bytes.iter().take(8192).any(|b| *b == 0);
+    Ok(Json(json!({
+        "kind": "file",
+        "path": q.path,
+        "size": meta.len(),
+        "binary": binary,
+        "content": if binary { Value::Null } else { Value::String(String::from_utf8_lossy(&bytes).into_owned()) },
+    })))
+}
+
+pub async fn download(State(st): State<AppState>, _a: Authed, Path(id): Path<String>, Query(q): Query<PathQ>) -> Result<Response, ApiError> {
+    let w = ws(&st, &id).await?;
+    let p = kk_store::resolve_in(&w.files_dir(), &q.path)?;
+    if !p.is_file() {
+        return Err(err(StatusCode::NOT_FOUND, "not a file"));
+    }
+    let f = tokio::fs::File::open(&p).await.map_err(anyhow::Error::from)?;
+    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("file").replace('"', "");
+    let mime = mime_guess::from_path(&p).first_or_octet_stream();
+    let stream = tokio_util_compat_stream(f);
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime.as_ref().to_string()),
+            (header::CONTENT_DISPOSITION, format!("inline; filename=\"{name}\"")),
+        ],
+        Body::from_stream(stream),
+    )
+        .into_response())
+}
+
+fn tokio_util_compat_stream(f: tokio::fs::File) -> impl futures::Stream<Item = std::io::Result<Vec<u8>>> {
+    futures::stream::unfold(f, |mut f| async move {
+        use tokio::io::AsyncReadExt;
+        let mut buf = vec![0u8; 64 * 1024];
+        match f.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok(buf), f))
+            }
+            Err(e) => Some((Err(e), f)),
+        }
+    })
+}
+
+pub async fn get_world_state(State(st): State<AppState>, _a: Authed, Path(id): Path<String>) -> R {
+    let w = ws(&st, &id).await?;
+    let entries: serde_json::Map<String, Value> = w.store().state("")?.into_iter().collect();
+    Ok(Json(json!({"state": entries})))
+}
+
+pub async fn env_action(
+    State(st): State<AppState>,
+    _a: Authed,
+    Path((id, name, action)): Path<(String, String, String)>,
+) -> R {
+    let w = ws(&st, &id).await?;
+    match action.as_str() {
+        "start" => {
+            let w2 = w.clone();
+            // VM creation can take many minutes: run in the background; progress streams over the WebSocket.
+            tokio::spawn(async move {
+                if let Err(e) = w2.start_env(&name).await {
+                    tracing::warn!("env start failed: {e:#}");
+                }
+            });
+        }
+        "stop" => w.stop_env(&name).await?,
+        "rebuild" => {
+            let env = w.env(&name).await?;
+            env.stop().await?;
+            env.destroy().await?;
+        }
+        _ => return Err(err(StatusCode::BAD_REQUEST, "action must be start, stop or rebuild")),
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
+pub async fn prepare_migration(State(st): State<AppState>, _a: Authed, Path(id): Path<String>) -> R {
+    let w = ws(&st, &id).await?;
+    w.prepare_migration().await?;
+    Ok(Json(json!({"ok": true, "path": w.root()})))
+}
+
+// ------------------------------------------------------ prompts & inspector
+
+pub async fn list_prompts(State(st): State<AppState>, _a: Authed) -> R {
+    Ok(Json(json!({"profiles": st.rt.prompt_profiles()})))
+}
+
+#[derive(Deserialize)]
+pub struct PromptBody {
+    text: String,
+}
+
+pub async fn save_prompt(State(st): State<AppState>, _a: Authed, Path(name): Path<String>, Json(b): Json<PromptBody>) -> R {
+    st.rt.save_prompt_profile(&name, &b.text)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+pub async fn delete_prompt(State(st): State<AppState>, _a: Authed, Path(name): Path<String>) -> R {
+    st.rt.delete_prompt_profile(&name)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+/// What the agent's next request looks like, plus recent model calls.
+pub async fn inspector(State(st): State<AppState>, _a: Authed, Path(id): Path<String>) -> R {
+    let w = ws(&st, &id).await?;
+    let mut v = kk_agent::agent::inspect(&w).await?;
+    v["calls"] = json!(llm_calls(&w, 200)?);
+    Ok(Json(v))
+}
+
+fn llm_calls(w: &kk_agent::Workspace, limit: usize) -> anyhow::Result<Vec<Value>> {
+    let agents = w.agents()?;
+    let mut calls: Vec<Value> = Vec::new();
+    for a in &agents {
+        for e in w.store().agent_events(&a.id, 0)? {
+            if let EventKind::LlmCall { .. } = &e.kind {
+                let mut v = serde_json::to_value(&e.kind)?;
+                v["seq"] = json!(e.seq);
+                v["ts"] = json!(e.ts);
+                v["agent"] = json!(a.name);
+                calls.push(v);
+            }
+        }
+    }
+    calls.sort_by_key(|c| std::cmp::Reverse(c["seq"].as_i64().unwrap_or(0)));
+    calls.truncate(limit);
+    Ok(calls)
+}
+
+/// Diagnostics to share when reporting a problem: versions, settings,
+/// effective limits and the record of model calls. Never prompts, file
+/// contents, conversation text, secrets or saved request bodies.
+pub async fn diagnostics(State(st): State<AppState>, _a: Authed, Path(id): Path<String>) -> R {
+    let w = ws(&st, &id).await?;
+    let mut calls = llm_calls(&w, 1000)?;
+    for c in &mut calls {
+        if let Some(o) = c.as_object_mut() {
+            o.remove("request_file");
+            o.remove("error"); // can quote server responses
+        }
+    }
+    let engines: Vec<Value> = st
+        .rt
+        .engines()
+        .await
+        .engines
+        .iter()
+        .map(|e| {
+            json!({"id": e.id, "kind": e.kind, "model": e.model, "limits": e.limits(None),
+                   "api_key": if e.api_key.is_empty() { "none" } else { "configured" },
+                   "temperature": e.temperature, "reasoning_effort": e.reasoning_effort, "extra_fields": e.extra.keys().collect::<Vec<_>>(),
+                   "timeouts": {"connect": e.connect_timeout_secs, "first_token": e.first_token_timeout_secs, "idle": e.idle_timeout_secs},
+                   "reasoning_history": e.reasoning_history, "tool_call_mode": e.tool_call_mode})
+        })
+        .collect();
+    Ok(Json(json!({
+        "kodokuru": env!("CARGO_PKG_VERSION"),
+        "exported_at": kk_core::now(),
+        "note": "No prompts, file contents, conversation text or secrets are included.",
+        "engines": engines,
+        "health": st.rt.health().await,
+        "workspace_settings": w.settings(),
+        "llm_calls": calls,
+    })))
+}
+
+// ------------------------------------------------- ledger, checkpoints, history
+
+pub async fn get_ledger(State(st): State<AppState>, _a: Authed, Path(id): Path<String>) -> R {
+    let w = ws(&st, &id).await?;
+    Ok(Json(json!({"entries": w.store().ledger()?})))
+}
+
+#[derive(Deserialize)]
+pub struct LedgerBody {
+    #[serde(default)]
+    id: String,
+    kind: String,
+    title: String,
+    #[serde(default)]
+    detail: String,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    expect: Option<String>,
+}
+
+/// The user adds or edits a ledger entry.
+pub async fn put_ledger(State(st): State<AppState>, _a: Authed, Path(id): Path<String>, Json(b): Json<LedgerBody>) -> R {
+    let w = ws(&st, &id).await?;
+    let e = LedgerItem {
+        id: b.id,
+        kind: kk_agent::tools_ledger_kind(&b.kind)?,
+        title: b.title,
+        detail: b.detail,
+        status: b.status.unwrap_or_else(|| "active".into()),
+        supersedes: None,
+        command: b.command.filter(|c| !c.trim().is_empty()),
+        expect: b.expect.filter(|c| !c.trim().is_empty()),
+        refs: vec![],
+        by: Sender::User,
+        updated: kk_core::now(),
+    };
+    let e = kk_agent::ledger_upsert(&w, e)?;
+    Ok(Json(json!({"entry": e})))
+}
+
+pub async fn list_checkpoints(State(st): State<AppState>, _a: Authed, Path(id): Path<String>) -> R {
+    let w = ws(&st, &id).await?;
+    let list: Vec<Value> = w
+        .checkpoints()
+        .list()?
+        .into_iter()
+        .rev()
+        .map(|c| json!({"id": c.id, "label": c.label, "created": c.created, "seq": c.seq, "auto": c.auto,
+                        "files": c.files.len(), "bytes": c.total_bytes(), "skipped": c.skipped}))
+        .collect();
+    Ok(Json(json!({"checkpoints": list})))
+}
+
+#[derive(Deserialize)]
+pub struct CheckpointBody {
+    #[serde(default)]
+    label: String,
+}
+
+pub async fn create_checkpoint(State(st): State<AppState>, _a: Authed, Path(id): Path<String>, Json(b): Json<CheckpointBody>) -> R {
+    let w = ws(&st, &id).await?;
+    let label = if b.label.trim().is_empty() { "Manual checkpoint".to_string() } else { b.label };
+    let c = w.create_checkpoint(&label, false).await?;
+    Ok(Json(json!({"id": c.id})))
+}
+
+#[derive(Deserialize)]
+pub struct RewindBody {
+    #[serde(default)]
+    conversation: bool,
+}
+
+pub async fn rewind(State(st): State<AppState>, _a: Authed, Path((id, cp)): Path<(String, String)>, Json(b): Json<RewindBody>) -> R {
+    let w = ws(&st, &id).await?;
+    let undo = w.rewind(&cp, b.conversation).await?;
+    Ok(Json(json!({"ok": true, "undo": undo})))
+}
+
+pub async fn skill_history(State(st): State<AppState>, _a: Authed, Path(name): Path<String>) -> R {
+    let h = kk_home::skill_history(&st.rt.home.skills_dir(), &name);
+    Ok(Json(json!({"versions": h.into_iter().map(|(v, t)| json!({"version": v, "text": t})).collect::<Vec<_>>()})))
+}

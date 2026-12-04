@@ -1,0 +1,13 @@
+id = "design-doc"
+description = "Produce a proportionate design document."
+skill = "software-design"
+prompt = "Design a small URL shortener service (no code yet). Write the design down."
+
+[[checks]]
+kind = "file_exists"
+path = "docs/DESIGN.md"
+
+[[checks]]
+kind = "judge"
+rubric = "docs/DESIGN.md covers requirements, components, a data model, the API (create and resolve short links), and risks or open questions, at a size proportionate to a small service."
+files = ["docs/DESIGN.md"]

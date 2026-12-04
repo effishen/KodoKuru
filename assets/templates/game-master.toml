@@ -1,0 +1,13 @@
+id = "game-master"
+name = "LLM game"
+description = "A game master runs an interactive story backed by a structured world state."
+agent_name = "Game Master"
+skills = ["game-master", "continuity-check", "media-production", "skill-authoring"]
+preload = ["game-master"]
+workspace_prompt = "This workspace is an interactive game. The player is the user. The world state is the source of truth."
+
+[settings]
+prompt_profile = "creative"
+command_policy = "ask"
+verification = "off"
+reviewer_skill = "continuity-check"

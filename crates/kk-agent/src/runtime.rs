@@ -1,0 +1,527 @@
+//! Process-wide state: the home folder, engine catalog, vault, inference
+//! scheduling, engine health, and the open workspaces.
+
+use anyhow::{bail, Context, Result};
+use kk_core::*;
+use kk_home::vault::UnlockedVault;
+use kk_home::Home;
+use kk_llm::Client;
+use serde::Serialize;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{broadcast, RwLock, Semaphore};
+
+use crate::workspace::Workspace;
+use crate::{Live, LiveMsg};
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct EngineHealth {
+    pub id: String,
+    pub kind: String,
+    /// `online`, `offline`, `unknown`, `locked` (key in vault, vault locked)
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub models: Vec<String>,
+    pub busy: u32,
+    pub capacity: u32,
+    pub checked_at: Option<Timestamp>,
+    /// Context size the server reported for the model, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend_context: Option<u32>,
+    /// What KodoKuru actually uses for this engine (chat engines).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<EngineLimits>,
+    /// How traffic to the engine is protected: `tls` (post-quantum hybrid
+    /// key exchange when the server supports it), `local` (plain HTTP to this
+    /// machine) or `plain` (plain HTTP over the network: readable on the way).
+    pub transport: String,
+}
+
+/// See [`EngineHealth::transport`].
+pub fn engine_transport(base_url: &str) -> &'static str {
+    let u = base_url.trim().to_ascii_lowercase();
+    if u.starts_with("https://") {
+        return "tls";
+    }
+    let rest = u.strip_prefix("http://").unwrap_or(&u);
+    let authority = rest.split('/').next().unwrap_or("");
+    let host = if let Some(v6) = authority.strip_prefix('[') {
+        v6.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    let local = host == "localhost"
+        || host.parse::<std::net::IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(false);
+    if local {
+        "local"
+    } else {
+        "plain"
+    }
+}
+
+
+pub struct Runtime {
+    pub home: Home,
+    pub client: Client,
+    engines: RwLock<EnginesFile>,
+    vault: RwLock<Option<UnlockedVault>>,
+    slots: std::sync::Mutex<HashMap<String, (u32, Arc<Semaphore>)>>,
+    health: RwLock<Vec<EngineHealth>>,
+    workspaces: RwLock<HashMap<String, Arc<Workspace>>>,
+    pub live: broadcast::Sender<LiveMsg>,
+    vm_check: std::sync::Mutex<Option<tokio_util::sync::CancellationToken>>,
+    /// Recent VM check output, for pages that poll instead of streaming.
+    vm_check_log: std::sync::Mutex<Vec<String>>,
+}
+
+impl Runtime {
+    pub fn new(home: Home) -> Result<Arc<Runtime>> {
+        let engines = home.load_engines().unwrap_or_else(|e| {
+            tracing::error!("engines.toml: {e:#}");
+            EnginesFile::default()
+        });
+        let (live, _) = broadcast::channel(4096);
+        Ok(Arc::new(Runtime {
+            home,
+            client: Client::new(),
+            engines: RwLock::new(engines),
+            vault: RwLock::new(None),
+            slots: Default::default(),
+            health: RwLock::new(Vec::new()),
+            workspaces: RwLock::new(HashMap::new()),
+            live,
+            vm_check: Default::default(),
+            vm_check_log: Default::default(),
+        }))
+    }
+
+    pub fn publish(&self, workspace_id: Option<&str>, body: Live) {
+        let _ = self.live.send(LiveMsg { workspace_id: workspace_id.map(str::to_string), body });
+    }
+
+    // ------------------------------------------------------------- vault
+
+    pub fn vault_exists(&self) -> bool {
+        kk_home::vault::exists(&self.home.vault_path())
+    }
+
+    pub async fn is_locked(&self) -> bool {
+        self.vault.read().await.is_none()
+    }
+
+    /// Install an unlocked vault and resume every workspace's agents.
+    pub async fn unlock(self: &Arc<Self>, v: UnlockedVault) {
+        *self.vault.write().await = Some(v);
+        self.publish(None, Live::Lock { locked: false });
+        let ws: Vec<_> = self.workspaces.read().await.values().cloned().collect();
+        for w in ws {
+            w.resume().await;
+        }
+        let me = self.clone();
+        tokio::spawn(async move { me.check_health().await });
+    }
+
+    /// Forget the master key and pause runs (they resume on unlock).
+    pub async fn lock(&self) {
+        let ws: Vec<_> = self.workspaces.read().await.values().cloned().collect();
+        for w in ws {
+            w.pause_all_for_lock().await;
+        }
+        *self.vault.write().await = None;
+        self.publish(None, Live::Lock { locked: true });
+    }
+
+    pub async fn with_vault<T>(&self, f: impl FnOnce(&mut UnlockedVault) -> Result<T>) -> Result<T> {
+        let mut g = self.vault.write().await;
+        let v = g.as_mut().context("KodoKuru is locked")?;
+        f(v)
+    }
+
+    pub async fn verify_password(&self, pw: &str) -> Result<bool> {
+        let g = self.vault.read().await;
+        match g.as_ref() {
+            Some(v) => v.verify_password(pw),
+            None => Ok(false),
+        }
+    }
+
+    /// Resolve `secret:<name>`, `env:<VAR>` or a literal key.
+    pub async fn resolve_key(&self, spec: &str) -> Result<Option<String>> {
+        if spec.is_empty() {
+            return Ok(None);
+        }
+        if let Some(name) = spec.strip_prefix("secret:") {
+            let g = self.vault.read().await;
+            let v = g.as_ref().context("KodoKuru is locked; log in to unlock secrets")?;
+            return Ok(Some(v.get(name).with_context(|| format!("secret {name:?} is not in the vault"))?.to_string()));
+        }
+        if let Some(var) = spec.strip_prefix("env:") {
+            return Ok(std::env::var(var).ok());
+        }
+        Ok(Some(spec.to_string()))
+    }
+
+    // ----------------------------------------------------------- engines
+
+    // ---------------------------------------------------- prompt profiles
+
+    fn prompts_dir(&self) -> std::path::PathBuf {
+        self.home.root.join("prompts")
+    }
+
+    /// Text of a prompt profile: `home/prompts/<name>.md` if present (an
+    /// override or a custom profile), else the built-in one.
+    pub fn prompt_profile(&self, name: &str) -> Option<String> {
+        if crate::valid_profile_name(name) {
+            if let Ok(t) = std::fs::read_to_string(self.prompts_dir().join(format!("{name}.md"))) {
+                return Some(t);
+            }
+        }
+        crate::prompt::builtin_profiles().into_iter().find(|(n, _, _)| *n == name).map(|(_, _, t)| t.to_string())
+    }
+
+    /// All profiles: (name, description, text, source = builtin | custom | overridden).
+    pub fn prompt_profiles(&self) -> Vec<serde_json::Value> {
+        let mut out = Vec::new();
+        let builtins = crate::prompt::builtin_profiles();
+        for (n, d, t) in &builtins {
+            let custom = std::fs::read_to_string(self.prompts_dir().join(format!("{n}.md"))).ok();
+            out.push(serde_json::json!({"name": n, "description": d, "text": custom.clone().unwrap_or_else(|| t.to_string()),
+                "builtin_text": t, "source": if custom.is_some() { "overridden" } else { "builtin" }}));
+        }
+        if let Ok(rd) = std::fs::read_dir(self.prompts_dir()) {
+            for e in rd.flatten() {
+                let p = e.path();
+                let Some(n) = p.file_stem().and_then(|s| s.to_str()).map(str::to_string) else { continue };
+                if p.extension().and_then(|x| x.to_str()) != Some("md") || builtins.iter().any(|(b, _, _)| *b == n) {
+                    continue;
+                }
+                let t = std::fs::read_to_string(&p).unwrap_or_default();
+                out.push(serde_json::json!({"name": n, "description": "Custom profile", "text": t, "source": "custom"}));
+            }
+        }
+        out
+    }
+
+    pub fn save_prompt_profile(&self, name: &str, text: &str) -> Result<()> {
+        anyhow::ensure!(crate::valid_profile_name(name), "profile names use a-z, 0-9 and -");
+        anyhow::ensure!(!text.trim().is_empty(), "the profile is empty");
+        std::fs::create_dir_all(self.prompts_dir())?;
+        kk_home::write_atomic(&self.prompts_dir().join(format!("{name}.md")), text.as_bytes())
+    }
+
+    /// Delete a custom profile, or reset an overridden built-in one.
+    pub fn delete_prompt_profile(&self, name: &str) -> Result<()> {
+        anyhow::ensure!(crate::valid_profile_name(name), "bad profile name");
+        let p = self.prompts_dir().join(format!("{name}.md"));
+        if p.exists() {
+            std::fs::remove_file(p)?;
+        }
+        Ok(())
+    }
+
+    /// The limits a run uses for an engine: its settings, narrowed by the
+    /// context size the server reported at the last health check.
+    pub async fn engine_limits(&self, e: &EngineConfig) -> EngineLimits {
+        let backend = self.health.read().await.iter().find(|h| h.id == e.id).and_then(|h| h.backend_context);
+        e.limits(backend)
+    }
+
+    pub async fn engines(&self) -> EnginesFile {
+        self.engines.read().await.clone()
+    }
+
+    pub async fn engine(&self, id: &str) -> Option<EngineConfig> {
+        self.engines.read().await.get(id).cloned()
+    }
+
+    pub async fn set_engines(self: &Arc<Self>, text: &str) -> Result<()> {
+        let f = self.home.save_engines_raw(text)?;
+        *self.engines.write().await = f;
+        let me = self.clone();
+        tokio::spawn(async move { me.check_health().await });
+        Ok(())
+    }
+
+    /// The chat engine to use: an explicit override (helpers), else the
+    /// workspace default, else the global default, else the first chat engine.
+    pub async fn chat_engine(&self, settings: &WorkspaceSettings, override_id: Option<&str>) -> Result<EngineConfig> {
+        let engines = self.engines.read().await;
+        let candidates = [
+            override_id.unwrap_or_default().to_string(),
+            settings.default_engine.clone(),
+            engines.default_chat.clone(),
+        ];
+        // The most specific configured choice wins; a bad one is an error, not a fallback.
+        if let Some(id) = candidates.iter().find(|s| !s.is_empty()) {
+            return match engines.get(id) {
+                Some(e) if e.kind == EngineKind::Chat => {
+                    if !settings.engine_allowed(&e.id) {
+                        bail!("engine {:?} is not allowed in this workspace", e.id);
+                    }
+                    Ok(e.clone())
+                }
+                Some(_) => bail!("engine {id:?} is not a chat engine"),
+                None => bail!("engine {id:?} is not defined in engines.toml"),
+            };
+        }
+        engines
+            .engines
+            .iter()
+            .find(|e| e.kind == EngineKind::Chat && settings.engine_allowed(&e.id))
+            .cloned()
+            .context("no chat engine configured — add one in Settings → Engines")
+    }
+
+    /// Inference slot for an engine (limits concurrent requests).
+    pub fn slot(&self, e: &EngineConfig) -> Arc<Semaphore> {
+        let mut m = self.slots.lock().unwrap();
+        match m.get(&e.id) {
+            Some((n, s)) if *n == e.max_concurrent => s.clone(),
+            _ => {
+                let s = Arc::new(Semaphore::new(e.max_concurrent as usize));
+                m.insert(e.id.clone(), (e.max_concurrent, s.clone()));
+                s
+            }
+        }
+    }
+
+    pub async fn health(&self) -> Vec<EngineHealth> {
+        let mut h = self.health.read().await.clone();
+        let slots = self.slots.lock().unwrap();
+        for e in &mut h {
+            if let Some((n, s)) = slots.get(&e.id) {
+                e.capacity = *n;
+                e.busy = n.saturating_sub(s.available_permits() as u32);
+            }
+        }
+        h
+    }
+
+    pub async fn check_health(&self) {
+        let engines = self.engines().await;
+        let mut out = Vec::new();
+        for e in &engines.engines {
+            let mut h = EngineHealth {
+                id: e.id.clone(),
+                kind: e.kind.as_str().into(),
+                status: "unknown".into(),
+                detail: None,
+                models: vec![],
+                busy: 0,
+                capacity: e.max_concurrent,
+                checked_at: Some(now()),
+                transport: engine_transport(&e.base_url).into(),
+                backend_context: None,
+                limits: None,
+            };
+            match self.resolve_key(&e.api_key).await {
+                Err(err) => {
+                    h.status = "locked".into();
+                    h.detail = Some(format!("{err:#}"));
+                }
+                Ok(key) => match self.client.health(e, key.as_deref()).await {
+                    Ok(info) => {
+                        h.status = "online".into();
+                        if !e.model.is_empty() && !info.models.is_empty() && !info.models.iter().any(|m| m == &e.model) {
+                            h.detail = Some(format!("model {:?} not listed by the server", e.model));
+                        }
+                        h.models = info.models;
+                        h.backend_context = info.context;
+                    }
+                    // Some servers don't implement /models; any HTTP answer means it's up.
+                    Err(kk_llm::LlmError::Rejected(code, _)) if code == 404 || code == 405 => {
+                        h.status = "online".into();
+                        h.detail = Some("server has no /models endpoint".into());
+                    }
+                    Err(err) => {
+                        h.status = "offline".into();
+                        h.detail = Some(kk_llm::truncate(&err.to_string(), 200));
+                    }
+                },
+            }
+            if e.kind == EngineKind::Chat {
+                h.limits = Some(e.limits(h.backend_context));
+            }
+            out.push(h);
+        }
+        let changed = *self.health.read().await != out;
+        *self.health.write().await = out;
+        if changed {
+            let h = self.health().await;
+            self.publish(None, Live::EngineHealth { health: h });
+        }
+    }
+
+    pub fn spawn_health_loop(self: &Arc<Self>) {
+        let me = self.clone();
+        tokio::spawn(async move {
+            loop {
+                me.check_health().await;
+                tokio::time::sleep(Duration::from_secs(20)).await;
+            }
+        });
+    }
+
+    // -------------------------------------------------------- workspaces
+
+    /// Open every workspace folder in the home.
+    pub async fn open_all(self: &Arc<Self>) -> Result<()> {
+        let dir = self.home.workspaces_dir();
+        let mut entries: Vec<_> = std::fs::read_dir(&dir)?.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+        entries.sort();
+        for p in entries {
+            if !kk_store::WorkspaceDir::is_workspace(&p) {
+                continue;
+            }
+            match kk_store::WorkspaceDir::open(&p) {
+                Ok(d) => {
+                    let w = Workspace::new(self.clone(), d);
+                    self.workspaces.write().await.insert(w.id().to_string(), w);
+                }
+                Err(e) => tracing::error!("cannot open workspace {}: {e:#}", p.display()),
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn workspaces(&self) -> Vec<Arc<Workspace>> {
+        let mut v: Vec<_> = self.workspaces.read().await.values().cloned().collect();
+        v.sort_by_key(|w| std::cmp::Reverse(w.created_at()));
+        v
+    }
+
+    pub async fn workspace(&self, id: &str) -> Option<Arc<Workspace>> {
+        self.workspaces.read().await.get(id).cloned()
+    }
+
+    pub async fn create_workspace(self: &Arc<Self>, name: &str, template_id: &str) -> Result<Arc<Workspace>> {
+        let w = self.create_workspace_in(&self.home.workspaces_dir(), name, template_id).await?;
+        self.workspaces.write().await.insert(w.id().to_string(), w.clone());
+        self.publish(None, Live::WorkspacesChanged);
+        Ok(w)
+    }
+
+    /// Create a workspace in `parent` without registering it (used by evals).
+    pub async fn create_workspace_in(
+        self: &Arc<Self>,
+        parent: &std::path::Path,
+        name: &str,
+        template_id: &str,
+    ) -> Result<Arc<Workspace>> {
+        anyhow::ensure!(!name.trim().is_empty(), "workspace needs a name");
+        let (template, _) = self
+            .home
+            .templates()?
+            .into_iter()
+            .find(|(t, _)| t.id == template_id)
+            .with_context(|| format!("unknown template {template_id:?}"))?;
+        let skills: Vec<Skill> = self.home.skills()?.into_iter().map(|(s, _)| s).collect();
+        std::fs::create_dir_all(parent)?;
+        let dir = kk_store::WorkspaceDir::create(parent, name, &template, &skills)?;
+        let w = Workspace::new(self.clone(), dir);
+        w.initialize(&template).await?;
+        Ok(w)
+    }
+
+    // ----------------------------------------------------------- VM check
+
+    fn vm_check_path(&self) -> std::path::PathBuf {
+        self.home.machine_dir().join("vm-check.json")
+    }
+
+    /// Last VM check on this machine, if any (machine-specific: a home
+    /// folder moved to another machine starts unchecked there).
+    pub fn vm_check_result(&self) -> Option<kk_env::vmcheck::VmCheck> {
+        let t = std::fs::read_to_string(self.vm_check_path()).ok()?;
+        serde_json::from_str(&t).ok()
+    }
+
+    pub fn vm_check_log(&self) -> Vec<String> {
+        self.vm_check_log.lock().unwrap().clone()
+    }
+
+    pub fn vm_check_running(&self) -> bool {
+        self.vm_check.lock().unwrap().is_some()
+    }
+
+    /// Start the VM check in the background; progress goes out as
+    /// `Live::VmCheck`.
+    pub fn start_vm_check(self: &Arc<Self>) -> Result<()> {
+        let cancel = {
+            let mut g = self.vm_check.lock().unwrap();
+            anyhow::ensure!(g.is_none(), "a VM check is already running");
+            let c = tokio_util::sync::CancellationToken::new();
+            *g = Some(c.clone());
+            c
+        };
+        self.vm_check_log.lock().unwrap().clear();
+        let me = self.clone();
+        tokio::spawn(async move {
+            me.publish(None, Live::VmCheck { running: true, line: None, result: None });
+            let pub_rt = me.clone();
+            let progress = move |line: String| {
+                tracing::info!("vm check: {line}");
+                {
+                    let mut log = pub_rt.vm_check_log.lock().unwrap();
+                    log.push(line.clone());
+                    let n = log.len();
+                    if n > 300 {
+                        log.drain(..n - 300);
+                    }
+                }
+                pub_rt.publish(None, Live::VmCheck { running: true, line: Some(line), result: None });
+            };
+            let r = kk_env::vmcheck::run(&me.home.cache, &progress, &cancel).await;
+            let saved = std::fs::create_dir_all(me.home.machine_dir())
+                .map_err(anyhow::Error::from)
+                .and_then(|_| kk_home::write_atomic(&me.vm_check_path(), serde_json::to_string_pretty(&r)?.as_bytes()));
+            if let Err(e) = saved {
+                tracing::error!("saving VM check result: {e:#}");
+            }
+            *me.vm_check.lock().unwrap() = None;
+            me.publish(None, Live::VmCheck { running: false, line: None, result: Some(Box::new(r)) });
+        });
+        Ok(())
+    }
+
+    pub fn cancel_vm_check(&self) {
+        if let Some(c) = self.vm_check.lock().unwrap().as_ref() {
+            c.cancel();
+        }
+    }
+
+    /// Stop all runs without marking them stopped, so they resume next start,
+    /// then shut down VMs cleanly so the home folder can be copied as is.
+    pub async fn shutdown(&self) {
+        let ws: Vec<_> = self.workspaces.read().await.values().cloned().collect();
+        for w in &ws {
+            w.shutdown().await;
+        }
+        let stops = ws.iter().map(|w| async move { (w.name(), w.stop_vms().await) });
+        for (name, problems) in futures::future::join_all(stops).await {
+            for p in problems {
+                tracing::warn!("workspace {name}: VM did not stop cleanly: {p}");
+            }
+        }
+        for w in &ws {
+            let _ = w.store().checkpoint();
+        }
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    #[test]
+    fn classifies_engine_urls() {
+        use super::engine_transport as t;
+        assert_eq!(t("https://api.example.com/v1"), "tls");
+        assert_eq!(t("http://127.0.0.1:8000/v1"), "local");
+        assert_eq!(t("http://localhost:8000/v1"), "local");
+        assert_eq!(t("http://[::1]:8000/v1"), "local");
+        assert_eq!(t("http://192.168.1.50:8000/v1"), "plain");
+        assert_eq!(t("http://mac.local:8000/v1"), "plain");
+    }
+}

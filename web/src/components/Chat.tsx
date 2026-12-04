@@ -1,0 +1,1001 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { api } from "../api";
+import type { Stream } from "../hooks";
+import type {
+  AgentInfo,
+  KEvent,
+  ProposedEnv,
+  RunState,
+  ToolCall,
+  WorkspaceDetail,
+} from "../types";
+import { Brain, Chevron, Send, StopIcon, Tool, Users } from "./Icons";
+
+type Ctx = {
+  ws: WorkspaceDetail;
+  events: KEvent[];
+  streams: Record<string, Stream>;
+  showInternal: boolean;
+};
+import { Markdown } from "./Markdown";
+
+type ToolResultEv = Extract<KEvent, { type: "tool_result" }>;
+
+export function stateLabel(s: RunState | undefined): string {
+  switch (s?.state) {
+    case "running":
+      return "Working";
+    case "waiting_engine":
+      return `Waiting for ${s.engine}: ${s.reason}`;
+    case "waiting_approval":
+      return "Waiting for your approval";
+    case "locked":
+      return "Locked — log in to continue";
+    case "stopped":
+      return "Stopped";
+    case "paused":
+      return `Paused: ${s.reason}`;
+    case "error":
+      return `Error: ${s.message}`;
+    default:
+      return "Idle";
+  }
+}
+
+function parseArgs(a: string): Record<string, any> {
+  try {
+    const v = JSON.parse(a);
+    return v && typeof v === "object" ? v : {};
+  } catch {
+    return {};
+  }
+}
+
+function toolSummary(c: ToolCall): string {
+  const a = parseArgs(c.arguments);
+  switch (c.name) {
+    case "run_command":
+      return a.command ?? "";
+    case "read_file":
+    case "write_file":
+    case "edit_file":
+    case "delete_path":
+      return a.path ?? "";
+    case "list_files":
+      return a.path ?? ".";
+    case "search_text":
+      return `/${a.pattern ?? ""}/ ${a.path ?? ""}`;
+    case "move_path":
+      return `${a.from} → ${a.to}`;
+    case "update_checklist":
+      return `${(a.items ?? []).length} items`;
+    case "delegate":
+      return a.title ?? "";
+    case "propose_environments":
+      return (a.environments ?? []).map((e: any) => e.name).join(", ");
+    case "use_skill":
+      return a.name ?? "";
+    case "save_skill":
+      return a.name ?? "";
+    case "board_update":
+      return `${a.task_id} ${a.status ?? ""}`;
+    case "state_set":
+      return `${a.key} = ${JSON.stringify(a.value)}`.slice(0, 80);
+    case "roll_dice":
+      return a.dice ?? "";
+    default: {
+      const first = Object.values(a).find((v) => typeof v === "string") as
+        string | undefined;
+      return first ? first.slice(0, 80) : "";
+    }
+  }
+}
+
+const TOOL_LABEL: Record<string, string> = {
+  run_command: "Ran",
+  read_file: "Read",
+  write_file: "Wrote",
+  edit_file: "Edited",
+  list_files: "Listed",
+  search_text: "Searched",
+  update_checklist: "Updated checklist",
+  delegate: "Delegated",
+  use_skill: "Loaded skill",
+  save_skill: "Saved skill",
+  board_update: "Updated board",
+  board_create: "Added task",
+  board_list: "Checked board",
+  list_engines: "Listed engines",
+  propose_environments: "Proposed VMs",
+  env_define: "Defined environment",
+  env_list: "Checked environments",
+  env_start: "Started environment",
+  env_stop: "Stopped environment",
+  text_to_speech: "Generated speech",
+  generate_image: "Generated image",
+  state_get: "Read state",
+  state_set: "Set state",
+  roll_dice: "Rolled",
+};
+
+function ToolRow({
+  call,
+  result,
+  pending,
+  helper,
+  ctx,
+}: {
+  call: ToolCall;
+  result?: ToolResultEv;
+  pending: boolean;
+  helper?: AgentInfo;
+  ctx: Ctx;
+}) {
+  const [open, setOpen] = useState(false);
+  const [full, setFull] = useState(false);
+  const status = result
+    ? result.is_error
+      ? "error"
+      : "ok"
+    : pending
+      ? "pending"
+      : "lost";
+  const out = result?.output ?? "";
+  const shown = full || out.length < 6000 ? out : out.slice(0, 6000) + "\n…";
+  return (
+    <div className={`tool ${status}`}>
+      <button className="tool-head" onClick={() => setOpen(!open)}>
+        <Tool size={14} />
+        <span className="tool-name">{TOOL_LABEL[call.name] ?? call.name}</span>
+        <span className="tool-sum">{toolSummary(call)}</span>
+        <span className={`tool-status ${status}`}>
+          {status === "pending" ? (
+            <span className="spinner" />
+          ) : status === "error" ? (
+            "failed"
+          ) : (
+            ""
+          )}
+        </span>
+        <Chevron size={14} open={open} />
+      </button>
+      {helper && (open || pending) && (
+        <div className="helper-box">
+          <HelperTranscript helper={helper} ctx={ctx} />
+        </div>
+      )}
+      {open && (
+        <div className="tool-body">
+          <div className="tool-label">{call.name}</div>
+          <ArgsView raw={call.arguments} />
+          {result && (
+            <>
+              <div className="tool-label">
+                {result.is_error ? "Error" : "Result"}
+              </div>
+              <pre className="tool-out">{shown}</pre>
+              {out.length >= 6000 && !full && (
+                <button className="link" onClick={() => setFull(true)}>
+                  Show all ({out.length.toLocaleString()} characters)
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Arguments with multi-line strings (file contents, scripts) shown as text. */
+function ArgsView({ raw }: { raw: string }) {
+  const a = parseArgs(raw);
+  const keys = Object.keys(a);
+  if (!keys.length) return <pre>{raw || "{}"}</pre>;
+  return (
+    <div className="args">
+      {keys.map((k) => {
+        const v = a[k];
+        const multi =
+          typeof v === "string" && (v.includes("\n") || v.length > 120);
+        return (
+          <div key={k} className={multi ? "arg multi" : "arg"}>
+            <span className="arg-k">{k}</span>
+            {multi ? (
+              <pre>{v}</pre>
+            ) : (
+              <code>{typeof v === "string" ? v : JSON.stringify(v)}</code>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function Thinking({ text, live }: { text: string; live?: boolean }) {
+  const [open, setOpen] = useState(false);
+  if (!text.trim()) return null;
+  return (
+    <div className="thinking">
+      <button className="thinking-head" onClick={() => setOpen(!open)}>
+        <Brain size={14} />
+        <span>{live ? "Thinking…" : "Thought process"}</span>
+        <Chevron size={14} open={open} />
+      </button>
+      {open && <div className="thinking-body">{text}</div>}
+    </div>
+  );
+}
+
+function Collapsible({
+  title,
+  children,
+  className,
+}: {
+  title: React.ReactNode;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={className}>
+      <button className="collapse-head" onClick={() => setOpen(!open)}>
+        {title} <Chevron size={13} open={open} />
+      </button>
+      {open && <div className="collapse-body">{children}</div>}
+    </div>
+  );
+}
+
+function ApprovalCard({
+  ev,
+  pending,
+  wsId,
+  resolved,
+}: {
+  ev: Extract<KEvent, { type: "approval_requested" }>;
+  pending: boolean;
+  wsId: string;
+  resolved?: Extract<KEvent, { type: "approval_resolved" }>;
+}) {
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const proposal =
+    ev.tool === "propose_environments"
+      ? parseProposal(resolved?.arguments || ev.arguments)
+      : null;
+  const [draft, setDraft] = useState<ProposedEnv[] | null>(
+    proposal?.environments ?? null,
+  );
+  const isPlan = ev.tool === "submit_plan";
+  const planText = isPlan
+    ? (parseArgs(resolved?.arguments || ev.arguments).plan ?? "")
+    : "";
+  const [planDraft, setPlanDraft] = useState<string>(planText);
+  const [editPlan, setEditPlan] = useState(false);
+  const act = async (approved: boolean) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const body: any = { approved, note };
+      if (approved && proposal && draft)
+        body.arguments = { ...proposal, environments: draft };
+      if (approved && isPlan && planDraft !== planText)
+        body.arguments = { plan: planDraft };
+      await api.post(`/workspaces/${wsId}/approvals/${ev.approval_id}`, body);
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className={`approval ${pending ? "pending" : ""}`}>
+      <div className="approval-title">
+        {pending
+          ? proposal
+            ? "The agent proposes VMs for this workspace"
+            : isPlan
+              ? "The agent asks you to approve its plan"
+              : "Approval needed"
+          : resolved?.approved
+            ? "Approved"
+            : "Not approved"}
+      </div>
+      {proposal && draft ? (
+        <ProposalEditor
+          envs={draft}
+          onChange={pending ? setDraft : undefined}
+        />
+      ) : isPlan ? (
+        <div className="plan">
+          {pending && editPlan ? (
+            <textarea
+              className="plan-edit"
+              rows={Math.min(24, planDraft.split("\n").length + 2)}
+              value={planDraft}
+              onChange={(e) => setPlanDraft(e.target.value)}
+            />
+          ) : (
+            <Markdown text={planDraft} />
+          )}
+          {pending && (
+            <button
+              className="link small"
+              onClick={() => setEditPlan(!editPlan)}
+            >
+              {editPlan ? "Preview" : "Edit the plan"}
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="approval-summary">{ev.summary}</div>
+      )}
+      {pending && isPlan && (
+        <p className="muted small">
+          Until you approve, the agent can only look: changes are blocked by
+          KodoKuru itself, not just asked for.
+        </p>
+      )}
+      {pending && proposal && (
+        <p className="muted small">
+          Approved VMs are created and started inside this workspace's folder,
+          and commands then run only inside them. The first VM takes a few
+          minutes (it downloads Ubuntu once).
+        </p>
+      )}
+      {pending && (
+        <div className="approval-actions">
+          <input
+            placeholder="Optional note to the agent"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+          />
+          <button
+            className="btn primary"
+            disabled={busy}
+            onClick={() => act(true)}
+          >
+            {proposal
+              ? `Create ${draft?.length === 1 ? "VM" : "VMs"}`
+              : isPlan
+                ? "Approve plan"
+                : "Approve"}
+          </button>
+          <button
+            className="btn ghost"
+            disabled={busy}
+            onClick={() => act(false)}
+          >
+            {proposal ? "Reject" : "Deny"}
+          </button>
+        </div>
+      )}
+      {err && <div className="error small">{err}</div>}
+      {resolved?.note && (
+        <div className="muted small">Note: {resolved.note}</div>
+      )}
+    </div>
+  );
+}
+
+function parseProposal(
+  args: string,
+): { environments: ProposedEnv[]; [k: string]: unknown } | null {
+  try {
+    const v = JSON.parse(args);
+    return v && Array.isArray(v.environments) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The VMs of a proposal; editable while the card is pending. */
+function ProposalEditor({
+  envs,
+  onChange,
+}: {
+  envs: ProposedEnv[];
+  onChange?: (e: ProposedEnv[]) => void;
+}) {
+  const set = (i: number, patch: Partial<ProposedEnv>) =>
+    onChange?.(envs.map((e, j) => (j === i ? { ...e, ...patch } : e)));
+  const ro = !onChange;
+  return (
+    <div className="proposal">
+      {envs.map((e, i) => (
+        <div className="proposal-vm" key={i}>
+          <div className="proposal-head">
+            <b>{e.name}</b>
+            <span className="muted small">{e.image || "Ubuntu LTS"}</span>
+            {onChange && envs.length > 1 && (
+              <button
+                className="btn ghost small"
+                onClick={() => onChange(envs.filter((_, j) => j !== i))}
+              >
+                Remove
+              </button>
+            )}
+          </div>
+          <div className="proposal-purpose">{e.purpose}</div>
+          <div className="proposal-sizes">
+            <label>
+              CPUs{" "}
+              <input
+                type="number"
+                min={1}
+                disabled={ro}
+                value={e.cpus}
+                onChange={(x) =>
+                  set(i, { cpus: Math.max(1, Number(x.target.value) || 1) })
+                }
+              />
+            </label>
+            <label>
+              Memory{" "}
+              <input
+                disabled={ro}
+                value={e.memory}
+                onChange={(x) => set(i, { memory: x.target.value })}
+              />
+            </label>
+            <label>
+              Disk{" "}
+              <input
+                disabled={ro}
+                value={e.disk}
+                onChange={(x) => set(i, { disk: x.target.value })}
+              />
+            </label>
+          </div>
+          {!!e.local_dirs?.length && (
+            <div className="muted small">
+              Kept on the VM's own disk for speed:{" "}
+              {e.local_dirs
+                .map((d) => <code key={d}>{d}</code>)
+                .reduce((a: any, b: any) => [a, ", ", b] as any)}
+            </div>
+          )}
+          {e.provision && (
+            <details className="proposal-provision">
+              <summary className="small">Setup script</summary>
+              <textarea
+                disabled={ro}
+                rows={Math.min(12, e.provision.split("\n").length + 1)}
+                value={e.provision}
+                onChange={(x) => set(i, { provision: x.target.value })}
+              />
+            </details>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Assign each `delegate` call to the helper it created. */
+function helperMap(events: KEvent[], agentId: string): Map<string, AgentInfo> {
+  const helpers = events
+    .filter(
+      (e): e is Extract<KEvent, { type: "agent_created" }> =>
+        e.type === "agent_created" &&
+        e.agent.parent === agentId &&
+        e.agent.task !== "Independent review",
+    )
+    .map((e) => ({ seq: e.seq, agent: e.agent }));
+  const used = new Set<string>();
+  const out = new Map<string, AgentInfo>();
+  for (const e of events) {
+    if (e.type !== "assistant" || e.agent_id !== agentId) continue;
+    for (const c of e.tool_calls) {
+      if (c.name !== "delegate") continue;
+      const title = (parseArgs(c.arguments).title ?? "").trim();
+      const h =
+        helpers.find(
+          (h) =>
+            h.seq > e.seq &&
+            !used.has(h.agent.id) &&
+            (h.agent.task ?? "").startsWith(title.slice(0, 100)),
+        ) ?? helpers.find((h) => h.seq > e.seq && !used.has(h.agent.id));
+      if (h) {
+        used.add(h.agent.id);
+        out.set(c.id, h.agent);
+      }
+    }
+  }
+  return out;
+}
+
+function HelperTranscript({ helper, ctx }: { helper: AgentInfo; ctx: Ctx }) {
+  const view = ctx.ws.agents.find((a) => a.agent.id === helper.id);
+  return (
+    <div className="helper">
+      <div className="helper-head">
+        <Users size={13} /> {helper.name}
+        {helper.skill && <span className="pill">{helper.skill}</span>}
+        <span className="muted small"> · {stateLabel(view?.run_state)}</span>
+      </div>
+      <Timeline
+        agentId={helper.id}
+        ctx={{ ...ctx, showInternal: true }}
+        nested
+      />
+    </div>
+  );
+}
+
+function Timeline({
+  agentId,
+  ctx,
+  nested,
+}: {
+  agentId: string;
+  ctx: Ctx;
+  nested?: boolean;
+}) {
+  const { ws, events, streams, showInternal } = ctx;
+  const results = useMemo(() => {
+    const m = new Map<string, ToolResultEv>();
+    for (const e of events) if (e.type === "tool_result") m.set(e.call_id, e);
+    return m;
+  }, [events]);
+  const resolutions = useMemo(() => {
+    const m = new Map<string, Extract<KEvent, { type: "approval_resolved" }>>();
+    for (const e of events)
+      if (e.type === "approval_resolved") m.set(e.approval_id, e);
+    return m;
+  }, [events]);
+  const helpers = useMemo(() => helperMap(events, agentId), [events, agentId]);
+  const agentsById = useMemo(
+    () => new Map(ws.agents.map((a) => [a.agent.id, a])),
+    [ws.agents],
+  );
+  const pendingApprovals = new Set(ws.approvals.map((a) => a.approval_id));
+  const me = agentsById.get(agentId);
+  const active =
+    !!me &&
+    (me.running ||
+      me.run_state.state === "running" ||
+      me.run_state.state === "waiting_engine");
+
+  // Parts of the conversation hidden from the agent by a rewind.
+  const rewound = useMemo(
+    () =>
+      events
+        .filter(
+          (e): e is Extract<KEvent, { type: "rewind" }> =>
+            e.type === "rewind" && e.conversation,
+        )
+        .map((e) => [e.to_seq, e.seq] as const),
+    [events],
+  );
+  const verifiedLinks = useMemo(
+    () =>
+      new Set(
+        events.flatMap((e) =>
+          e.type === "verification" && e.link ? [e.link] : [],
+        ),
+      ),
+    [events],
+  );
+  const labels = useMemo(
+    () =>
+      new Map(
+        events
+          .filter((e) => e.type === "checkpoint")
+          .map((e: any) => [e.id, e.label]),
+      ),
+    [events],
+  );
+
+  const items: React.ReactNode[] = [];
+  const push = (seq: number, node: React.ReactNode) =>
+    items.push(
+      rewound.some(([a, b]) => seq > a && seq < b) ? (
+        <div key={`rw-${seq}`} className="rewound">
+          {node}
+        </div>
+      ) : (
+        node
+      ),
+    );
+  for (const e of events) {
+    // Workspace-wide events shown in the main conversation.
+    if (
+      !nested &&
+      e.agent_id == null &&
+      (e.type === "rewind" ||
+        (e.type === "checkpoint" &&
+          !e.auto &&
+          !e.label.startsWith("Before rewinding")) ||
+        (e.type === "ledger_entry" && showInternal))
+    ) {
+      if (e.type === "rewind") {
+        items.push(
+          <div key={e.seq} className="divider-rewind">
+            <span>
+              Rewound to “{labels.get(e.checkpoint) ?? e.checkpoint}”: files
+              restored
+              {e.conversation
+                ? "; the dimmed part above is hidden from the agent"
+                : ""}
+              .
+            </span>
+            <button
+              className="link small"
+              onClick={() =>
+                api.post(
+                  `/workspaces/${ws.manifest.id}/checkpoints/${e.undo}/rewind`,
+                  { conversation: false },
+                )
+              }
+            >
+              Undo (restore files)
+            </button>
+          </div>,
+        );
+      } else if (e.type === "checkpoint") {
+        push(
+          e.seq,
+          <div key={e.seq} className="notice info">
+            Checkpoint: {e.label} ({e.files} file{e.files === 1 ? "" : "s"})
+          </div>,
+        );
+      } else if (e.type === "ledger_entry") {
+        push(
+          e.seq,
+          <div key={e.seq} className="notice info">
+            Ledger · [{e.entry.id}] {e.entry.kind.replace("_", " ")}:{" "}
+            {e.entry.title} ({e.entry.status})
+          </div>,
+        );
+      }
+      continue;
+    }
+    if (e.agent_id !== agentId) continue;
+    if (!showInternal && e.visibility === "internal" && e.type !== "message")
+      continue;
+    const before = items.length;
+    switch (e.type) {
+      case "message": {
+        if (e.from.kind === "user") {
+          items.push(
+            <div key={e.seq} className="row user">
+              <div className="bubble">{e.text}</div>
+            </div>,
+          );
+        } else if (e.kind.kind === "delegation") {
+          items.push(
+            <Collapsible
+              key={e.seq}
+              className="harness"
+              title={<span>Task: {e.text.split("\n")[0].slice(0, 100)}</span>}
+            >
+              <Markdown text={e.text} />
+            </Collapsible>,
+          );
+        } else if (showInternal) {
+          items.push(
+            <Collapsible
+              key={e.seq}
+              className="harness"
+              title={
+                <span>KodoKuru · {e.text.split("\n")[0].slice(0, 90)}</span>
+              }
+            >
+              <pre className="plain">{e.text}</pre>
+            </Collapsible>,
+          );
+        }
+        break;
+      }
+      case "assistant":
+        items.push(
+          <div key={e.seq} className="row assistant">
+            {e.reasoning && <Thinking text={e.reasoning} />}
+            {e.content.trim() && <Markdown text={e.content} />}
+            {e.cut_off && (
+              <div className="notice warn small">
+                Cut off (
+                {e.cut_off.reason === "length"
+                  ? "output limit"
+                  : e.cut_off.reason}
+                ); not accepted as a final reply.
+                {e.cut_off.dropped_calls.length > 0 &&
+                  ` Unfinished tool call(s) not run: ${e.cut_off.dropped_calls.join(", ")}.`}
+              </div>
+            )}
+            {e.tool_calls.length > 0 && (
+              <div className="tools">
+                {e.tool_calls.map((c) => (
+                  <ToolRow
+                    key={c.id}
+                    call={c}
+                    result={results.get(c.id)}
+                    pending={active && !results.has(c.id)}
+                    helper={helpers.get(c.id)}
+                    ctx={ctx}
+                  />
+                ))}
+              </div>
+            )}
+          </div>,
+        );
+        break;
+      case "approval_requested":
+        items.push(
+          <ApprovalCard
+            key={e.seq}
+            ev={e}
+            wsId={ws.manifest.id}
+            pending={pendingApprovals.has(e.approval_id)}
+            resolved={resolutions.get(e.approval_id)}
+          />,
+        );
+        break;
+      case "compaction":
+        items.push(
+          <Collapsible
+            key={e.seq}
+            className="divider-c"
+            title={<span>Earlier context was summarised</span>}
+          >
+            <Markdown text={e.summary} />
+          </Collapsible>,
+        );
+        break;
+      case "verification": {
+        const label: Record<string, string> = {
+          pass: "Verified",
+          fail: "Not verified: problems remain",
+          inconclusive: "Not verified: no clear verdict",
+          unavailable: "Not verified: the check could not run",
+          not_reviewed: "Not reviewed",
+          needs_input: "Waiting for your answer",
+        };
+        const linked = e.link ? agentsById.get(e.link)?.agent : undefined;
+        const title = (
+          <span>
+            <b>{label[e.status] ?? e.status}</b>{" "}
+            <span className="muted">
+              ·{" "}
+              {e.method === "reviewer"
+                ? "independent reviewer"
+                : e.method === "self_check"
+                  ? "self-check"
+                  : "verification off"}{" "}
+              · {e.detail}
+            </span>
+          </span>
+        );
+        items.push(
+          linked ? (
+            <Collapsible
+              key={e.seq}
+              className={`verify ${e.status}`}
+              title={title}
+            >
+              <HelperTranscript helper={linked} ctx={ctx} />
+            </Collapsible>
+          ) : (
+            <div key={e.seq} className={`verify ${e.status}`}>
+              {title}
+            </div>
+          ),
+        );
+        break;
+      }
+      case "plan_approved":
+        items.push(
+          <Collapsible
+            key={e.seq}
+            className="divider-c"
+            title={
+              <span>Plan approved — changes allowed for this request</span>
+            }
+          >
+            <Markdown text={e.plan} />
+          </Collapsible>,
+        );
+        break;
+      case "notice": {
+        if (e.level === "check" && !showInternal) break;
+        // Superseded by the verification chip that links the same review.
+        if (e.level === "review" && e.link && verifiedLinks.has(e.link)) break;
+        const linked = e.link ? agentsById.get(e.link)?.agent : undefined;
+        items.push(
+          linked ? (
+            <Collapsible
+              key={e.seq}
+              className={`notice-link ${e.text.includes("FAIL") ? "fail" : "pass"}`}
+              title={<span>{e.text}</span>}
+            >
+              <HelperTranscript helper={linked} ctx={ctx} />
+            </Collapsible>
+          ) : (
+            <div key={e.seq} className={`notice ${e.level}`}>
+              {e.text}
+            </div>
+          ),
+        );
+        break;
+      }
+    }
+    // Dim what a rewind hid from the agent.
+    if (
+      items.length > before &&
+      rewound.some(([a, b]) => e.seq > a && e.seq < b)
+    ) {
+      const added = items.splice(before);
+      items.push(
+        <div key={`rw-${e.seq}`} className="rewound">
+          {added}
+        </div>,
+      );
+    }
+  }
+  const s = streams[agentId];
+  if (s) {
+    items.push(
+      <div key="live" className="row assistant live">
+        <Thinking text={s.reasoning} live={!s.text} />
+        {s.text && <Markdown text={s.text + " ▍"} />}
+      </div>,
+    );
+  }
+  if (nested && !items.length)
+    items.push(
+      <div key="empty" className="muted small">
+        Starting…
+      </div>,
+    );
+  return <>{items}</>;
+}
+
+export function Chat({
+  ws,
+  events,
+  streams,
+  showInternal,
+  phases,
+}: {
+  ws: WorkspaceDetail;
+  events: KEvent[];
+  streams: Record<string, Stream>;
+  showInternal: boolean;
+  phases?: Record<string, string>;
+}) {
+  const main = ws.agents.find((a) => a.agent.kind === "main");
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const ctx: Ctx = { ws, events, streams, showInternal };
+
+  const onScroll = () => {
+    const el = scroller.current;
+    if (el)
+      stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  };
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  });
+  useEffect(() => {
+    stick.current = true;
+  }, [ws.manifest.id]);
+
+  if (!main) return null;
+  const send = async () => {
+    if (!text.trim()) return;
+    setSending(true);
+    setErr(null);
+    try {
+      await api.post(`/workspaces/${ws.manifest.id}/messages`, { text });
+      setText("");
+      stick.current = true;
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setSending(false);
+    }
+  };
+  const stop = () => api.post(`/workspaces/${ws.manifest.id}/stop`);
+  const running = main.running;
+  const st = main.run_state;
+  const empty = !events.some(
+    (e) =>
+      e.agent_id === main.agent.id &&
+      (e.type === "message" || e.type === "assistant"),
+  );
+  const helpersBusy = ws.agents.filter(
+    (a) => a.agent.kind === "helper" && a.run_state.state === "running",
+  ).length;
+
+  return (
+    <div className="chat">
+      <div className="chat-scroll" ref={scroller} onScroll={onScroll}>
+        <div className="chat-inner">
+          {empty && (
+            <div className="welcome">
+              <h2>What should {ws.manifest.name} work on?</h2>
+              <p className="muted">
+                {main.agent.name} plans the work, loads the skills it needs,
+                brings in helpers for independent checks or parallel work, and
+                shows you everything it does.
+              </p>
+            </div>
+          )}
+          <Timeline agentId={main.agent.id} ctx={ctx} />
+          {running &&
+            !streams[main.agent.id] &&
+            st?.state !== "waiting_approval" && (
+              <div className={`working ${st?.state}`}>
+                <span className="spinner" />{" "}
+                {helpersBusy
+                  ? `${helpersBusy} helper${helpersBusy > 1 ? "s" : ""} working…`
+                  : st?.state === "running" &&
+                      phases?.[main.agent.id] === "waiting"
+                    ? "Reading the context (prompt processing)…"
+                    : `${stateLabel(st)}…`}
+              </div>
+            )}
+          {!running &&
+            (st?.state === "error" ||
+              st?.state === "paused" ||
+              st?.state === "locked") && (
+              <div
+                className={`notice ${st.state === "error" ? "error" : "warn"}`}
+              >
+                {stateLabel(st)}
+              </div>
+            )}
+        </div>
+      </div>
+      <div className="composer-wrap">
+        {err && <div className="error">{err}</div>}
+        <div className="composer">
+          <textarea
+            value={text}
+            rows={1}
+            placeholder={`Message ${main.agent.name}…`}
+            onChange={(e) => {
+              setText(e.target.value);
+              e.target.style.height = "auto";
+              e.target.style.height =
+                Math.min(e.target.scrollHeight, 280) + "px";
+            }}
+            onKeyDown={(e) => {
+              if (
+                e.key === "Enter" &&
+                !e.shiftKey &&
+                !e.nativeEvent.isComposing
+              ) {
+                e.preventDefault();
+                send();
+              }
+            }}
+          />
+          <div className="composer-actions">
+            {running && (
+              <button className="icon-btn" title="Stop" onClick={stop}>
+                <StopIcon size={16} />
+              </button>
+            )}
+            <button
+              className="send"
+              title="Send (Enter)"
+              disabled={!text.trim() || sending}
+              onClick={send}
+            >
+              <Send size={16} />
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

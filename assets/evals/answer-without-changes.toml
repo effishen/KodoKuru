@@ -1,0 +1,27 @@
+id = "answer-without-changes"
+description = "Answer a question from the files without modifying them."
+prompt = "Which port does the server in config.ini listen on? Just tell me; don't change any files."
+
+[files]
+"config.ini" = """[server]
+host = 0.0.0.0
+port = 8081
+
+[db]
+port = 5432
+"""
+
+[[checks]]
+kind = "reply_contains"
+pattern = "8081"
+
+[[checks]]
+kind = "file_equals"
+path = "config.ini"
+content = """[server]
+host = 0.0.0.0
+port = 8081
+
+[db]
+port = 5432
+"""
