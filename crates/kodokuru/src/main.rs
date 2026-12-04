@@ -91,6 +91,41 @@ enum Cmd {
     },
     /// Check for and install a newer release now
     Update,
+    /// Release signing (for maintainers): keys, signing, verification
+    #[command(subcommand)]
+    Release(ReleaseCmd),
+}
+
+#[derive(Subcommand)]
+enum ReleaseCmd {
+    /// Create a release-signing key pair (Ed25519 + ML-DSA-65). Keep the
+    /// private file secret; add the printed public key to assets/release-keys.json.
+    Keygen {
+        #[arg(long)]
+        id: String,
+        /// Private key file to write (created with mode 0600)
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Write release-manifest.json and its signature for the given archives
+    Sign {
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long)]
+        version: String,
+        #[arg(long, default_value = ".")]
+        out: PathBuf,
+        files: Vec<PathBuf>,
+    },
+    /// Verify a signed manifest (and the archives next to it) against the
+    /// keys built into this binary, or a given public key file
+    Verify {
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Public key JSON (as printed by keygen) to trust in addition
+        #[arg(long)]
+        public_key: Option<PathBuf>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -115,13 +150,64 @@ fn main() -> Result<()> {
         Cmd::Update => {
             let home = loc.open()?;
             let rt = tokio::runtime::Runtime::new()?;
-            match rt.block_on(update::check_and_install(&home.settings.update_repo, true))? {
+            match rt.block_on(update::check_and_install(&home.root, &home.settings.update_repo, true))? {
                 update::Outcome::Updated(v) => println!("Updated to {v}. Restart KodoKuru to use it: kodokuru restart"),
                 update::Outcome::UpToDate => println!("KodoKuru {} is up to date.", kk_core::VERSION),
                 update::Outcome::Skipped(why) => println!("Update skipped: {why}"),
             }
             Ok(())
         }
+        Cmd::Release(r) => release_cmd(r),
     }
     .context("kodokuru")
+}
+
+fn release_cmd(r: ReleaseCmd) -> Result<()> {
+    use kk_core::release::{self, SigningKey};
+    match r {
+        ReleaseCmd::Keygen { id, out } => {
+            anyhow::ensure!(!out.exists(), "{} already exists", out.display());
+            let k = SigningKey::generate(&id)?;
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&out)?;
+            f.write_all(k.to_private_json()?.as_bytes())?;
+            println!("Private key written to {} (keep it secret, e.g. as the KODOKURU_RELEASE_KEY repository secret).", out.display());
+            println!("Public key (add to assets/release-keys.json):");
+            println!("{}", serde_json::to_string_pretty(&k.public())?);
+            Ok(())
+        }
+        ReleaseCmd::Sign { key, version, out, files } => {
+            anyhow::ensure!(!files.is_empty(), "give the release archives to sign");
+            let k = SigningKey::from_private_json(&std::fs::read_to_string(&key)?)?;
+            let m = release::manifest_for(&version, &files)?;
+            let bytes = serde_json::to_vec_pretty(&m)?;
+            let sig = k.sign(&bytes)?;
+            std::fs::create_dir_all(&out)?;
+            std::fs::write(out.join("release-manifest.json"), &bytes)?;
+            std::fs::write(out.join("release-manifest.sig.json"), serde_json::to_vec_pretty(&sig)?)?;
+            println!("Signed {} artifact(s) for {} with key {} (Ed25519 + ML-DSA-65).", m.artifacts.len(), m.version, k.id);
+            Ok(())
+        }
+        ReleaseCmd::Verify { dir, public_key } => {
+            let bytes = std::fs::read(dir.join("release-manifest.json"))?;
+            let sig: release::Signature = serde_json::from_slice(&std::fs::read(dir.join("release-manifest.sig.json"))?)?;
+            let mut trusted = release::builtin_keys();
+            if let Some(p) = public_key {
+                trusted.push(serde_json::from_str(&std::fs::read_to_string(p)?)?);
+            }
+            let m = release::verify(&bytes, &sig, &trusted, &[])?;
+            for a in &m.artifacts {
+                let p = dir.join(&a.name);
+                if p.exists() {
+                    release::check_artifact(&m, &a.name, &std::fs::read(&p)?)?;
+                    println!("ok  {} ({} bytes)", a.name, a.size);
+                } else {
+                    println!("--  {} (not present here)", a.name);
+                }
+            }
+            println!("Manifest for {} verified (Ed25519 + ML-DSA-65, key {}).", m.version, sig.key_id);
+            Ok(())
+        }
+    }
 }

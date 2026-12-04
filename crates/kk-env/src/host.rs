@@ -125,6 +125,10 @@ impl Environment for HostEnv {
         Ok(())
     }
     async fn exec_with(&self, command: &str, cwd: &str, timeout: Duration, cancel: &CancellationToken, out: &OutputOpts) -> Result<ExecOutput> {
+        anyhow::ensure!(
+            !out.read_only,
+            "read-only commands need a VM: commands on the KodoKuru machine itself can't be confined"
+        );
         let dir = kk_store_resolve(&self.files_dir, cwd)?;
         std::fs::create_dir_all(&dir)?;
         let mut cmd = Command::new("bash");
@@ -177,5 +181,16 @@ mod tests {
         assert!(o.timed_out);
         assert!(o.duration_ms < 5000);
         assert!(e.exec("true", "../", Duration::from_secs(5), &c).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn host_refuses_read_only_commands() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r: EnvRecipe = serde_json::from_value(serde_json::json!({"name": "h", "kind": "host"})).unwrap();
+        let env = HostEnv::new(r, tmp.path().to_path_buf());
+        let opts = OutputOpts { read_only: true, ..Default::default() };
+        let e = env.exec_with("touch x", "", Duration::from_secs(5), &CancellationToken::new(), &opts).await.unwrap_err();
+        assert!(e.to_string().contains("need a VM"), "{e}");
+        assert!(!tmp.path().join("x").exists());
     }
 }

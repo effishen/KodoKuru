@@ -86,6 +86,9 @@ impl Tool for ListFiles {
     fn name(&self) -> &'static str {
         "list_files"
     }
+    fn changes_things(&self) -> bool {
+        false
+    }
     fn group(&self) -> &'static str {
         "fs"
     }
@@ -142,6 +145,9 @@ struct ReadFile;
 impl Tool for ReadFile {
     fn name(&self) -> &'static str {
         "read_file"
+    }
+    fn changes_things(&self) -> bool {
+        false
     }
     fn group(&self) -> &'static str {
         "fs"
@@ -355,6 +361,9 @@ struct SearchText;
 impl Tool for SearchText {
     fn name(&self) -> &'static str {
         "search_text"
+    }
+    fn changes_things(&self) -> bool {
+        false
     }
     fn group(&self) -> &'static str {
         "fs"

@@ -40,6 +40,9 @@ impl Tool for UseSkill {
     fn name(&self) -> &'static str {
         "use_skill"
     }
+    fn changes_things(&self) -> bool {
+        false
+    }
     fn group(&self) -> &'static str {
         "core"
     }
@@ -139,6 +142,9 @@ struct ListEngines;
 impl Tool for ListEngines {
     fn name(&self) -> &'static str {
         "list_engines"
+    }
+    fn changes_things(&self) -> bool {
+        false
     }
     fn group(&self) -> &'static str {
         "core"

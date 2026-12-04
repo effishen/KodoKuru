@@ -272,8 +272,12 @@ async fn delegations_run_in_parallel_and_return_results() {
     let s = script(
         vec![
             tool_calls(&[
-                ("delegate", json!({"title": "A", "task": "summarise part A"})),
-                ("delegate", json!({"title": "B", "task": "summarise part B"})),
+                ("delegate", json!({"title": "A", "task": "summarise part A", "read_only": true})),
+                ("delegate", json!({"title": "B", "task": "summarise part B", "read_only": true})),
+            ]),
+            tool_calls(&[
+                ("delegate", json!({"title": "C", "task": "change part C"})),
+                ("delegate", json!({"title": "D", "task": "change part D"})),
             ]),
             text("Combined A and B."),
         ],
@@ -295,17 +299,21 @@ async fn delegations_run_in_parallel_and_return_results() {
             _ => None,
         })
         .collect();
-    assert_eq!(results.len(), 2);
+    assert_eq!(results.len(), 4);
     assert!(results[0].1.contains("Done: summarise part A"), "{results:?}");
     assert!(results[1].1.contains("Done: summarise part B"), "{results:?}");
+    assert!(results.iter().all(|r| r.1.contains("changed no files")), "provenance is reported: {results:?}");
     let helpers: Vec<AgentInfo> = ws.agents().unwrap().into_iter().filter(|a| !a.is_main()).collect();
-    assert_eq!(helpers.len(), 2);
+    assert_eq!(helpers.len(), 4);
     assert!(helpers.iter().all(|h| h.parent.as_deref() == Some(main.id.as_str())));
-    // The helpers overlapped in time.
+    assert_eq!(helpers.iter().filter(|h| h.read_only).count(), 2, "read-only helpers are enforced read-only");
+    // Read-only helpers overlapped in time; helpers that may write did not.
     let spans = s.spans.lock().unwrap();
-    assert_eq!(spans.len(), 2);
-    let (a, b) = (&spans[0], &spans[1]);
-    assert!(a.1 < b.2 && b.1 < a.2, "helpers did not run concurrently");
+    assert_eq!(spans.len(), 4);
+    let find = |t: &str| spans.iter().find(|x| x.0.contains(t)).unwrap().clone();
+    let (a, b, c, d) = (find("part A"), find("part B"), find("part C"), find("part D"));
+    assert!(a.1 < b.2 && b.1 < a.2, "read-only helpers did not run concurrently");
+    assert!(c.2 <= d.1 || d.2 <= c.1, "writing helpers overlapped");
     // Helpers can't delegate further.
     let log = s.log.lock().unwrap();
     let helper_req = log.iter().find(|(k, _)| k == "helper").unwrap();
@@ -759,4 +767,150 @@ async fn engine_settings_survive_the_agent_loop() {
     assert_eq!(body["max_tokens"], 3000, "the configured output budget, not a harness cap");
     assert_eq!(body["top_k"], 20);
     assert_eq!(body["chat_template_kwargs"]["enable_thinking"], true);
+}
+
+// ------------------------------------------------ P1 regression tests
+
+async fn approve_next(ws: &kk_agent::Workspace, edited: Option<Value>) {
+    for _ in 0..200 {
+        if let Some(a) = ws.pending_approvals().first() {
+            let id = a["approval_id"].as_str().unwrap().to_string();
+            ws.resolve_approval(&id, true, "", edited).unwrap();
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("no approval requested");
+}
+
+#[tokio::test]
+async fn plan_first_blocks_changes_until_the_plan_is_approved() {
+    let s = script(
+        vec![
+            tool_call("write_file", json!({"path": "a.txt", "content": "too early"})),
+            tool_call("read_file", json!({"path": "notes.txt"})),
+            tool_call("submit_plan", json!({"plan": "# Plan\n1. write a.txt\n2. verify"})),
+            tool_call("write_file", json!({"path": "a.txt", "content": "after approval"})),
+            text("Done."),
+            // Second request: blocked again until a new plan.
+            tool_call("write_file", json!({"path": "b.txt", "content": "x"})),
+            text("Need a plan first."),
+        ],
+        vec![],
+    );
+    let (_d, rt) = setup(s.clone(), 1).await;
+    let ws = rt.create_workspace("Plan", "general").await.unwrap();
+    ws.update_manifest(|m| {
+        m.settings.approval_mode = ApprovalMode::PlanFirst;
+        m.settings.verification = Verification::Off;
+    })
+    .unwrap();
+    std::fs::write(ws.files_dir().join("notes.txt"), "context").unwrap();
+    let main = ws.main_agent().unwrap();
+    ws.send_user_message("write a.txt").unwrap();
+    // The user edits the plan on the card before approving.
+    approve_next(&ws, Some(json!({"plan": "# Plan\n1. write a.txt\n2. verify\n3. edited by the user"}))).await;
+    wait_idle(&ws, &main.id, 1).await;
+    let r = results(&ws, &main.id);
+    assert!(r[0].contains("not allowed before the user approves your plan"), "{}", r[0]);
+    assert!(r[1].contains("context"), "reading is allowed while planning");
+    assert!(r[2].contains("approved the plan") && r[2].contains("edited by the user"), "{}", r[2]);
+    assert_eq!(std::fs::read_to_string(ws.files_dir().join("a.txt")).unwrap(), "after approval");
+    // The first request's system prompt explained the state; submit_plan was offered.
+    let log = s.log.lock().unwrap().clone();
+    let first = &log.iter().find(|(k, _)| k == "main").unwrap().1;
+    assert!(first["messages"][0]["content"].as_str().unwrap().contains("## Plan first"));
+    assert!(tool_names(first).contains(&"submit_plan".to_string()));
+
+    ws.send_user_message("now write b.txt").unwrap();
+    wait_idle(&ws, &main.id, 2).await;
+    let r = results(&ws, &main.id);
+    assert!(r.last().unwrap().contains("not allowed before the user approves your plan"));
+    assert!(!ws.files_dir().join("b.txt").exists());
+}
+
+#[tokio::test]
+async fn reviewers_are_read_only_by_construction() {
+    let s = script(vec![], vec![]);
+    let (_d, rt) = setup(s, 1).await;
+    let ws = rt.create_workspace("RO", "general").await.unwrap();
+    let main = ws.main_agent().unwrap();
+    let reviewer = ws.create_helper_with(&main, "Independent review", Some("review".into()), None, true).unwrap();
+    assert!(ws.restriction(&reviewer).unwrap().is_some());
+    // Its own helpers inherit it.
+    let sub = ws.create_helper(&reviewer, "sub", None, None).unwrap();
+    assert!(sub.read_only && ws.restriction(&sub).unwrap().is_some());
+    assert!(ws.restriction(&main).unwrap().is_none());
+}
+
+fn verifications(ws: &kk_agent::Workspace, agent: &str) -> Vec<(VerificationStatus, String)> {
+    ws.store()
+        .agent_events(agent, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.kind {
+            EventKind::Verification { status, detail, .. } => Some((status, detail)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn verification_never_fails_open() {
+    // 1. Reviewer fails twice (the limit): reported as unresolved FAIL.
+    let s = script(
+        vec![
+            tool_call("write_file", json!({"path": "a.txt", "content": "1"})),
+            text("Done v1."),
+            tool_call("write_file", json!({"path": "a.txt", "content": "2"})),
+            text("Done v2."),
+        ],
+        vec![text("VERDICT: FAIL\n- a.txt is wrong"), text("VERDICT: FAIL\n- still wrong")],
+    );
+    let (_d, rt) = setup(s, 1).await;
+    let ws = rt.create_workspace("V1", "general").await.unwrap();
+    ws.update_manifest(|m| m.settings.verification = Verification::Reviewer).unwrap();
+    let main = ws.main_agent().unwrap();
+    ws.send_user_message("write a.txt").unwrap();
+    wait_idle(&ws, &main.id, 2).await;
+    let v = verifications(&ws, &main.id);
+    assert_eq!(v.len(), 1, "{v:?}");
+    assert_eq!(v[0].0, VerificationStatus::Fail);
+    assert!(v[0].1.contains("not resolved") && v[0].1.contains("still wrong"), "{}", v[0].1);
+
+    // 2. Unclear verdict: INCONCLUSIVE, not a pass.
+    let s = script(vec![tool_call("write_file", json!({"path": "b.txt", "content": "1"})), text("Done.")], vec![text("Looks reasonable overall.")]);
+    let (_d2, rt) = setup(s, 1).await;
+    let ws = rt.create_workspace("V2", "general").await.unwrap();
+    ws.update_manifest(|m| m.settings.verification = Verification::Reviewer).unwrap();
+    let main = ws.main_agent().unwrap();
+    ws.send_user_message("write b.txt").unwrap();
+    wait_idle(&ws, &main.id, 1).await;
+    assert_eq!(verifications(&ws, &main.id)[0].0, VerificationStatus::Inconclusive);
+
+    // 3. Reviewer cannot run (missing skill): UNAVAILABLE.
+    let s = script(vec![tool_call("write_file", json!({"path": "c.txt", "content": "1"})), text("Done.")], vec![]);
+    let (_d3, rt) = setup(s, 1).await;
+    let ws = rt.create_workspace("V3", "general").await.unwrap();
+    ws.update_manifest(|m| {
+        m.settings.verification = Verification::Reviewer;
+        m.settings.reviewer_skill = "no-such-skill".into();
+    })
+    .unwrap();
+    let main = ws.main_agent().unwrap();
+    ws.send_user_message("write c.txt").unwrap();
+    wait_idle(&ws, &main.id, 1).await;
+    let v = verifications(&ws, &main.id);
+    assert_eq!(v[0].0, VerificationStatus::Unavailable);
+    assert!(v[0].1.contains("no-such-skill"));
+
+    // 4. Explicit PASS: the only verified outcome.
+    let s = script(vec![tool_call("write_file", json!({"path": "d.txt", "content": "1"})), text("Done.")], vec![text("Checked d.txt.\nVERDICT: PASS")]);
+    let (_d4, rt) = setup(s, 1).await;
+    let ws = rt.create_workspace("V4", "general").await.unwrap();
+    ws.update_manifest(|m| m.settings.verification = Verification::Reviewer).unwrap();
+    let main = ws.main_agent().unwrap();
+    ws.send_user_message("write d.txt").unwrap();
+    wait_idle(&ws, &main.id, 1).await;
+    assert_eq!(verifications(&ws, &main.id)[0].0, VerificationStatus::Pass);
 }

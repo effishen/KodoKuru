@@ -2,12 +2,64 @@
 //! so replacing it never touches user data. The previous binary is kept as
 //! `kodokuru.prev` for rollback.
 //!
-//! Release assets: `kodokuru-<arch>-<os>.tar.gz` containing `kodokuru`, and
-//! `kodokuru-<arch>-<os>.tar.gz.sha256`.
+//! Release assets: `kodokuru-<arch>-<os>.tar.gz` containing `kodokuru`, plus
+//! `release-manifest.json` and `release-manifest.sig.json`. An update is
+//! installed only if the manifest carries valid Ed25519 **and** ML-DSA-65
+//! signatures from a trusted release key, is not older than what is running
+//! or was accepted before, and lists the archive's exact size and SHA-256
+//! (see `kk_core::release`). The download location is not trusted.
 
 use anyhow::{bail, Context, Result};
-use sha2::{Digest, Sha256};
+use kk_core::release::{self, PublicKey, Signature};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
 use std::time::Duration;
+
+/// Trust and rollback state, kept in the home folder.
+#[derive(Default, Serialize, Deserialize)]
+pub struct UpdateState {
+    /// Newest release version ever accepted (rollback protection).
+    #[serde(default)]
+    pub newest_accepted: Option<String>,
+    /// Keys added by signed manifests (rotation).
+    #[serde(default)]
+    pub added_keys: Vec<PublicKey>,
+    #[serde(default)]
+    pub revoked_keys: Vec<String>,
+}
+
+impl UpdateState {
+    fn path(home: &Path) -> std::path::PathBuf {
+        home.join("update-state.json")
+    }
+    pub fn load(home: &Path) -> Self {
+        std::fs::read_to_string(Self::path(home)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+    fn save(&self, home: &Path) -> Result<()> {
+        kk_home::write_atomic(&Self::path(home), serde_json::to_string_pretty(self)?.as_bytes())
+    }
+    pub fn trusted(&self) -> Vec<PublicKey> {
+        let mut k = release::builtin_keys();
+        k.extend(self.added_keys.iter().cloned());
+        k
+    }
+    /// Record an accepted manifest: newest version, key rotation.
+    fn accept(&mut self, m: &release::Manifest) {
+        if self.newest_accepted.as_deref().is_none_or(|n| release::version_lt(n, &m.version)) {
+            self.newest_accepted = Some(m.version.clone());
+        }
+        for k in &m.add_keys {
+            if !self.added_keys.iter().any(|x| x.id == k.id) {
+                self.added_keys.push(k.clone());
+            }
+        }
+        for r in &m.revoke_keys {
+            if !self.revoked_keys.contains(r) {
+                self.revoked_keys.push(r.clone());
+            }
+        }
+    }
+}
 
 pub enum Outcome {
     Updated(String),
@@ -32,7 +84,7 @@ pub fn asset_name() -> String {
     format!("kodokuru-{}-{}.tar.gz", std::env::consts::ARCH, std::env::consts::OS)
 }
 
-pub async fn check_and_install(repo: &str, force: bool) -> Result<Outcome> {
+pub async fn check_and_install(home: &Path, repo: &str, force: bool) -> Result<Outcome> {
     let exe = std::env::current_exe()?.canonicalize()?;
     let exe_s = exe.to_string_lossy();
     let source_build = exe_s.contains("/target/debug/") || exe_s.contains("/target/release/");
@@ -68,15 +120,25 @@ pub async fn check_and_install(repo: &str, force: bool) -> Result<Outcome> {
     let Some(url) = find(&name) else {
         return Ok(Outcome::Skipped(format!("release {tag} has no {name}")));
     };
-    let sum_url = find(&format!("{name}.sha256")).with_context(|| format!("release {tag} has no checksum for {name}"))?;
-    let dl = reqwest::Client::builder().user_agent("kodokuru").timeout(Duration::from_secs(600)).build()?;
-    let expected = dl.get(sum_url).send().await?.error_for_status()?.text().await?;
-    let expected = expected.split_whitespace().next().unwrap_or_default().to_lowercase();
-    let bytes = dl.get(url).send().await?.error_for_status()?.bytes().await?;
-    let got = hex::encode(Sha256::digest(&bytes));
-    if got != expected {
-        bail!("checksum mismatch for {name}");
+    let mut state = UpdateState::load(home);
+    let trusted = state.trusted();
+    if trusted.is_empty() {
+        return Ok(Outcome::Skipped(
+            "this build trusts no release-signing keys, so it never installs downloaded binaries; update with git (kodokuru.sh)".into(),
+        ));
     }
+    let (Some(man_url), Some(sig_url)) = (find("release-manifest.json"), find("release-manifest.sig.json")) else {
+        bail!("release {tag} is not signed (no release-manifest.json / .sig.json); refusing to install it");
+    };
+    let dl = reqwest::Client::builder().user_agent("kodokuru").timeout(Duration::from_secs(600)).build()?;
+    let man_bytes = dl.get(man_url).send().await?.error_for_status()?.bytes().await?;
+    let sig: Signature = dl.get(sig_url).send().await?.error_for_status()?.json().await?;
+    let manifest = release::verify(&man_bytes, &sig, &trusted, &state.revoked_keys).context("release signature check failed")?;
+    release::check_not_rollback(&manifest, kk_core::VERSION, state.newest_accepted.as_deref())?;
+    let bytes = dl.get(url).send().await?.error_for_status()?.bytes().await?;
+    release::check_artifact(&manifest, &name, &bytes)?;
+    state.accept(&manifest);
+    state.save(home)?;
     let dir = exe.parent().context("binary has no folder")?;
     let staged = dir.join(".kodokuru.new");
     {

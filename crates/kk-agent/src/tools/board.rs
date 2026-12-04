@@ -52,6 +52,9 @@ impl Tool for UpdateChecklist {
     fn name(&self) -> &'static str {
         "update_checklist"
     }
+    fn changes_things(&self) -> bool {
+        false
+    }
     fn group(&self) -> &'static str {
         "checklist"
     }
@@ -81,6 +84,9 @@ struct BoardList;
 impl Tool for BoardList {
     fn name(&self) -> &'static str {
         "board_list"
+    }
+    fn changes_things(&self) -> bool {
+        false
     }
     fn group(&self) -> &'static str {
         "tasks"

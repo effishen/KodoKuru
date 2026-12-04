@@ -4,6 +4,7 @@
 
 pub mod doctor;
 pub mod host;
+pub mod confine;
 pub mod lima;
 pub mod vmcheck;
 
@@ -58,11 +59,14 @@ pub struct OutputOpts {
     /// Path prefix for complete output (`<prefix>.stdout.txt`, …). Files are
     /// kept only when the output was longer than the limits.
     pub save_to: Option<PathBuf>,
+    /// Run confined: the workspace (and inputs) read-only, no privilege
+    /// gain (see [`confine`]). Only VMs can do this.
+    pub read_only: bool,
 }
 
 impl Default for OutputOpts {
     fn default() -> Self {
-        Self { max_stdout: 48 * 1024, max_stderr: 24 * 1024, save_to: None }
+        Self { max_stdout: 48 * 1024, max_stderr: 24 * 1024, save_to: None, read_only: false }
     }
 }
 

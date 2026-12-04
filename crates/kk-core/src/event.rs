@@ -82,6 +82,10 @@ pub struct AgentInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
     pub created_by: Sender,
+    /// May not change anything (independent reviewers, read-only helpers):
+    /// enforced by the tool layer; commands run confined read-only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 impl AgentInfo {
@@ -196,6 +200,63 @@ pub enum EventKind {
         /// Events with seq <= this are replaced by the summary.
         upto_seq: i64,
     },
+    /// One model call, for the inference inspector: what was really sent
+    /// (settings, limits, sizes) and how it ended. No prompt contents.
+    LlmCall {
+        /// `turn`, `self_check`, `compaction`.
+        purpose: String,
+        engine: String,
+        model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_tokens: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        temperature: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasoning_effort: Option<String>,
+        /// Request fields added from the engine's `extra`.
+        #[serde(default)]
+        extra_fields: Vec<String>,
+        messages: u32,
+        tools: u32,
+        /// Characters in the request's messages and tool schemas.
+        prompt_chars: u64,
+        /// KodoKuru's estimate (the server's count is `prompt_tokens`).
+        est_prompt_tokens: u32,
+        context_window: u32,
+        /// Tokens reported by the server; absent = not reported (unknown).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt_tokens: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        completion_tokens: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        finish_reason: Option<String>,
+        /// `complete`, `length`, `filtered`, `incomplete`, or `error`.
+        outcome: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first_token_ms: Option<u64>,
+        elapsed_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        /// Saved request body (opt-in capture), relative to the workspace.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_file: Option<String>,
+    },
+    /// How the final reply of a run was verified. Only `pass` counts as
+    /// verified; everything else is shown as such.
+    Verification {
+        status: VerificationStatus,
+        /// `reviewer`, `self_check` or `none`.
+        method: String,
+        detail: String,
+        /// The reviewer helper, when there was one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<String>,
+    },
+    /// The user approved the agent's plan (plan-first workspaces): changes
+    /// are allowed until the agent's next final reply.
+    PlanApproved {
+        plan: String,
+    },
     /// Lossless first stage of compaction: large tool results with
     /// seq <= this are shown as references (readable with `recall`).
     ContextTrim {
@@ -218,6 +279,23 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         link: Option<String>,
     },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VerificationStatus {
+    /// Affirmative evidence the request is met.
+    Pass,
+    /// Problems were found and not resolved.
+    Fail,
+    /// The check ran but gave no clear answer.
+    Inconclusive,
+    /// The check could not run (missing skill, reviewer error, …).
+    Unavailable,
+    /// Verification is off, or nothing needed checking.
+    NotReviewed,
+    /// The agent is waiting for the user's answer.
+    NeedsInput,
 }
 
 /// Why an assistant reply was cut off, and what was not run because of it.

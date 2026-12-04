@@ -223,6 +223,47 @@ impl LimaEnv {
         Ok(())
     }
 
+    /// Enforce `network = false` (provisioning, which runs during boot, has
+    /// already finished). Fails closed: if the rules can't be applied the
+    /// VM is not used.
+    async fn apply_network_policy(&self, progress: &(dyn Fn(String) + Send + Sync)) -> Result<()> {
+        if self.recipe.network {
+            return Ok(());
+        }
+        self.lock_network().await?;
+        progress("network isolation on: outgoing connections from the VM are blocked".into());
+        Ok(())
+    }
+
+    /// Apply the egress lock now (also used by the VM check).
+    pub async fn lock_network(&self) -> Result<()> {
+        let script = format!(
+            "command -v nft >/dev/null || {{ echo 'nft (nftables) is not installed in the VM' >&2; exit 3; }}\n\
+             sudo -n nft -f /dev/stdin <<'KKEOF'\n{EGRESS_LOCK}\nKKEOF\n\
+             sudo -n nft list chain inet kodokuru output | grep -q 'policy drop'"
+        );
+        let o = self.raw_exec(&script, Duration::from_secs(60)).await?;
+        if o.exit_code != Some(0) {
+            bail!("could not enforce network isolation in VM {}, so it will not be used:\n{}", self.recipe.name, o.render());
+        }
+        Ok(())
+    }
+
+    /// Run a script in the VM as the VM user, unconfined (harness use only).
+    async fn raw_exec(&self, script: &str, timeout: Duration) -> Result<ExecOutput> {
+        let mut c = self.cmd()?;
+        c.args(["shell", "--workdir", "/", &self.instance, "--", "bash", "-c", script]);
+        run_process(c, timeout, &CancellationToken::new()).await
+    }
+
+    /// Whether the egress lock is in place right now.
+    pub async fn network_locked(&self) -> bool {
+        self.raw_exec("sudo -n nft list chain inet kodokuru output 2>/dev/null | grep -q 'policy drop'", Duration::from_secs(30))
+            .await
+            .map(|o| o.exit_code == Some(0))
+            .unwrap_or(false)
+    }
+
     /// Re-point the shared folders at the workspace's current location (it
     /// may have been moved or copied from another machine).
     async fn repoint(&self, progress: &(dyn Fn(String) + Send + Sync)) -> Result<()> {
@@ -291,8 +332,10 @@ impl Environment for LimaEnv {
         c.args(["start", "--tty=false", &self.instance]);
         progress(format!("starting VM {}", self.instance));
         self.run_logged(c, progress, Duration::from_secs(30 * 60)).await?;
+        self.apply_network_policy(progress).await?;
         self.setup_local_dirs(progress).await
     }
+
 
     async fn stop(&self) -> Result<()> {
         let _g = self.busy.lock().await;
@@ -331,13 +374,38 @@ impl Environment for LimaEnv {
         anyhow::ensure!(!cwd.split('/').any(|c| c == ".."), "cwd may not contain '..'");
         let workdir = if cwd.is_empty() { "/workspace".to_string() } else { format!("/workspace/{cwd}") };
         let secs = timeout.as_secs().max(1);
+        if !self.recipe.network && !self.network_locked().await {
+            // The rules vanish when the VM reboots outside KodoKuru: re-apply.
+            self.apply_network_policy(&|_| {}).await?;
+        }
         let mut c = self.cmd()?;
-        c.args(["shell", "--workdir", &workdir, &self.instance, "--"])
-            .args(["timeout", "--kill-after=5", &secs.to_string(), "bash", "-lc", command]);
+        c.args(["shell", "--workdir", &workdir, &self.instance, "--"]);
+        if out.read_only || !self.recipe.network {
+            // Kernel-enforced: no privilege gain (sudo can't lift the network
+            // lock or the read-only mounts), and for read-only calls
+            // /workspace and /inputs read-only in a private mount namespace.
+            let ro: &[&str] = if out.read_only { &["/workspace", "/inputs"] } else { &[] };
+            c.arg("bash").args(crate::confine::confined_args(command, &workdir, ro, secs, None));
+        } else {
+            c.args(["timeout", "--kill-after=5", &secs.to_string(), "bash", "-lc", command]);
+        }
         // Outer timeout is a safety net in case the guest hangs.
         run_process_with(c, timeout + Duration::from_secs(15), cancel, out).await
     }
 }
+
+/// nftables rules for VMs with `network = false`: nothing leaves the VM
+/// except replies on connections that were opened *to* it (KodoKuru's own
+/// ssh session) and loopback. Applied at every start, before any command.
+pub const EGRESS_LOCK: &str = r#"table inet kodokuru
+delete table inet kodokuru
+table inet kodokuru {
+  chain output {
+    type filter hook output priority 0; policy drop;
+    oif "lo" accept
+    ct state established,related accept
+  }
+}"#;
 
 /// Where `local_dirs` live inside the VM.
 pub const LOCAL_ROOT: &str = "/var/lib/kodokuru-local";
@@ -551,5 +619,53 @@ mod tests {
         assert!(!y2.contains("/ws1/"), "no stale paths in lima.yaml");
         b.destroy().await.unwrap();
         assert_eq!(b.instance_status().await.unwrap(), None);
+    }
+
+    /// The rules really work: two network namespaces joined by a veth pair
+    /// stand in for the VM and the outside. Before the lock the "VM" can
+    /// reach out; after it, it can't — but a connection made *to* it (like
+    /// KodoKuru's ssh) still works. Needs root, nft, ip and python3.
+    #[test]
+    fn egress_lock_blocks_outgoing_but_not_incoming() {
+        let root = unsafe { libc::geteuid() } == 0;
+        let have = |c: &str| std::process::Command::new("sh").args(["-c", &format!("command -v {c}")]).output().map(|o| o.status.success()).unwrap_or(false);
+        if !(root && have("nft") && have("ip") && have("python3")) {
+            eprintln!("skipped: needs root, nft, ip and python3");
+            return;
+        }
+        let id = std::process::id();
+        let (vm, out) = (format!("kkvm{id}"), format!("kkout{id}"));
+        let script = format!(
+            r#"set -u
+cleanup() {{ kill $S1 $S2 2>/dev/null; ip netns del {vm} 2>/dev/null; ip netns del {out} 2>/dev/null; }}
+trap cleanup EXIT
+ip netns add {vm}; ip netns add {out}
+ip link add v{id}a type veth peer name v{id}b
+ip link set v{id}a netns {vm}; ip link set v{id}b netns {out}
+ip -n {vm} addr add 10.231.0.1/24 dev v{id}a; ip -n {vm} link set v{id}a up; ip -n {vm} link set lo up
+ip -n {out} addr add 10.231.0.2/24 dev v{id}b; ip -n {out} link set v{id}b up; ip -n {out} link set lo up
+ip netns exec {out} python3 -m http.server 8081 --bind 10.231.0.2 >/dev/null 2>&1 & S1=$!
+ip netns exec {vm} python3 -m http.server 8082 --bind 10.231.0.1 >/dev/null 2>&1 & S2=$!
+sleep 1
+probe() {{ ip netns exec "$1" python3 -c "import urllib.request,sys; urllib.request.urlopen('http://$2', timeout=2); print('OK')" 2>/dev/null || echo FAIL; }}
+echo "before-out: $(probe {vm} 10.231.0.2:8081)"
+ip netns exec {vm} nft -f - <<'KKEOF'
+{lock}
+KKEOF
+echo "after-out: $(probe {vm} 10.231.0.2:8081)"
+echo "after-in: $(probe {out} 10.231.0.1:8082)"
+ip netns exec {vm} nft -f - <<'KKEOF'
+{lock}
+KKEOF
+echo "chains: $(ip netns exec {vm} nft list ruleset | grep -c 'chain output')"
+"#,
+            lock = EGRESS_LOCK
+        );
+        let o = std::process::Command::new("bash").args(["-c", &script]).output().unwrap();
+        let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+        assert!(text.contains("before-out: OK"), "setup works without the lock: {text}");
+        assert!(text.contains("after-out: FAIL"), "outgoing blocked: {text}");
+        assert!(text.contains("after-in: OK"), "incoming (like ssh) still answered: {text}");
+        assert!(text.contains("chains: 1"), "re-applying is idempotent: {text}");
     }
 }

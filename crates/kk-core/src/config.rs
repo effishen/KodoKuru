@@ -103,6 +103,10 @@ pub struct EngineConfig {
     /// vLLM/DeepSeek-style servers, `reasoning` for others).
     #[serde(default = "default_reasoning_field")]
     pub reasoning_field: String,
+    /// Instructions appended to the system prompt for this model (e.g.
+    /// model-specific switches). Prompts never change permissions.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prompt_append: String,
     /// Ask for token usage in streamed replies (`stream_options`). Turn off
     /// for servers that reject the field.
     #[serde(default = "yes")]
@@ -355,11 +359,20 @@ pub struct WorkspaceSettings {
     /// Commands run only inside this workspace's VMs (never on the host).
     #[serde(default = "yes")]
     pub vm_only: bool,
+    /// `autonomous`: the agent works through requests on its own.
+    /// `plan_first`: for each request it may only investigate (read-only)
+    /// until the user approves its plan; enforced by the tool layer.
+    #[serde(default)]
+    pub approval_mode: ApprovalMode,
     #[serde(default)]
     pub verification: Verification,
     /// Skill the reviewer helper uses.
     #[serde(default = "default_reviewer_skill")]
     pub reviewer_skill: String,
+    /// Engine for the independent reviewer (unset = the workspace's engine).
+    /// A different model catches different mistakes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_engine: Option<String>,
     /// Engine ids the agent may use. Empty means all.
     #[serde(default)]
     pub allowed_engines: Vec<String>,
@@ -399,6 +412,29 @@ pub struct WorkspaceSettings {
     pub tool_output_limit: u32,
     #[serde(default)]
     pub compaction: CompactionSettings,
+    /// Save every request body under `debug/requests/` in the workspace
+    /// (local only; contains prompts and file contents; never exported).
+    #[serde(default)]
+    pub capture_requests: bool,
+    /// Working-style instructions: a built-in profile (`engineering`,
+    /// `creative`, `minimal`) or one defined in `home/prompts/`.
+    #[serde(default = "default_profile")]
+    pub prompt_profile: String,
+    /// Extra instructions appended to the system prompt.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prompt_extra: String,
+}
+
+fn default_profile() -> String {
+    "engineering".into()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalMode {
+    #[default]
+    Autonomous,
+    PlanFirst,
 }
 
 /// When and how history is compacted.

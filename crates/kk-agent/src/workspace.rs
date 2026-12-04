@@ -42,6 +42,10 @@ impl RunCtl {
             again: Arc::new(AtomicBool::new(false)),
         }
     }
+    /// A control block not tied to any run (for inspection).
+    pub fn detached() -> Self {
+        Self::new()
+    }
     pub fn stop_reason(&self) -> StopReason {
         *self.reason.lock().unwrap()
     }
@@ -185,6 +189,7 @@ impl Workspace {
             skill: None,
             engine: None,
             created_by: Sender::User,
+            read_only: false,
         };
         self.emit(Some(&agent.id), EventKind::AgentCreated { agent: agent.clone() })?;
         self.set_run_state(&agent.id, RunState::Idle);
@@ -202,6 +207,17 @@ impl Workspace {
 
     /// Register a helper for a delegated task (its run is driven by the caller).
     pub fn create_helper(&self, parent: &AgentInfo, title: &str, skill: Option<String>, engine: Option<String>) -> Result<AgentInfo> {
+        self.create_helper_with(parent, title, skill, engine, false)
+    }
+
+    pub fn create_helper_with(
+        &self,
+        parent: &AgentInfo,
+        title: &str,
+        skill: Option<String>,
+        engine: Option<String>,
+        read_only: bool,
+    ) -> Result<AgentInfo> {
         let n = self.agents()?.iter().filter(|a| !a.is_main()).count() + 1;
         let agent = AgentInfo {
             id: short_id("h"),
@@ -212,9 +228,40 @@ impl Workspace {
             skill,
             engine,
             created_by: Sender::agent(&parent.id),
+            // A read-only parent can only have read-only helpers.
+            read_only: read_only || parent.read_only,
         };
         self.emit(Some(&agent.id), EventKind::AgentCreated { agent: agent.clone() })?;
         Ok(agent)
+    }
+
+    // ------------------------------------------------------- permissions
+
+    /// Why `agent` may not change anything right now, if it may not:
+    /// read-only agents (reviewers), or a plan-first workspace whose current
+    /// request has no approved plan yet. Checked by the tool layer.
+    pub fn restriction(&self, agent: &AgentInfo) -> Result<Option<String>> {
+        if agent.read_only {
+            return Ok(Some("for a read-only agent (an independent reviewer only looks and runs things)".into()));
+        }
+        if self.settings().approval_mode == ApprovalMode::PlanFirst && !self.plan_approved()? {
+            return Ok(Some("before the user approves your plan (this workspace is plan-first: investigate, then submit_plan)".into()));
+        }
+        Ok(None)
+    }
+
+    /// Whether the main agent's current request has an approved plan: a
+    /// PlanApproved after its last final reply.
+    pub fn plan_approved(&self) -> Result<bool> {
+        let Ok(main) = self.main_agent() else { return Ok(false) };
+        let events = self.store().agent_events(&main.id, 0)?;
+        let last_final = events
+            .iter()
+            .rev()
+            .find(|e| matches!(&e.kind, EventKind::Assistant { tool_calls, cut_off: None, .. } if tool_calls.is_empty()))
+            .map(|e| e.seq)
+            .unwrap_or(0);
+        Ok(events.iter().any(|e| e.seq > last_final && matches!(e.kind, EventKind::PlanApproved { .. })))
     }
 
     // ------------------------------------------------------------ skills

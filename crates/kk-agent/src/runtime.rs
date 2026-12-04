@@ -165,6 +165,63 @@ impl Runtime {
 
     // ----------------------------------------------------------- engines
 
+    // ---------------------------------------------------- prompt profiles
+
+    fn prompts_dir(&self) -> std::path::PathBuf {
+        self.home.root.join("prompts")
+    }
+
+    /// Text of a prompt profile: `home/prompts/<name>.md` if present (an
+    /// override or a custom profile), else the built-in one.
+    pub fn prompt_profile(&self, name: &str) -> Option<String> {
+        if crate::valid_profile_name(name) {
+            if let Ok(t) = std::fs::read_to_string(self.prompts_dir().join(format!("{name}.md"))) {
+                return Some(t);
+            }
+        }
+        crate::prompt::builtin_profiles().into_iter().find(|(n, _, _)| *n == name).map(|(_, _, t)| t.to_string())
+    }
+
+    /// All profiles: (name, description, text, source = builtin | custom | overridden).
+    pub fn prompt_profiles(&self) -> Vec<serde_json::Value> {
+        let mut out = Vec::new();
+        let builtins = crate::prompt::builtin_profiles();
+        for (n, d, t) in &builtins {
+            let custom = std::fs::read_to_string(self.prompts_dir().join(format!("{n}.md"))).ok();
+            out.push(serde_json::json!({"name": n, "description": d, "text": custom.clone().unwrap_or_else(|| t.to_string()),
+                "builtin_text": t, "source": if custom.is_some() { "overridden" } else { "builtin" }}));
+        }
+        if let Ok(rd) = std::fs::read_dir(self.prompts_dir()) {
+            for e in rd.flatten() {
+                let p = e.path();
+                let Some(n) = p.file_stem().and_then(|s| s.to_str()).map(str::to_string) else { continue };
+                if p.extension().and_then(|x| x.to_str()) != Some("md") || builtins.iter().any(|(b, _, _)| *b == n) {
+                    continue;
+                }
+                let t = std::fs::read_to_string(&p).unwrap_or_default();
+                out.push(serde_json::json!({"name": n, "description": "Custom profile", "text": t, "source": "custom"}));
+            }
+        }
+        out
+    }
+
+    pub fn save_prompt_profile(&self, name: &str, text: &str) -> Result<()> {
+        anyhow::ensure!(crate::valid_profile_name(name), "profile names use a-z, 0-9 and -");
+        anyhow::ensure!(!text.trim().is_empty(), "the profile is empty");
+        std::fs::create_dir_all(self.prompts_dir())?;
+        kk_home::write_atomic(&self.prompts_dir().join(format!("{name}.md")), text.as_bytes())
+    }
+
+    /// Delete a custom profile, or reset an overridden built-in one.
+    pub fn delete_prompt_profile(&self, name: &str) -> Result<()> {
+        anyhow::ensure!(crate::valid_profile_name(name), "bad profile name");
+        let p = self.prompts_dir().join(format!("{name}.md"));
+        if p.exists() {
+            std::fs::remove_file(p)?;
+        }
+        Ok(())
+    }
+
     /// The limits a run uses for an engine: its settings, narrowed by the
     /// context size the server reported at the last health check.
     pub async fn engine_limits(&self, e: &EngineConfig) -> EngineLimits {

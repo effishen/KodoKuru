@@ -80,7 +80,7 @@ pub fn start(loc: &Locations, o: StartOpts) -> Result<()> {
         let rt = tokio::runtime::Runtime::new()?;
         // 1. Update first, so the new version does the rest.
         if !loc.no_update && home.settings.auto_update && std::env::var_os("KODOKURU_UPDATED").is_none() {
-            match rt.block_on(update::check_and_install(&home.settings.update_repo, false)) {
+            match rt.block_on(update::check_and_install(&home.root, &home.settings.update_repo, false)) {
                 Ok(update::Outcome::Updated(v)) => {
                     println!("Updated KodoKuru to {v}; restarting…");
                     update::reexec()?;

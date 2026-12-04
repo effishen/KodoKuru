@@ -7,11 +7,12 @@
 mod board;
 pub use board::render_checklist;
 pub(crate) mod delegate;
-mod envs;
+pub(crate) mod envs;
 mod fs;
 mod media;
+mod plan;
 mod recall;
-mod shell;
+pub(crate) mod shell;
 mod skills;
 mod state;
 
@@ -33,6 +34,9 @@ pub struct ToolCtx {
     pub ctl: crate::workspace::RunCtl,
     /// Id of the tool call being executed (empty outside a call).
     pub call_id: String,
+    /// Set by the harness: this call may not change anything (commands run
+    /// confined read-only).
+    pub read_only: bool,
 }
 
 impl ToolCtx {
@@ -51,6 +55,13 @@ pub trait Tool: Send + Sync {
     fn group(&self) -> &'static str;
     fn description(&self) -> String;
     fn parameters(&self) -> Value;
+    /// Whether the tool changes anything (files, VMs, state, outside
+    /// services). Enforced by the harness, not the prompt: reviewers and
+    /// plan-first workspaces (before the plan is approved) can't use tools
+    /// that change things; their shell commands run confined read-only.
+    fn changes_things(&self) -> bool {
+        true
+    }
     /// Whether the user may edit the arguments on the approval card.
     fn editable(&self) -> bool {
         false
@@ -78,6 +89,7 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
     v.extend(state::tools());
     v.extend(media::tools());
     v.extend(recall::tools());
+    v.extend(plan::tools());
     v
 }
 

@@ -44,10 +44,44 @@ jobs:
           name=kodokuru-${{ matrix.arch }}-linux.tar.gz
           mkdir pkg && cp target/${{ matrix.target }}/release/kodokuru pkg/
           tar -C pkg -czf "$name" kodokuru
-          sha256sum "$name" | cut -d' ' -f1 > "$name.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kodokuru-${{ matrix.arch }}
+          path: kodokuru-${{ matrix.arch }}-linux.tar.gz
+
+  # Sign once over every artifact: an Ed25519 + ML-DSA-65 signed manifest.
+  # KodoKuru only installs updates whose manifest verifies against the keys
+  # built into it (assets/release-keys.json).
+  sign-and-publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Sign the release manifest
+        env:
+          KODOKURU_RELEASE_KEY: ${{ secrets.KODOKURU_RELEASE_KEY }}
+        run: |
+          if [ -z "$KODOKURU_RELEASE_KEY" ]; then
+            echo "::error::The KODOKURU_RELEASE_KEY secret is not set: releases must be signed (see docs/RELEASING.md)."
+            exit 1
+          fi
+          mkdir -p web/dist && touch web/dist/index.html
+          cargo build --release --locked -p kodokuru
+          umask 077
+          printf '%s' "$KODOKURU_RELEASE_KEY" > "$RUNNER_TEMP/release-key.json"
+          target/release/kodokuru release sign --key "$RUNNER_TEMP/release-key.json" \
+            --version "${GITHUB_REF_NAME}" --out dist dist/*.tar.gz
+          rm -f "$RUNNER_TEMP/release-key.json"
+          target/release/kodokuru release verify --dir dist
       - uses: softprops/action-gh-release@v2
         with:
           files: |
-            kodokuru-${{ matrix.arch }}-linux.tar.gz
-            kodokuru-${{ matrix.arch }}-linux.tar.gz.sha256
+            dist/*.tar.gz
+            dist/release-manifest.json
+            dist/release-manifest.sig.json
           generate_release_notes: true
