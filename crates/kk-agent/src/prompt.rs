@@ -125,13 +125,21 @@ Answer with only this JSON object:
 {"status": "COMPLETE" | "CONTINUE" | "NEEDS_INPUT", "unmet_requirement": "...", "next_action": "..."}"#;
 
 pub const COMPACTION: &str = r#"[KodoKuru context compaction — control message]
-The conversation is getting too long for your context window. Write a summary of everything above that you (or a fresh copy of you) need to continue the work without re-reading it. Include:
-- the goal and any acceptance criteria, in full;
-- decisions made and why;
-- what has been done, with exact file paths, commands and results;
-- current state and the exact next step;
-- open questions, known problems, and things not to repeat.
-Be specific and complete; omit chit-chat. Reply with the summary only."#;
+The conversation is too long for the context window. Write the working memory you (or a fresh copy of you) need to continue without re-reading it. Every item above has a [#number]; the originals are kept and can be read with recall(ref=number), so cite numbers for anything that may need re-reading. The user's own messages are kept verbatim separately: summarise them briefly, don't copy them.
+
+Use exactly these headings:
+## Requirements and constraints
+Everything asked for or ruled out, with acceptance criteria. Mark anything later changed.
+## Decisions
+What was decided, and why.
+## Evidence
+Commands and tests run, with their actual results (pass/fail, error messages), and [#refs] to full outputs.
+## Done
+Files created or changed (exact paths) and what changed.
+## Open work
+Current state, the exact next step, known problems, and things not to repeat.
+
+If a "Summary so far" is given, merge into it: keep what still holds, update what changed. Be specific; no chit-chat. Reply with the summary only."#;
 
 pub fn review_task(requests: &[String], reply: &str, checklist: &str) -> String {
     let mut t = String::from(

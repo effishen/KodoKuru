@@ -77,13 +77,159 @@ pub struct EngineConfig {
     /// Default voice for TTS engines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<String>,
-    /// Extra JSON merged into every request body.
+    /// Extra JSON merged into every request body (backend-specific options
+    /// such as `top_k`, `min_p`, `chat_template_kwargs`). Fields KodoKuru
+    /// controls are rejected (see [`RESERVED_EXTRA`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, toml::Value>,
+    /// Fraction of the context window kept free for token-estimate error.
+    #[serde(default = "default_headroom")]
+    pub context_headroom: f32,
+    /// Seconds to establish a connection.
+    #[serde(default = "default_connect_timeout")]
+    pub connect_timeout_secs: u64,
+    /// Seconds to wait for the first token (covers prompt processing /
+    /// prefill, which is slow for long prompts on local hardware).
+    #[serde(default = "default_first_token_timeout")]
+    pub first_token_timeout_secs: u64,
+    /// Seconds without any data once generation has started.
+    #[serde(default = "default_idle_timeout")]
+    pub idle_timeout_secs: u64,
+    /// Which earlier reasoning is sent back to the model (see the backend's
+    /// documentation: some require it across tool calls, others discard it).
+    #[serde(default)]
+    pub reasoning_history: ReasoningHistory,
+    /// Message field used to send reasoning back (`reasoning_content` for
+    /// vLLM/DeepSeek-style servers, `reasoning` for others).
+    #[serde(default = "default_reasoning_field")]
+    pub reasoning_field: String,
+    /// Ask for token usage in streamed replies (`stream_options`). Turn off
+    /// for servers that reject the field.
+    #[serde(default = "yes")]
+    pub stream_usage: bool,
+}
+
+/// Which earlier reasoning goes back into requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningHistory {
+    /// Never (what most chat templates do themselves).
+    #[default]
+    None,
+    /// Reasoning of the assistant turns since the last user message, i.e.
+    /// within the current tool-calling loop (interleaved-thinking models).
+    ToolLoop,
+    /// All earlier reasoning.
+    All,
+}
+
+/// Request fields KodoKuru sets itself; `extra` may not override them,
+/// because that would silently break budgeting or the protocol.
+pub const RESERVED_EXTRA: &[(&str, &str)] = &[
+    ("model", "set `model`"),
+    ("messages", "KodoKuru builds the messages"),
+    ("stream", "KodoKuru always streams"),
+    ("tools", "KodoKuru sends the tools"),
+    ("tool_choice", "KodoKuru decides tool use"),
+    ("max_tokens", "set `max_output_tokens` so context budgeting stays correct"),
+    ("max_completion_tokens", "set `max_output_tokens` so context budgeting stays correct"),
+    ("temperature", "set `temperature`"),
+    ("reasoning_effort", "set `reasoning_effort`"),
+    ("response_format", "KodoKuru sets it for control calls"),
+    ("stream_options", "set `stream_usage`"),
+];
+
+/// The limits KodoKuru actually uses for an engine, with where they came
+/// from, so they can be shown to the user.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EngineLimits {
+    pub context_window: u32,
+    /// `configured` or `backend` (the server reported a smaller context).
+    pub context_source: String,
+    pub max_output_tokens: u32,
+    pub headroom_tokens: u32,
+    /// Prompt tokens allowed before KodoKuru compacts.
+    pub prompt_budget: u32,
+    pub notes: Vec<String>,
+}
+
+impl EngineConfig {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        for (k, why) in RESERVED_EXTRA {
+            anyhow::ensure!(!self.extra.contains_key(*k), "engine `{}`: `extra.{k}` is not allowed: {why}", self.id);
+        }
+        anyhow::ensure!(
+            (0.0..=0.5).contains(&self.context_headroom),
+            "engine `{}`: context_headroom must be between 0 and 0.5",
+            self.id
+        );
+        anyhow::ensure!(self.context_window >= 2048, "engine `{}`: context_window must be at least 2048", self.id);
+        anyhow::ensure!(
+            self.max_output_tokens >= 256 && self.max_output_tokens <= self.context_window.saturating_sub(1024),
+            "engine `{}`: max_output_tokens must be between 256 and context_window - 1024 ({})",
+            self.id,
+            self.context_window.saturating_sub(1024)
+        );
+        anyhow::ensure!(
+            self.connect_timeout_secs > 0 && self.first_token_timeout_secs > 0 && self.idle_timeout_secs > 0,
+            "engine `{}`: timeouts must be positive",
+            self.id
+        );
+        anyhow::ensure!(!self.reasoning_field.trim().is_empty(), "engine `{}`: reasoning_field is empty", self.id);
+        Ok(())
+    }
+
+    /// Effective limits, given the context size the backend reports (if any).
+    pub fn limits(&self, backend_context: Option<u32>) -> EngineLimits {
+        let mut notes = Vec::new();
+        let (context, source) = match backend_context {
+            Some(b) if b > 0 && b < self.context_window => {
+                notes.push(format!(
+                    "The server reports a {b}-token context, smaller than the configured {}; using {b}.",
+                    self.context_window
+                ));
+                (b, "backend")
+            }
+            _ => (self.context_window, "configured"),
+        };
+        let mut output = self.max_output_tokens;
+        if output > context.saturating_sub(1024) {
+            output = (context / 2).max(256);
+            notes.push(format!(
+                "max_output_tokens ({}) does not fit the {context}-token context; using {output}.",
+                self.max_output_tokens
+            ));
+        }
+        let headroom = (context as f32 * self.context_headroom) as u32;
+        let prompt_budget = context.saturating_sub(output).saturating_sub(headroom).max(512);
+        EngineLimits {
+            context_window: context,
+            context_source: source.into(),
+            max_output_tokens: output,
+            headroom_tokens: headroom,
+            prompt_budget,
+            notes,
+        }
+    }
 }
 
 fn default_context_window() -> u32 {
     32_768
+}
+fn default_headroom() -> f32 {
+    0.05
+}
+fn default_connect_timeout() -> u64 {
+    10
+}
+fn default_first_token_timeout() -> u64 {
+    1800
+}
+fn default_idle_timeout() -> u64 {
+    300
+}
+fn default_reasoning_field() -> String {
+    "reasoning_content".into()
 }
 fn default_max_output() -> u32 {
     8_192
@@ -120,6 +266,7 @@ impl EnginesFile {
                 e.id
             );
             anyhow::ensure!(e.max_concurrent >= 1, "engine {}: max_concurrent must be >= 1", e.id);
+            e.validate()?;
         }
         if !self.default_chat.is_empty() {
             let d = self
@@ -223,6 +370,72 @@ pub struct WorkspaceSettings {
     pub max_parallel_helpers: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_environment: Option<String>,
+
+    // ---- orchestration budgets (all shown and editable in the UI)
+    /// Continuations after a reply is cut off (output limit or broken
+    /// stream) before the run pauses.
+    #[serde(default = "three")]
+    pub max_continuations: u32,
+    /// Completion self-checks per run (verification = self_check).
+    #[serde(default = "two")]
+    pub max_self_checks: u32,
+    /// Independent reviews per run (verification = reviewer).
+    #[serde(default = "two")]
+    pub max_reviews: u32,
+    /// Reminders about open checklist items before a reply is accepted.
+    #[serde(default = "one")]
+    pub checklist_reminders: u32,
+    /// Output budget for control calls (self-check, compaction); unset =
+    /// the engine's full output budget, so reasoning models have room.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_max_tokens: Option<u32>,
+    /// Minutes to keep waiting for an offline engine before pausing the run
+    /// (0 = wait until it is back).
+    #[serde(default)]
+    pub engine_wait_minutes: u32,
+    /// Largest tool result put into the context, in bytes. Longer output is
+    /// saved in full and can be read in pages.
+    #[serde(default = "default_tool_output")]
+    pub tool_output_limit: u32,
+    #[serde(default)]
+    pub compaction: CompactionSettings,
+}
+
+/// When and how history is compacted.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CompactionSettings {
+    /// Compact when the prompt exceeds this fraction of the engine's prompt
+    /// budget.
+    #[serde(default = "default_compact_at")]
+    pub trigger: f32,
+    /// Fraction of the prompt budget kept verbatim (most recent history).
+    #[serde(default = "default_keep_recent")]
+    pub keep_recent: f32,
+    /// Summary output budget; unset = the engine's full output budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_max_tokens: Option<u32>,
+}
+
+impl Default for CompactionSettings {
+    fn default() -> Self {
+        Self { trigger: default_compact_at(), keep_recent: default_keep_recent(), summary_max_tokens: None }
+    }
+}
+
+fn default_compact_at() -> f32 {
+    1.0
+}
+fn default_keep_recent() -> f32 {
+    0.3
+}
+fn default_tool_output() -> u32 {
+    60_000
+}
+fn two() -> u32 {
+    2
+}
+fn three() -> u32 {
+    3
 }
 
 fn yes() -> bool {

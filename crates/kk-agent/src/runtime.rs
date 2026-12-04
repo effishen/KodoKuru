@@ -27,6 +27,12 @@ pub struct EngineHealth {
     pub busy: u32,
     pub capacity: u32,
     pub checked_at: Option<Timestamp>,
+    /// Context size the server reported for the model, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend_context: Option<u32>,
+    /// What KodoKuru actually uses for this engine (chat engines).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<EngineLimits>,
     /// How traffic to the engine is protected: `tls` (post-quantum hybrid
     /// key exchange when the server supports it), `local` (plain HTTP to this
     /// machine) or `plain` (plain HTTP over the network: readable on the way).
@@ -159,6 +165,13 @@ impl Runtime {
 
     // ----------------------------------------------------------- engines
 
+    /// The limits a run uses for an engine: its settings, narrowed by the
+    /// context size the server reported at the last health check.
+    pub async fn engine_limits(&self, e: &EngineConfig) -> EngineLimits {
+        let backend = self.health.read().await.iter().find(|h| h.id == e.id).and_then(|h| h.backend_context);
+        e.limits(backend)
+    }
+
     pub async fn engines(&self) -> EnginesFile {
         self.engines.read().await.clone()
     }
@@ -244,6 +257,8 @@ impl Runtime {
                 capacity: e.max_concurrent,
                 checked_at: Some(now()),
                 transport: engine_transport(&e.base_url).into(),
+                backend_context: None,
+                limits: None,
             };
             match self.resolve_key(&e.api_key).await {
                 Err(err) => {
@@ -251,12 +266,13 @@ impl Runtime {
                     h.detail = Some(format!("{err:#}"));
                 }
                 Ok(key) => match self.client.health(e, key.as_deref()).await {
-                    Ok(models) => {
+                    Ok(info) => {
                         h.status = "online".into();
-                        if !e.model.is_empty() && !models.is_empty() && !models.iter().any(|m| m == &e.model) {
+                        if !e.model.is_empty() && !info.models.is_empty() && !info.models.iter().any(|m| m == &e.model) {
                             h.detail = Some(format!("model {:?} not listed by the server", e.model));
                         }
-                        h.models = models;
+                        h.models = info.models;
+                        h.backend_context = info.context;
                     }
                     // Some servers don't implement /models; any HTTP answer means it's up.
                     Err(kk_llm::LlmError::Rejected(code, _)) if code == 404 || code == 405 => {
@@ -268,6 +284,9 @@ impl Runtime {
                         h.detail = Some(kk_llm::truncate(&err.to_string(), 200));
                     }
                 },
+            }
+            if e.kind == EngineKind::Chat {
+                h.limits = Some(e.limits(h.backend_context));
             }
             out.push(h);
         }

@@ -18,7 +18,7 @@
 
 use anyhow::{anyhow, Context, Result};
 use kk_core::*;
-use kk_llm::{ChatMessage, ChatRequest, ChatResponse, LlmError, StreamEvent};
+use kk_llm::{ChatMessage, ChatRequest, ChatResponse, LlmError, StreamEvent, Termination};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,10 +30,6 @@ use std::collections::BTreeSet;
 use crate::workspace::{RunCtl, StopReason, Workspace};
 use crate::Live;
 
-const MAX_TOOL_OUTPUT: usize = 60_000;
-const MAX_CHECKLIST_NUDGES: u32 = 1;
-const MAX_SELF_CHECKS: u32 = 2;
-const MAX_REVIEWS: u32 = 2;
 
 enum Exit {
     Cancelled,
@@ -101,7 +97,7 @@ fn last_final_seq(ws: &Workspace, agent_id: &str) -> Result<i64> {
     Ok(events
         .iter()
         .rev()
-        .find(|e| matches!(&e.kind, EventKind::Assistant { tool_calls, .. } if tool_calls.is_empty()))
+        .find(|e| matches!(&e.kind, EventKind::Assistant { tool_calls, cut_off: None, .. } if tool_calls.is_empty()))
         .map(|e| e.seq)
         .unwrap_or(0))
 }
@@ -201,7 +197,7 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl, mode: M
     let settings = ws.settings();
     let engine = rt.chat_engine(&settings, agent.engine.as_deref()).await?;
     let key = rt.resolve_key(&engine.api_key).await?;
-    let tctx = ToolCtx { ws: ws.clone(), agent: agent.clone(), cancel: ctl.cancel.clone(), ctl: ctl.clone() };
+    let tctx = ToolCtx { ws: ws.clone(), agent: agent.clone(), cancel: ctl.cancel.clone(), ctl: ctl.clone(), call_id: String::new() };
     let text_mode = engine.tool_call_mode == ToolCallMode::Text;
     let envs = ws.env_recipes().unwrap_or_default();
     let manifest = ws.manifest();
@@ -225,15 +221,20 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl, mode: M
         Mode::Helper { only } => only,
         Mode::Main { .. } => None,
     };
-    let ctx_window = engine.context_window.max(2048) as usize;
-    let max_out = (engine.max_output_tokens as usize).min(ctx_window / 2).max(256);
-    let budget = (ctx_window - max_out) * 85 / 100;
+    // Effective limits: the engine's settings, narrowed only by what the
+    // server itself reports (shown in Settings → Engines and the inspector).
+    let limits = rt.engine_limits(&engine).await;
+    let max_out = limits.max_output_tokens as usize;
+    let budget = (limits.prompt_budget as f32 * settings.compaction.trigger.clamp(0.3, 1.0)) as usize;
+    let control_tokens = settings.control_max_tokens.unwrap_or(limits.max_output_tokens).min(limits.max_output_tokens);
 
     let mut steps = 0u32;
     let mut nudges = 0u32;
     let mut checks = 0u32;
     let mut reviews = 0u32;
     let mut empty_replies = 0u32;
+    let mut cutoffs = 0u32;
+    let mut last_compaction: Option<usize> = None;
     let mut did_work = false;
     let mut compacted_for_overflow = false;
 
@@ -257,11 +258,23 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl, mode: M
 
         let agents = ws.agents()?;
         let hist = context::load(store, &agent.id)?;
-        let msgs = context::to_messages(&hist, &agents, text_mode);
-        if context::approx_tokens(&msgs, &system, tools_chars) > budget {
-            compact(ws, agent, &engine, key.as_deref(), ctl).await?;
+        let msgs = context::to_messages(&hist, &agents, text_mode, engine.reasoning_history);
+        let size = context::approx_tokens(&msgs, &system, tools_chars);
+        if size > budget {
+            // A compaction that does not shrink the context would loop.
+            if let Some(prev) = last_compaction {
+                if size >= prev * 97 / 100 {
+                    return exit(Exit::Paused(format!(
+                        "compaction could not make the conversation fit (still ~{size} tokens for a {budget}-token budget); \
+                         raise the engine's context_window or start a new conversation"
+                    )));
+                }
+            }
+            last_compaction = Some(size);
+            compact(ws, agent, &engine, key.as_deref(), ctl, budget).await?;
             continue;
         }
+        last_compaction = None;
         let mut messages = Vec::with_capacity(msgs.len() + 1);
         messages.push(ChatMessage::system(system.clone()));
         messages.extend(msgs);
@@ -278,22 +291,72 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl, mode: M
             Err(Abort::Fail(e)) if e.downcast_ref::<Overflow>().is_some() && !compacted_for_overflow => {
                 compacted_for_overflow = true;
                 ws.notice(Some(&agent.id), "info", "The engine reported the context is too long; compacting.");
-                compact(ws, agent, &engine, key.as_deref(), ctl).await?;
+                compact(ws, agent, &engine, key.as_deref(), ctl, budget * 3 / 4).await?;
                 continue;
             }
             Err(e) => return Err(e),
         };
         compacted_for_overflow = false;
+
+        // How did the generation end? A cut-off reply is never accepted as
+        // final, and its tool calls are never run: their arguments may be
+        // incomplete, and running half a tool call can do damage.
+        let cut_off = match &resp.termination {
+            Termination::Complete | Termination::Filtered(_) => None,
+            Termination::Length => Some("length".to_string()),
+            Termination::Incomplete(why) => Some(format!("incomplete: {why}")),
+        };
+        let dropped: Vec<String> = if cut_off.is_some() { resp.tool_calls.iter().map(|c| c.name.clone()).collect() } else { vec![] };
         ws.emit(
             Some(&agent.id),
             EventKind::Assistant {
                 content: resp.content.clone(),
                 reasoning: resp.reasoning.clone(),
-                tool_calls: resp.tool_calls.clone(),
+                tool_calls: if cut_off.is_some() { vec![] } else { resp.tool_calls.clone() },
                 usage: resp.usage.clone(),
                 engine: engine.id.clone(),
+                finish_reason: resp.finish_reason.clone(),
+                cut_off: cut_off.clone().map(|reason| CutOff { reason, dropped_calls: dropped.clone() }),
             },
         )?;
+        if let Termination::Filtered(reason) = &resp.termination {
+            return exit(Exit::Paused(format!(
+                "the engine stopped the reply with finish reason `{reason}` (backend filter or refusal); nothing in it was run"
+            )));
+        }
+        if let Some(reason) = cut_off {
+            cutoffs += 1;
+            let what = if reason == "length" {
+                format!("by the output limit ({max_out} tokens)")
+            } else {
+                format!("because the stream broke ({})", reason.trim_start_matches("incomplete: "))
+            };
+            let dropped_note = if dropped.is_empty() {
+                String::new()
+            } else {
+                format!(" It included unfinished tool call(s) ({}), which were NOT run.", dropped.join(", "))
+            };
+            if cutoffs > settings.max_continuations {
+                return exit(Exit::Paused(format!(
+                    "the model's reply was cut off {what} {cutoffs} times in a row; raise the engine's max_output_tokens, or ask for smaller steps"
+                )));
+            }
+            ws.notice(
+                Some(&agent.id),
+                "warn",
+                format!("The reply was cut off {what}.{dropped_note} Asking the model to continue ({cutoffs}/{}).", settings.max_continuations),
+            );
+            harness(
+                ws,
+                &agent.id,
+                &format!(
+                    "Your previous reply was cut off {what} before it finished.{dropped_note} Continue from where you stopped. \
+                     Re-issue any tool call in full; split large outputs (e.g. write big files in several smaller write/edit calls)."
+                ),
+            )?;
+            continue;
+        }
+        cutoffs = 0;
 
         if !resp.tool_calls.is_empty() {
             did_work = true;
@@ -319,7 +382,7 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl, mode: M
             continue;
         }
         let open: Vec<ChecklistItem> = open_items(&store.checklist(&agent.id)?).into_iter().cloned().collect();
-        if !open.is_empty() && nudges < MAX_CHECKLIST_NUDGES {
+        if !open.is_empty() && nudges < settings.checklist_reminders {
             nudges += 1;
             let list = open.iter().map(|i| format!("- {}", i.content)).collect::<Vec<_>>().join("\n");
             harness(
@@ -336,10 +399,10 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl, mode: M
             if did_work {
                 match settings.verification {
                     Verification::Off => {}
-                    Verification::SelfCheck if checks < MAX_SELF_CHECKS => {
+                    Verification::SelfCheck if checks < settings.max_self_checks => {
                         checks += 1;
                         if let Verdict::Continue { unmet, next } =
-                            self_check(ws, agent, &engine, key.as_deref(), &system, &specs, text_mode, ctl).await?
+                            self_check(ws, agent, &engine, key.as_deref(), &system, &specs, text_mode, control_tokens, ctl).await?
                         {
                             harness(
                                 ws,
@@ -349,7 +412,7 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl, mode: M
                             continue;
                         }
                     }
-                    Verification::Reviewer if reviews < MAX_REVIEWS => {
+                    Verification::Reviewer if reviews < settings.max_reviews => {
                         reviews += 1;
                         if let Some(problems) = review(ws, agent, inputs_after, &resp.content, ctl).await? {
                             harness(
@@ -441,6 +504,9 @@ async fn call_llm(
 ) -> Result<ChatResponse, Abort> {
     let rt = ws.rt.clone();
     let mut backoff = Duration::from_secs(3);
+    let wait_limit = ws.settings().engine_wait_minutes;
+    let mut offline_since: Option<std::time::Instant> = None;
+    let mut first_token_timeouts = 0u32;
     loop {
         let sem = rt.slot(engine);
         let permit = match sem.clone().try_acquire_owned() {
@@ -457,11 +523,18 @@ async fn call_llm(
         let wid = ws.id().to_string();
         let aid = agent_id.to_string();
         let rt2 = rt.clone();
+        if stream_ui {
+            rt.publish(Some(&wid), Live::Phase { agent_id: aid.clone(), phase: "waiting".into() });
+        }
         let mut on_event = move |ev: StreamEvent| {
             if !stream_ui {
                 return;
             }
             let (text, reasoning) = match ev {
+                StreamEvent::Generating => {
+                    rt2.publish(Some(&wid), Live::Phase { agent_id: aid.clone(), phase: "generating".into() });
+                    return;
+                }
                 StreamEvent::Text(t) => (Some(t), None),
                 StreamEvent::Reasoning(r) => (None, Some(r)),
             };
@@ -472,8 +545,32 @@ async fn call_llm(
         match r {
             Ok(resp) => return Ok(resp),
             Err(LlmError::Cancelled) => return exit(Exit::Cancelled),
+            Err(LlmError::FirstTokenTimeout(secs)) => {
+                // Retrying restarts prompt processing from zero, so only once.
+                first_token_timeouts += 1;
+                if first_token_timeouts > 1 {
+                    return exit(Exit::Paused(format!(
+                        "engine {} produced no output within {secs}s twice (prompt processing too slow, or the server hung); \
+                         raise its first_token_timeout_secs or check the server",
+                        engine.id
+                    )));
+                }
+                ws.notice(
+                    Some(agent_id),
+                    "warn",
+                    format!("Engine {} produced no output within {secs}s; retrying once.", engine.id),
+                );
+            }
             Err(LlmError::Unreachable(msg)) => {
                 tracing::warn!("engine {} unreachable: {msg}", engine.id);
+                let since = *offline_since.get_or_insert_with(std::time::Instant::now);
+                if wait_limit > 0 && since.elapsed() > Duration::from_secs(wait_limit as u64 * 60) {
+                    return exit(Exit::Paused(format!(
+                        "engine {} has been unreachable for over {wait_limit} minute(s): {}",
+                        engine.id,
+                        kk_llm::truncate(&msg, 200)
+                    )));
+                }
                 ws.set_run_state(agent_id, RunState::WaitingEngine { engine: engine.id.clone(), reason: kk_llm::truncate(&msg, 200) });
                 tokio::select! {
                     _ = tokio::time::sleep(backoff) => {}
@@ -490,6 +587,7 @@ async fn call_llm(
 }
 
 async fn execute_tool(ws: &Arc<Workspace>, ctx: &ToolCtx, tools: &[Arc<dyn Tool>], call: &ToolCall) -> Result<(String, bool), Abort> {
+    let ctx = &ToolCtx { call_id: call.id.clone(), ..ctx.clone() };
     let Some(tool) = tools.iter().find(|t| t.name() == call.name) else {
         let names = tools.iter().map(|t| t.name()).collect::<Vec<_>>().join(", ");
         return Ok((format!("Unknown tool `{}`. Available tools: {names}", call.name), true));
@@ -530,17 +628,31 @@ async fn execute_tool(ws: &Arc<Workspace>, ctx: &ToolCtx, tools: &[Arc<dyn Tool>
         r = fut => r,
         _ = ctx.cancel.cancelled() => return exit(Exit::Cancelled),
     };
+    let limit = ws.settings().tool_output_limit.max(2000) as usize;
     Ok(match r {
-        Ok(out) => (cap(&format!("{preface}{out}")), false),
-        Err(e) => (cap(&format!("{preface}Error: {e:#}")), true),
+        Ok(out) => (cap(ctx, &format!("{preface}{out}"), limit), false),
+        Err(e) => (cap(ctx, &format!("{preface}Error: {e:#}"), limit), true),
     })
 }
 
-fn cap(s: &str) -> String {
-    if s.len() <= MAX_TOOL_OUTPUT {
+/// Keep a tool result within the context budget. Longer results are saved
+/// in full under `/outputs`, and the agent is told how to page through them.
+fn cap(ctx: &ToolCtx, s: &str, limit: usize) -> String {
+    if s.len() <= limit {
         return s.to_string();
     }
-    kk_env::cap_output(s.as_bytes(), MAX_TOOL_OUTPUT)
+    let path = ctx.output_path("txt");
+    let saved = std::fs::create_dir_all(ctx.ws.outputs_dir()).and_then(|_| std::fs::write(&path, s)).is_ok();
+    ctx.ws.prune_outputs();
+    let mut out = kk_env::cap_output(s.as_bytes(), limit);
+    if saved {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        out.push_str(&format!(
+            "\n[KodoKuru] The full result ({} bytes) is saved: read_file path=/outputs/{name} (use offset/limit to page).",
+            s.len()
+        ));
+    }
+    out
 }
 
 enum Verdict {
@@ -559,27 +671,23 @@ async fn self_check(
     system: &str,
     specs: &[kk_llm::ToolSpec],
     text_mode: bool,
+    max_tokens: u32,
     ctl: &RunCtl,
 ) -> Result<Verdict, Abort> {
     let agents = ws.agents()?;
     let hist = context::load(ws.store(), &agent.id)?;
     let mut messages = vec![ChatMessage::system(system.to_string())];
-    messages.extend(context::to_messages(&hist, &agents, text_mode));
+    messages.extend(context::to_messages(&hist, &agents, text_mode, engine.reasoning_history));
     messages.push(ChatMessage::user(prompt::COMPLETION_CHECK));
-    let req = ChatRequest {
-        messages,
-        tools: specs.to_vec(),
-        max_tokens: Some(1024),
-        temperature: Some(0.0),
-        reasoning_effort: None,
-        json_mode: false,
-    };
+    // The engine's own sampling settings, and a full output budget:
+    // reasoning models think before they answer.
+    let req = ChatRequest { messages, tools: specs.to_vec(), max_tokens: Some(max_tokens), temperature: None, reasoning_effort: None, json_mode: false };
     let resp = match call_llm(ws, &agent.id, engine, key, &req, ctl, false).await {
         Ok(r) => r,
         Err(Abort::Fail(e)) if e.downcast_ref::<Overflow>().is_some() => return Ok(Verdict::Unknown),
         Err(e) => return Err(e),
     };
-    let v = parse_verdict(&resp);
+    let v = if resp.termination == Termination::Complete { parse_verdict(&resp) } else { Verdict::Unknown };
     let label = match &v {
         Verdict::Complete => "COMPLETE".to_string(),
         Verdict::NeedsInput => "NEEDS_INPUT".to_string(),
@@ -624,51 +732,121 @@ fn parse_verdict(resp: &ChatResponse) -> Verdict {
     }
 }
 
-/// Summarise older history so the conversation fits the context window.
-async fn compact(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, key: Option<&str>, ctl: &RunCtl) -> Result<(), Abort> {
+/// Make the conversation fit the prompt budget, losing as little as
+/// possible:
+///
+/// 1. **Trim** (lossless): large tool outputs older than the recent window
+///    become references the agent can read back with `recall`.
+/// 2. **Summarise** the older part, chunk by chunk so nothing is skipped
+///    unread. The user's own messages are carried verbatim next to the
+///    summary, and every original stays in the event log (`recall`).
+///
+/// A summary cut off by the output limit is retried once more compactly,
+/// then reported; it is never used silently.
+async fn compact(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, key: Option<&str>, ctl: &RunCtl, budget: usize) -> Result<(), Abort> {
+    let settings = ws.settings();
+    let limits = ws.rt.engine_limits(engine).await;
     let hist = context::load(ws.store(), &agent.id)?;
-    let ctx_chars = engine.context_window as usize * 7 / 2;
-    let cut = context::choose_cut(&hist.events, ctx_chars / 4).filter(|c| *c > 0);
-    let Some(cut) = cut else {
-        return Err(Abort::Fail(anyhow!("the conversation cannot be compacted further (a single message is larger than the context window)")));
+    let keep_chars = (budget as f32 * settings.compaction.keep_recent.clamp(0.05, 0.8) * 3.5) as usize;
+    let Some(cut) = context::choose_cut(&hist.events, keep_chars).filter(|c| *c > 0) else {
+        return exit(Exit::Paused(
+            "the conversation cannot be compacted further: the most recent exchange alone is larger than the context budget. \
+             Raise the engine's context_window (if the model allows), or start a new conversation"
+                .into(),
+        ));
     };
-    ws.notice(Some(&agent.id), "info", "Compacting older context into a summary…");
+    let cut_seq = hist.events[cut - 1].seq;
+
+    // Stage 1: lossless trim.
+    let trimmable = hist.events[..cut].iter().any(|e| {
+        e.seq > hist.elide_upto && matches!(&e.kind, EventKind::ToolResult { output, .. } if output.len() > context::ELIDE_OVER)
+    });
+    if trimmable {
+        ws.emit(Some(&agent.id), EventKind::ContextTrim { elide_upto: cut_seq })?;
+        ws.notice(
+            Some(&agent.id),
+            "info",
+            "Context is full: older tool outputs were moved out of the prompt. Nothing was deleted; the agent can read them back with recall.",
+        );
+        return Ok(());
+    }
+
+    // Stage 2: summarise the older part, in chunks that fit the engine.
+    ws.notice(Some(&agent.id), "info", "Compacting older context into a summary (originals are kept and can be recalled)…");
     let agents = ws.agents()?;
-    let mut transcript = context::render_plain(&hist.events[..cut], &agents, 2000);
-    let room = ctx_chars * 55 / 100;
-    if transcript.len() > room {
-        let mut start = transcript.len() - room;
-        while !transcript.is_char_boundary(start) {
-            start += 1;
+    let room = (limits.prompt_budget as usize * 7 / 2) * 55 / 100;
+    let per_tool = (room / 10).max(2000);
+    let mut chunks: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for e in &hist.events[..cut] {
+        let r = context::render_plain(std::slice::from_ref(e), &agents, per_tool);
+        if !cur.is_empty() && cur.len() + r.len() > room {
+            chunks.push(std::mem::take(&mut cur));
         }
-        transcript = format!("[… earliest part omitted …]\n{}", &transcript[start..]);
+        cur.push_str(&r);
     }
-    let mut user = String::new();
-    if let Some(s) = &hist.summary {
-        user.push_str(&format!("## Earlier summary\n{s}\n\n"));
+    if !cur.is_empty() {
+        chunks.push(cur);
     }
-    user.push_str(&format!("## Conversation to summarise\n{transcript}\n\n{}", prompt::COMPACTION));
-    let req = ChatRequest {
-        messages: vec![
-            ChatMessage::system(format!(
-                "You maintain the working memory of {}, an agent in KodoKuru. You write precise, complete summaries.",
-                agent.name
-            )),
-            ChatMessage::user(user),
-        ],
-        tools: vec![],
-        max_tokens: Some(engine.max_output_tokens.min(4096)),
-        temperature: Some(0.2),
-        reasoning_effort: None,
-        json_mode: false,
-    };
-    let resp = call_llm(ws, &agent.id, engine, key, &req, ctl, false).await?;
-    let summary = resp.content.trim();
-    if summary.is_empty() {
-        return Err(Abort::Fail(anyhow!("compaction produced an empty summary")));
+    let max_tokens = settings.compaction.summary_max_tokens.unwrap_or(limits.max_output_tokens).min(limits.max_output_tokens);
+    let mut summary = hist.summary.clone();
+    let n = chunks.len();
+    for (i, chunk) in chunks.iter().enumerate() {
+        summary = Some(summarize(ws, agent, engine, key, ctl, summary.as_deref(), chunk, i + 1, n, max_tokens).await?);
     }
-    ws.emit(Some(&agent.id), EventKind::Compaction { summary: summary.to_string(), upto_seq: hist.events[cut - 1].seq })?;
+    let summary = summary.unwrap_or_default();
+    ws.emit(Some(&agent.id), EventKind::Compaction { summary, upto_seq: cut_seq })?;
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn summarize(
+    ws: &Arc<Workspace>,
+    agent: &AgentInfo,
+    engine: &EngineConfig,
+    key: Option<&str>,
+    ctl: &RunCtl,
+    previous: Option<&str>,
+    chunk: &str,
+    part: usize,
+    parts: usize,
+    max_tokens: u32,
+) -> Result<String, Abort> {
+    let mut user = String::new();
+    if let Some(s) = previous {
+        user.push_str(&format!("## Summary so far\n{s}\n\n"));
+    }
+    let of = if parts > 1 { format!(" (part {part} of {parts})") } else { String::new() };
+    user.push_str(&format!("## Conversation to add to the summary{of}\n{chunk}\n\n{}", prompt::COMPACTION));
+    let system = format!("You maintain the working memory of {}, an agent in KodoKuru. You write precise, complete summaries.", agent.name);
+    for attempt in 0..2 {
+        let mut text = user.clone();
+        if attempt == 1 {
+            text.push_str("\n\nYour previous summary was cut off by the output limit. Write a more compact one: keep every requirement, decision, piece of evidence and open item, with #references; drop narration.");
+        }
+        let req = ChatRequest {
+            messages: vec![ChatMessage::system(system.clone()), ChatMessage::user(text)],
+            tools: vec![],
+            max_tokens: Some(max_tokens),
+            temperature: None,
+            reasoning_effort: None,
+            json_mode: false,
+        };
+        let resp = call_llm(ws, &agent.id, engine, key, &req, ctl, false).await?;
+        let summary = resp.content.trim().to_string();
+        match resp.termination {
+            Termination::Complete if !summary.is_empty() => return Ok(summary),
+            Termination::Complete => return Err(Abort::Fail(anyhow!("compaction produced an empty summary"))),
+            Termination::Length | Termination::Incomplete(_) => continue,
+            Termination::Filtered(r) => {
+                return exit(Exit::Paused(format!("the engine stopped the compaction summary (finish reason `{r}`)")))
+            }
+        }
+    }
+    exit(Exit::Paused(format!(
+        "the compaction summary was cut off twice by the output limit ({max_tokens} tokens); raise compaction.summary_max_tokens \
+         or the engine's max_output_tokens"
+    )))
 }
 
 /// Independent review: a fresh helper with the reviewer skill and

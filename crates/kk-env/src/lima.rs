@@ -25,7 +25,7 @@ use tokio::process::Command;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use crate::{host::run_process, parse_gib, EnvContext, EnvStatus, Environment, ExecOutput};
+use crate::{host::run_process, host::run_process_with, parse_gib, EnvContext, EnvStatus, Environment, ExecOutput, OutputOpts};
 
 /// Lima release installed automatically when none is found.
 pub const LIMA_VERSION: &str = "2.2.1";
@@ -320,7 +320,7 @@ impl Environment for LimaEnv {
         Ok(())
     }
 
-    async fn exec(&self, command: &str, cwd: &str, timeout: Duration, cancel: &CancellationToken) -> Result<ExecOutput> {
+    async fn exec_with(&self, command: &str, cwd: &str, timeout: Duration, cancel: &CancellationToken, out: &OutputOpts) -> Result<ExecOutput> {
         if self.instance_status().await?.as_deref() != Some("Running") {
             bail!(
                 "environment {:?} is not running; start it with env_start first",
@@ -335,7 +335,7 @@ impl Environment for LimaEnv {
         c.args(["shell", "--workdir", &workdir, &self.instance, "--"])
             .args(["timeout", "--kill-after=5", &secs.to_string(), "bash", "-lc", command]);
         // Outer timeout is a safety net in case the guest hangs.
-        run_process(c, timeout + Duration::from_secs(15), cancel).await
+        run_process_with(c, timeout + Duration::from_secs(15), cancel, out).await
     }
 }
 

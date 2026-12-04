@@ -157,6 +157,14 @@ impl Store {
         rows.map(|r| decode(r?)).collect()
     }
 
+    /// One event by its sequence number.
+    pub fn event(&self, seq: i64) -> Result<Option<Event>> {
+        let conn = self.conn();
+        let mut st = conn.prepare("SELECT seq, ts, agent_id, visibility, data FROM events WHERE seq = ?1")?;
+        let mut rows = st.query_map(params![seq], row_to_event)?;
+        rows.next().map(|r| decode(r?)).transpose()
+    }
+
     /// Events of one agent's timeline after `seq`.
     pub fn agent_events(&self, agent_id: &str, after_seq: i64) -> Result<Vec<Event>> {
         let conn = self.conn();

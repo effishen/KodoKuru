@@ -97,7 +97,24 @@ impl Tool for RunCommand {
             _ => {}
         }
         let timeout = Duration::from_secs(opt_u(&a, "timeout_secs").unwrap_or(120).clamp(1, 3600));
-        let out = env.exec(command, opt_s(&a, "cwd").unwrap_or(""), timeout, &ctx.cancel).await?;
-        Ok(out.render())
+        // Output limits follow the workspace setting; anything longer is
+        // saved whole under /outputs for paging.
+        let limit = ctx.ws.settings().tool_output_limit.max(4000) as usize;
+        let opts = kk_env::OutputOpts {
+            max_stdout: limit * 2 / 3,
+            max_stderr: limit / 3,
+            save_to: Some(ctx.output_path("log")),
+        };
+        let out = env.exec_with(command, opt_s(&a, "cwd").unwrap_or(""), timeout, &ctx.cancel, &opts).await?;
+        let mut text = out.render();
+        for (label, p, n) in [("stdout", &out.full_stdout, out.stdout_bytes), ("stderr", &out.full_stderr, out.stderr_bytes)] {
+            if let Some(p) = p {
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let note = if n > kk_env::SAVE_CAP { format!(" (first {} MiB of {n} bytes)", kk_env::SAVE_CAP >> 20) } else { String::new() };
+                text.push_str(&format!("\n[KodoKuru] Full {label}{note} saved: read_file path=/outputs/{name}"));
+            }
+        }
+        ctx.ws.prune_outputs();
+        Ok(text)
     }
 }

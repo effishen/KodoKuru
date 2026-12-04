@@ -10,7 +10,6 @@ use std::sync::Arc;
 use super::{opt_b, opt_s, opt_u, s, Tool, ToolCtx};
 
 const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", ".venv", "__pycache__", "dist", "build"];
-const MAX_READ_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn tools() -> Vec<Arc<dyn Tool>> {
     vec![
@@ -24,34 +23,45 @@ pub fn tools() -> Vec<Arc<dyn Tool>> {
     ]
 }
 
-/// `/inputs/x` → Some("x")
-fn inputs_rel(p: &str) -> Option<&str> {
+/// Read-only roots: `/inputs` (the user's material) and `/outputs` (full
+/// tool output that was too long for the context).
+fn readonly_root<'a>(ctx: &ToolCtx, p: &'a str) -> Option<(&'static str, std::path::PathBuf, &'a str)> {
     let p = p.trim();
-    p.strip_prefix("/inputs/").or(if p == "/inputs" || p == "/inputs/" { Some("") } else { None })
+    for (name, dir) in [("/inputs", ctx.ws.inputs_dir()), ("/outputs", ctx.ws.outputs_dir())] {
+        if p == name || p == format!("{name}/") {
+            return Some((name, dir, ""));
+        }
+        if let Some(r) = p.strip_prefix(name).and_then(|r| r.strip_prefix('/')) {
+            return Some((name, dir, r));
+        }
+    }
+    None
 }
 
 /// A path the agent may change: inside the workspace files only.
 fn resolve(ctx: &ToolCtx, p: &str) -> Result<std::path::PathBuf> {
-    if inputs_rel(p).is_some() {
-        bail!("/inputs is read-only; write your results under the workspace files instead");
+    if let Some((name, _, _)) = readonly_root(ctx, p) {
+        bail!("{name} is read-only; write your results under the workspace files instead");
     }
     kk_store::resolve_in(&ctx.ws.files_dir(), p)
 }
 
-/// A path the agent may read: workspace files, or `/inputs/...`.
+/// A path the agent may read: workspace files, `/inputs/...` or `/outputs/...`.
 fn resolve_read(ctx: &ToolCtx, p: &str) -> Result<std::path::PathBuf> {
-    match inputs_rel(p) {
-        Some(r) => kk_store::resolve_in(&ctx.ws.inputs_dir(), r),
+    match readonly_root(ctx, p) {
+        Some((_, dir, r)) => kk_store::resolve_in(&dir, r),
         None => kk_store::resolve_in(&ctx.ws.files_dir(), p),
     }
 }
 
 /// Path as the agent should write it back: relative for files, `/inputs/…`
-/// for inputs.
+/// or `/outputs/…` for the read-only roots.
 fn display(ctx: &ToolCtx, p: &std::path::Path) -> String {
-    let inputs = ctx.ws.inputs_dir().canonicalize().unwrap_or_else(|_| ctx.ws.inputs_dir());
-    if let Ok(r) = p.strip_prefix(&inputs) {
-        return format!("/inputs/{}", r.to_string_lossy()).trim_end_matches('/').to_string();
+    for (name, dir) in [("/inputs", ctx.ws.inputs_dir()), ("/outputs", ctx.ws.outputs_dir())] {
+        let dir = dir.canonicalize().unwrap_or(dir);
+        if let Ok(r) = p.strip_prefix(&dir) {
+            return format!("{name}/{}", r.to_string_lossy()).trim_end_matches('/').to_string();
+        }
     }
     rel(ctx, p)
 }
@@ -137,13 +147,15 @@ impl Tool for ReadFile {
         "fs"
     }
     fn description(&self) -> String {
-        "Read a text file with line numbers. Use offset/limit to page through large files.".into()
+        "Read a text file with line numbers, any size: use offset/limit to page through it (the result says which lines you got and whether more follow). For files with very long lines (minified, logs, dumps) use byte_offset/byte_limit instead. Also reads /inputs/... and /outputs/... (full output of earlier long commands).".into()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "required": ["path"], "properties": {
             "path": {"type": "string"},
             "offset": {"type": "integer", "description": "First line to show, 1-based (default 1)"},
-            "limit": {"type": "integer", "description": "Max lines (default 400, max 2000)"}
+            "limit": {"type": "integer", "description": "Max lines (default 400, max 4000)"},
+            "byte_offset": {"type": "integer", "description": "Read raw text from this byte position instead of by lines"},
+            "byte_limit": {"type": "integer", "description": "Bytes to read in byte mode (default 20000)"}
         }})
     }
     async fn run(&self, ctx: &ToolCtx, a: Value) -> Result<String> {
@@ -153,35 +165,106 @@ impl Tool for ReadFile {
         if meta.is_dir() {
             bail!("{path} is a folder; use list_files");
         }
-        let mut f = std::fs::File::open(&p)?;
+        let budget = (ctx.ws.settings().tool_output_limit as usize).max(4000) * 9 / 10;
+        let size = meta.len();
+        let a2 = a.clone();
+        let path2 = path.to_string();
+        tokio::task::spawn_blocking(move || read_paged(&p, &path2, size, &a2, budget)).await?
+    }
+}
+
+/// Line or byte window of a file, streamed (no size limit), with exact
+/// position information so nothing is silently skipped.
+fn read_paged(p: &std::path::Path, path: &str, size: u64, a: &Value, budget: usize) -> Result<String> {
+    use std::io::{BufRead, Read, Seek};
+    let mut f = std::io::BufReader::with_capacity(256 * 1024, std::fs::File::open(p)?);
+    let mut head = vec![0u8; 8192.min(size as usize)];
+    f.read_exact(&mut head)?;
+    if head.contains(&0) {
+        bail!("{path} looks binary ({size} bytes); inspect it with shell tools (file, xxd, strings)");
+    }
+    f.rewind()?;
+    if let Some(bo) = opt_u(a, "byte_offset") {
+        let want = opt_u(a, "byte_limit").unwrap_or(20_000).clamp(1, budget as u64);
+        anyhow::ensure!(bo < size.max(1), "byte_offset {bo} is past the end ({size} bytes)");
+        f.seek(std::io::SeekFrom::Start(bo))?;
         let mut buf = Vec::new();
-        use std::io::Read;
-        (&mut f).take(MAX_READ_BYTES as u64).read_to_end(&mut buf)?;
-        if buf.iter().take(8192).any(|b| *b == 0) {
-            bail!("{path} looks binary ({} bytes); inspect it with shell tools (file, xxd, strings)", meta.len());
+        f.take(want).read_to_end(&mut buf)?;
+        let end = bo + buf.len() as u64;
+        let mut out = String::from_utf8_lossy(&buf).into_owned();
+        out.push_str(&if end < size {
+            format!("\n… bytes {bo}-{end} of {size}; next: byte_offset={end}")
+        } else {
+            format!("\n… bytes {bo}-{end} of {size} [end of file]")
+        });
+        return Ok(out);
+    }
+    const LINE_CHARS: usize = 2000;
+    let offset = opt_u(a, "offset").unwrap_or(1).max(1);
+    let limit = opt_u(a, "limit").unwrap_or(400).clamp(1, 4000);
+    let mut out = String::new();
+    let mut line_no = 0u64;
+    let mut pos = 0u64;
+    let mut last_shown = 0u64;
+    let mut cut_lines = 0u32;
+    let mut stopped_for_budget = false;
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let n = f.read_until(b'\n', &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        line_no += 1;
+        let start = pos;
+        pos += n as u64;
+        if line_no < offset {
+            continue;
+        }
+        if line_no >= offset + limit || stopped_for_budget {
+            // Past the window: just keep counting so the total is exact,
+            // unless the file is huge (then report position instead).
+            if size > 512 * 1024 * 1024 {
+                line_no -= 1;
+                pos = start;
+                break;
+            }
+            continue;
         }
         let text = String::from_utf8_lossy(&buf);
-        let offset = opt_u(&a, "offset").unwrap_or(1).max(1) as usize;
-        let limit = opt_u(&a, "limit").unwrap_or(400).clamp(1, 2000) as usize;
-        let lines: Vec<&str> = text.lines().collect();
-        let total = lines.len();
-        if total == 0 {
-            return Ok(format!("{path} is empty"));
+        let text = text.trim_end_matches(['\n', '\r']);
+        let shown = if text.chars().count() > LINE_CHARS {
+            cut_lines += 1;
+            format!("{}… [line has {} chars; read it whole with byte_offset={start}]", text.chars().take(LINE_CHARS).collect::<String>(), text.chars().count())
+        } else {
+            text.to_string()
+        };
+        let entry = format!("{line_no:>6}│ {shown}\n");
+        if out.len() + entry.len() > budget && last_shown > 0 {
+            stopped_for_budget = true;
+            continue;
         }
-        if offset > total {
-            bail!("offset {offset} is past the end ({total} lines)");
-        }
-        let end = (offset - 1 + limit).min(total);
-        let mut out = String::new();
-        for (i, l) in lines[offset - 1..end].iter().enumerate() {
-            let l = if l.len() > 2000 { kk_llm::truncate(l, 2000) } else { l.to_string() };
-            out.push_str(&format!("{:>5}│ {l}\n", offset + i));
-        }
-        if end < total || meta.len() as usize > MAX_READ_BYTES {
-            out.push_str(&format!("… showing lines {offset}-{end} of {total}; use offset to read more\n"));
-        }
-        Ok(out)
+        out.push_str(&entry);
+        last_shown = line_no;
     }
+    if line_no == 0 {
+        return Ok(format!("{path} is empty"));
+    }
+    anyhow::ensure!(offset <= line_no, "offset {offset} is past the end ({line_no} lines)");
+    let total = if pos < size { format!("{line_no}+ (stopped counting at byte {pos} of {size})") } else { line_no.to_string() };
+    if last_shown < line_no || pos < size {
+        out.push_str(&format!("… lines {offset}-{last_shown} of {total}; next: offset={}", last_shown + 1));
+        if stopped_for_budget {
+            out.push_str(" (stopped early to fit the output budget)");
+        }
+    } else {
+        out.push_str(&format!("… lines {offset}-{last_shown} of {total} [end of file]"));
+    }
+    if cut_lines > 0 {
+        out.push_str(&format!("; {cut_lines} long line(s) shortened"));
+    }
+    out.push('\n');
+    Ok(out)
 }
 
 struct WriteFile;

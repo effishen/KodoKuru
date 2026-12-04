@@ -12,9 +12,8 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
-use crate::{cap_output, EnvStatus, Environment, ExecOutput};
+use crate::{Capture, EnvStatus, Environment, ExecOutput, OutputOpts};
 
-pub const MAX_OUTPUT: usize = 48 * 1024;
 
 pub struct HostEnv {
     recipe: EnvRecipe,
@@ -29,7 +28,13 @@ impl HostEnv {
 
 /// Run a command in its own process group; kill the whole group on timeout
 /// or cancellation so background children don't linger.
-pub async fn run_process(mut cmd: Command, timeout: Duration, cancel: &CancellationToken) -> Result<ExecOutput> {
+pub async fn run_process(cmd: Command, timeout: Duration, cancel: &CancellationToken) -> Result<ExecOutput> {
+    run_process_with(cmd, timeout, cancel, &OutputOpts::default()).await
+}
+
+/// [`run_process`] with output limits; output is read in chunks so memory
+/// stays bounded however much a command prints.
+pub async fn run_process_with(mut cmd: Command, timeout: Duration, cancel: &CancellationToken, opts: &OutputOpts) -> Result<ExecOutput> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
     unsafe {
@@ -43,15 +48,28 @@ pub async fn run_process(mut cmd: Command, timeout: Duration, cancel: &Cancellat
     let pid = child.id();
     let mut out = child.stdout.take().unwrap();
     let mut err = child.stderr.take().unwrap();
+    let save = |ext: &str| opts.save_to.as_ref().map(|p| p.with_extension(ext));
+    let mut cap_out = Capture::new(opts.max_stdout, save("stdout.txt"));
+    let mut cap_err = Capture::new(opts.max_stderr, save("stderr.txt"));
     let read_out = tokio::spawn(async move {
-        let mut b = Vec::new();
-        let _ = out.read_to_end(&mut b).await;
-        b
+        let mut b = vec![0u8; 64 * 1024];
+        while let Ok(n) = out.read(&mut b).await {
+            if n == 0 {
+                break;
+            }
+            cap_out.push(&b[..n]);
+        }
+        cap_out
     });
     let read_err = tokio::spawn(async move {
-        let mut b = Vec::new();
-        let _ = err.read_to_end(&mut b).await;
-        b
+        let mut b = vec![0u8; 64 * 1024];
+        while let Ok(n) = err.read(&mut b).await {
+            if n == 0 {
+                break;
+            }
+            cap_err.push(&b[..n]);
+        }
+        cap_err
     });
     let kill_group = |pid: Option<u32>| {
         if let Some(p) = pid {
@@ -67,14 +85,19 @@ pub async fn run_process(mut cmd: Command, timeout: Duration, cancel: &Cancellat
     };
     // Background children may keep pipes open; don't wait forever for EOF.
     let grace = Duration::from_secs(2);
-    let stdout = tokio::time::timeout(grace, read_out).await.ok().and_then(|r| r.ok()).unwrap_or_default();
-    let stderr = tokio::time::timeout(grace, read_err).await.ok().and_then(|r| r.ok()).unwrap_or_default();
+    let fin = |c: Option<Capture>| c.map(Capture::finish).unwrap_or_default();
+    let (stdout, stdout_bytes, full_stdout) = fin(tokio::time::timeout(grace, read_out).await.ok().and_then(|r| r.ok()));
+    let (stderr, stderr_bytes, full_stderr) = fin(tokio::time::timeout(grace, read_err).await.ok().and_then(|r| r.ok()));
     Ok(ExecOutput {
         exit_code: status.and_then(|s| s.code()),
-        stdout: cap_output(&stdout, MAX_OUTPUT),
-        stderr: cap_output(&stderr, MAX_OUTPUT / 2),
+        stdout,
+        stderr,
         timed_out,
         duration_ms: started.elapsed().as_millis() as u64,
+        stdout_bytes,
+        stderr_bytes,
+        full_stdout,
+        full_stderr,
     })
 }
 
@@ -101,12 +124,12 @@ impl Environment for HostEnv {
     async fn destroy(&self) -> Result<()> {
         Ok(())
     }
-    async fn exec(&self, command: &str, cwd: &str, timeout: Duration, cancel: &CancellationToken) -> Result<ExecOutput> {
+    async fn exec_with(&self, command: &str, cwd: &str, timeout: Duration, cancel: &CancellationToken, out: &OutputOpts) -> Result<ExecOutput> {
         let dir = kk_store_resolve(&self.files_dir, cwd)?;
         std::fs::create_dir_all(&dir)?;
         let mut cmd = Command::new("bash");
         cmd.arg("-c").arg(command).current_dir(&dir).env("WORKSPACE", &self.files_dir);
-        run_process(cmd, timeout, cancel).await
+        run_process_with(cmd, timeout, cancel, out).await
     }
 }
 

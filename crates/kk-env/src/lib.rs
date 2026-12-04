@@ -31,13 +31,105 @@ pub enum EnvStatus {
     Broken { message: String },
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Default)]
 pub struct ExecOutput {
     pub exit_code: Option<i32>,
+    /// Head and tail of stdout when it is longer than the limit.
     pub stdout: String,
     pub stderr: String,
     pub timed_out: bool,
     pub duration_ms: u64,
+    /// Total bytes the command wrote.
+    pub stdout_bytes: u64,
+    pub stderr_bytes: u64,
+    /// Where the complete output was saved, when it was longer than the
+    /// limit and saving was asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_stdout: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_stderr: Option<PathBuf>,
+}
+
+/// How much command output to keep in memory, and where to save all of it.
+#[derive(Debug, Clone)]
+pub struct OutputOpts {
+    pub max_stdout: usize,
+    pub max_stderr: usize,
+    /// Path prefix for complete output (`<prefix>.stdout.txt`, …). Files are
+    /// kept only when the output was longer than the limits.
+    pub save_to: Option<PathBuf>,
+}
+
+impl Default for OutputOpts {
+    fn default() -> Self {
+        Self { max_stdout: 48 * 1024, max_stderr: 24 * 1024, save_to: None }
+    }
+}
+
+/// Most bytes of one stream saved to disk.
+pub const SAVE_CAP: u64 = 256 * 1024 * 1024;
+
+/// Bounded capture of one output stream: the head and a rolling tail stay in
+/// memory; everything (up to [`SAVE_CAP`]) goes to a file if asked.
+pub struct Capture {
+    max: usize,
+    head: Vec<u8>,
+    tail: std::collections::VecDeque<u8>,
+    total: u64,
+    file: Option<(PathBuf, std::fs::File)>,
+}
+
+impl Capture {
+    pub fn new(max: usize, save: Option<PathBuf>) -> Self {
+        let file = save.and_then(|p| {
+            if let Some(d) = p.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            std::fs::File::create(&p).ok().map(|f| (p, f))
+        });
+        Self { max: max.max(64), head: Vec::new(), tail: Default::default(), total: 0, file }
+    }
+
+    pub fn push(&mut self, chunk: &[u8]) {
+        use std::io::Write;
+        if let Some((_, f)) = &mut self.file {
+            let room = SAVE_CAP.saturating_sub(self.total);
+            let n = (chunk.len() as u64).min(room) as usize;
+            if n > 0 {
+                let _ = f.write_all(&chunk[..n]);
+            }
+        }
+        self.total += chunk.len() as u64;
+        let half = self.max / 2;
+        let take = half.saturating_sub(self.head.len()).min(chunk.len());
+        self.head.extend_from_slice(&chunk[..take]);
+        for b in &chunk[take..] {
+            self.tail.push_back(*b);
+            if self.tail.len() > self.max - half {
+                self.tail.pop_front();
+            }
+        }
+    }
+
+    /// (text for the model, total bytes, saved file if the output was cut)
+    pub fn finish(self) -> (String, u64, Option<PathBuf>) {
+        let tail: Vec<u8> = self.tail.into_iter().collect();
+        if self.total as usize <= self.max {
+            if let Some((p, _)) = self.file {
+                let _ = std::fs::remove_file(p);
+            }
+            let mut all = self.head;
+            all.extend_from_slice(&tail);
+            return (String::from_utf8_lossy(&all).into_owned(), self.total, None);
+        }
+        let omitted = self.total - self.head.len() as u64 - tail.len() as u64;
+        let text = format!(
+            "{}\n… [{omitted} bytes omitted] …\n{}",
+            String::from_utf8_lossy(&self.head),
+            String::from_utf8_lossy(&tail)
+        );
+        (text, self.total, self.file.map(|(p, _)| p))
+    }
 }
 
 impl ExecOutput {
@@ -79,7 +171,11 @@ pub trait Environment: Send + Sync {
     /// Delete the VM so the next start rebuilds it from the recipe.
     async fn destroy(&self) -> Result<()>;
     /// Run a shell command. `cwd` is relative to the workspace files.
-    async fn exec(&self, command: &str, cwd: &str, timeout: Duration, cancel: &CancellationToken) -> Result<ExecOutput>;
+    async fn exec(&self, command: &str, cwd: &str, timeout: Duration, cancel: &CancellationToken) -> Result<ExecOutput> {
+        self.exec_with(command, cwd, timeout, cancel, &OutputOpts::default()).await
+    }
+    /// [`exec`](Self::exec) with explicit output limits and saving.
+    async fn exec_with(&self, command: &str, cwd: &str, timeout: Duration, cancel: &CancellationToken, out: &OutputOpts) -> Result<ExecOutput>;
 }
 
 pub struct NoneEnv {
@@ -109,7 +205,7 @@ impl Environment for NoneEnv {
     async fn destroy(&self) -> Result<()> {
         Ok(())
     }
-    async fn exec(&self, _: &str, _: &str, _: Duration, _: &CancellationToken) -> Result<ExecOutput> {
+    async fn exec_with(&self, _: &str, _: &str, _: Duration, _: &CancellationToken, _: &OutputOpts) -> Result<ExecOutput> {
         anyhow::bail!(
             "environment {:?} has no command execution (kind = none); use file tools, or ask for a VM environment",
             self.recipe.name
@@ -215,5 +311,26 @@ mod tests {
         assert_eq!(parse_gib("512MiB"), Some(0.5));
         assert_eq!(parse_gib("4"), Some(4.0));
         assert_eq!(parse_gib("lots"), None);
+    }
+
+    #[test]
+    fn capture_is_bounded_and_saves_everything() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut c = Capture::new(100, Some(tmp.path().join("o.stdout.txt")));
+        let line = b"0123456789\n";
+        for _ in 0..10_000 {
+            c.push(line);
+        }
+        let (text, total, saved) = c.finish();
+        assert_eq!(total, 110_000);
+        assert!(text.len() < 200 && text.contains("bytes omitted"));
+        let saved = saved.expect("full output kept");
+        assert_eq!(std::fs::metadata(&saved).unwrap().len(), 110_000);
+        // Short output: returned whole, no file left behind.
+        let mut c = Capture::new(100, Some(tmp.path().join("p.stdout.txt")));
+        c.push(b"short");
+        let (text, _, saved) = c.finish();
+        assert_eq!(text, "short");
+        assert!(saved.is_none() && !tmp.path().join("p.stdout.txt").exists());
     }
 }
