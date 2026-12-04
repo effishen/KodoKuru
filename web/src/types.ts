@@ -82,6 +82,8 @@ type EventBody =
       tool_calls: ToolCall[];
       usage?: { prompt_tokens: number; completion_tokens: number; elapsed_ms: number } | null;
       engine: string;
+      finish_reason?: string | null;
+      cut_off?: { reason: string; dropped_calls: string[] } | null;
     }
   | { type: "tool_result"; call_id: string; name: string; output: string; is_error: boolean }
   | { type: "checklist"; items: ChecklistItem[] }
@@ -92,7 +94,78 @@ type EventBody =
   | { type: "compaction"; summary: string; upto_seq: number }
   | { type: "state_set"; key: string; value: unknown }
   | { type: "env_state"; name: string; state: string; detail: string }
-  | { type: "notice"; level: string; text: string; link?: string | null };
+  | { type: "notice"; level: string; text: string; link?: string | null }
+  | { type: "context_trim"; elide_upto: number }
+  | ({ type: "llm_call" } & LlmCall)
+  | { type: "verification"; status: VerificationStatus; method: string; detail: string; link?: string | null }
+  | { type: "plan_approved"; plan: string }
+  | { type: "ledger_entry"; entry: LedgerItem }
+  | { type: "checkpoint"; id: string; label: string; auto: boolean; files: number; bytes: number }
+  | { type: "rewind"; checkpoint: string; to_seq: number; conversation: boolean; undo: string };
+
+export type VerificationStatus = "pass" | "fail" | "inconclusive" | "unavailable" | "not_reviewed" | "needs_input";
+
+export interface LlmCall {
+  purpose: string;
+  engine: string;
+  model: string;
+  max_tokens?: number | null;
+  temperature?: number | null;
+  reasoning_effort?: string | null;
+  extra_fields: string[];
+  messages: number;
+  tools: number;
+  prompt_chars: number;
+  est_prompt_tokens: number;
+  context_window: number;
+  prompt_tokens?: number | null;
+  completion_tokens?: number | null;
+  finish_reason?: string | null;
+  outcome: string;
+  first_token_ms?: number | null;
+  elapsed_ms: number;
+  error?: string | null;
+  request_file?: string | null;
+  seq?: number;
+  ts?: string;
+  agent?: string;
+}
+
+export type LedgerKind = "requirement" | "constraint" | "decision" | "failure" | "regression_test";
+
+export interface LedgerItem {
+  id: string;
+  kind: LedgerKind;
+  title: string;
+  detail: string;
+  status: string;
+  supersedes?: string | null;
+  command?: string | null;
+  expect?: string | null;
+  refs?: number[];
+  by: Sender;
+  updated: string;
+}
+
+export interface CheckpointInfo {
+  id: string;
+  label: string;
+  created: string;
+  seq: number;
+  auto: boolean;
+  files: number;
+  bytes: number;
+  skipped: string[];
+}
+
+export interface EngineLimits {
+  context_window: number;
+  context_source: string;
+  max_output_tokens: number;
+  headroom_tokens: number;
+  prompt_budget: number;
+  notes: string[];
+}
 
 export type KEvent = EventBody & {
   seq: number;
@@ -170,6 +243,21 @@ export interface WorkspaceSettings {
   max_steps_per_run: number;
   max_parallel_helpers: number;
   default_environment?: string | null;
+  approval_mode: "autonomous" | "plan_first";
+  reviewer_engine?: string | null;
+  max_continuations: number;
+  max_self_checks: number;
+  max_reviews: number;
+  checklist_reminders: number;
+  control_max_tokens?: number | null;
+  engine_wait_minutes: number;
+  tool_output_limit: number;
+  compaction: { trigger: number; keep_recent: number; summary_max_tokens?: number | null };
+  capture_requests: boolean;
+  prompt_profile: string;
+  prompt_extra?: string;
+  auto_checkpoints: boolean;
+  keep_checkpoints: number;
 }
 
 export interface WorkspaceDetail {
@@ -211,6 +299,8 @@ export interface EngineHealth {
   busy: number;
   capacity: number;
   transport?: "tls" | "local" | "plain";
+  backend_context?: number | null;
+  limits?: EngineLimits | null;
 }
 
 export interface Template {
@@ -229,6 +319,7 @@ export type Check =
   | { kind: "file_equals"; path: string; content: string }
   | { kind: "reply_contains" | "reply_not_contains"; pattern: string }
   | { kind: "state_matches"; key_pattern: string; value?: unknown }
+  | { kind: "command"; command: string; exit_code: number; pattern?: string | null }
   | { kind: "judge"; rubric: string; files: string[] };
 
 export interface EvalCase {
@@ -239,6 +330,7 @@ export interface EvalCase {
   prompt: string;
   checks: Check[];
   runs: number;
+  vm?: EnvRecipe | null;
 }
 
 export interface RunResult {
@@ -246,14 +338,16 @@ export interface RunResult {
   passed: boolean;
   checks: { check: Check; passed: boolean; detail: string }[];
   duration_ms: number;
-  prompt_tokens: number;
-  completion_tokens: number;
+  prompt_tokens?: number | null;
+  completion_tokens?: number | null;
+  prefill_ms?: number | null;
   llm_calls: number;
   tool_calls: number;
   helpers: number;
   skills_loaded: string[];
   error?: string | null;
   workspace: string;
+  skipped?: string | null;
 }
 
 export interface EvalReport {
@@ -264,6 +358,15 @@ export interface EvalReport {
   version: string;
   cases: { id: string; runs: RunResult[] }[];
   status: string;
+  limits?: Record<string, EngineLimits>;
+}
+
+export interface PromptProfile {
+  name: string;
+  description: string;
+  text: string;
+  builtin_text?: string;
+  source: "builtin" | "overridden" | "custom";
 }
 
 export interface AppState {

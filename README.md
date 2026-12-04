@@ -4,15 +4,18 @@ A local LLM harness written in Rust. You talk to **one agent per workspace**. It
 
 Each **workspace** is an isolated, portable folder with its own agent, skills, files, VM environments and history. Use it for software projects, reverse engineering, an LLM-run game, or anything else: templates choose the skills, verification mode and environments.
 
-- **Works like a careful engineer.** Agents plan with a checklist, work one step at a time, verify each step with tools, and their reply is checked before it counts as done: a self-check, or an independent reviewer helper that didn't see how the work was done.
+- **Works like a careful engineer.** Agents plan with a checklist, work one step at a time, verify each step with tools, and their reply is checked before it counts as done: a self-check, or an independent reviewer (optionally on another model) that didn't see how the work was done. Only a reviewer's pass is shown as *Verified*; a failed, unclear or impossible review says so.
+- **Your model, as configured.** Temperature, reasoning and extra parameters reach the server unchanged. Context and output limits are read from the server where it reports them, shown, and adjustable. A reply cut off by the output limit is never taken as done, and its unfinished tool calls never run. Slow prefill gets its own timeout.
+- **You stay in control.** Optional *plan first* mode: the agent investigates, proposes a plan you can edit, and can't change anything until you approve (enforced by KodoKuru, not the prompt). Every budget is a setting. The Inference panel shows the exact prompt, tools, limits and every model call.
+- **Durable memory and undo.** A ledger of requirements, decisions, known failures and regression tests survives compaction and goes to reviewers. Files are checkpointed before every run; rewind (and undo the rewind) from the History panel.
 - **Skills, loaded on demand.** Only skill descriptions sit in the prompt; the agent loads a skill's instructions (and the tools it unlocks) when it needs them, and can write new skills. A skills report flags unused, oversized, overlapping or untested skills.
 - **Helpers for the right jobs.** Independent checks, context-heavy exploration and parallel subtasks go to short-lived helpers with a fresh context; several run at once.
-- **Evals.** Small end-to-end test tasks, run several times each in throwaway workspaces, to see whether an engine, verification mode or skill edit actually helps on your hardware.
+- **Evals.** Small end-to-end test tasks, including real build-and-test tasks in disposable VMs, run several times each in throwaway workspaces, to see whether an engine, prompt profile, verification mode or skill edit actually helps on your hardware. Skill edits are promoted to the library only if they score at least as well as the previous version.
 - **Any OpenAI-compatible engine** (oMLX, llama.cpp, vLLM, Ollama…), plus text-to-speech and image engines as tools.
-- **Survives restarts and outages.** Agent work resumes after a restart, waits while an engine is offline, and compacts long conversations to fit the context window.
-- **Work happens in the workspace's own VMs.** While designing, the agent proposes the VMs the work needs; you edit or approve them, KodoKuru creates them (with Lima), and from then on commands run only inside them. Workspace files are shared into the VMs at `/workspace` (and read-only inputs at `/inputs`), never copied.
+- **Survives restarts and outages.** Agent work resumes after a restart, waits while an engine is offline, and compacts long conversations in stages (old tool output first, then a structured summary) without losing the originals, which the agent can recall.
+- **Work happens in the workspace's own VMs.** While designing, the agent proposes the VMs the work needs; you edit or approve them, KodoKuru creates them (with Lima), and from then on commands run only inside them. Workspace files are shared into the VMs at `/workspace` (and read-only inputs at `/inputs`), never copied. VMs set to no network really have none (an egress firewall the agent can't lift).
 - **One password** logs you in and decrypts your secrets, Proton-style, with a recovery key.
-- **Post-quantum where possible.** The web UI and all outbound HTTPS use TLS 1.3 with the hybrid ML-KEM key exchange (X25519MLKEM768); the vault uses 256-bit symmetric keys. Settings → Security shows what your connection actually got.
+- **Post-quantum where possible.** The web UI and all outbound HTTPS use TLS 1.3 with the hybrid ML-KEM key exchange (X25519MLKEM768); the vault uses 256-bit symmetric keys; release updates must carry both an Ed25519 and an ML-DSA-65 signature. Settings → Security shows what your connection actually got. Workspace data isn't encrypted by KodoKuru: put the home folder on an encrypted disk (see [the assessment](docs/DESIGN.md#at-rest-protection-assessment)).
 - **Portable.** Everything, VM disks included, lives in the home folder. Stop KodoKuru (it shuts the VMs down) and copy the folder to another Ubuntu machine.
 
 ## Quick start (Linux)
@@ -54,6 +57,14 @@ Then in **Settings**:
    context_window = 65536
    max_concurrent = 1
    notes = "Local coding model on the Mac. Good tool use."
+   # Optional, all shown with their effect in Settings → Engines and the Inference panel:
+   # max_output_tokens = 8192            # per reply; a reply that hits it is continued, never accepted
+   # context_headroom = 0.05             # margin for token-estimate error
+   # first_token_timeout_secs = 1800     # long prompts on local hardware take a while to read
+   # idle_timeout_secs = 300             # max gap between tokens once generating
+   # reasoning_history = "tool_loop"     # for models that need their reasoning back between tool calls
+   # temperature = 0.7                   # omitted = the server's default
+   # extra = { top_k = 20 }              # passed through as is (fields KodoKuru owns are refused)
    ```
 
    A plain `http://` address on your network is flagged **unencrypted**: prompts and code cross the LAN readable. Serving oMLX over HTTPS (for example behind a reverse proxy on the Mac) gets you TLS, post-quantum when the proxy supports ML-KEM.

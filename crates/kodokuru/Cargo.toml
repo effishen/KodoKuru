@@ -3,7 +3,7 @@ name = "kodokuru"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "A local LLM harness: role-based agent teams in isolated, portable workspaces."
+description = "A local LLM harness: one capable agent with skills, in isolated, portable workspaces."
 
 [[bin]]
 name = "kodokuru"

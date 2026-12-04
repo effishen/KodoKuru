@@ -260,9 +260,20 @@ export function SkillsPanel({ wsId, version }: { wsId: string; version: number }
               <pre className="skill-body">{r.skill.body}</pre>
               <div className="env-actions">
                 {(r.flags.includes("only in this workspace") || r.flags.includes("differs from library")) && (
-                  <button className="btn small" onClick={() => act(r.skill.name, "promote")}>
-                    Save to library
-                  </button>
+                  <>
+                    {r.evals > 0 && (
+                      <button
+                        className="btn small"
+                        title="Run the skill's evals with the library version and this one; promote only if this one does at least as well"
+                        onClick={() => act(r.skill.name, "evaluate-promote")}
+                      >
+                        Evaluate & promote
+                      </button>
+                    )}
+                    <button className="btn small ghost" onClick={() => act(r.skill.name, "promote")}>
+                      Save to library{r.evals > 0 ? " without evaluating" : ""}
+                    </button>
+                  </>
                 )}
                 <button className="btn small ghost" onClick={() => confirm(`Remove ${r.skill.name} from this workspace?`) && act(r.skill.name, "remove")}>
                   Remove
