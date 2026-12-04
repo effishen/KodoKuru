@@ -449,7 +449,13 @@ async fn eval_runner_measures_and_reports() {
         "id = \"tiny-fail\"\nprompt = \"say xyz\"\nruns = 1\n[[checks]]\nkind = \"reply_contains\"\npattern = \"xyz\"\n",
     )
     .unwrap();
-    let opts = kk_core::eval::EvalOptions { cases: vec!["tiny".into(), "tiny-fail".into()], ..Default::default() };
+    std::fs::write(
+        ev.join("c-vm.toml"),
+        "id = \"tiny-vm\"\nprompt = \"build it\"\nruns = 1\n[vm]\nname = \"eval\"\nkind = \"lima\"\n\
+         [[checks]]\nkind = \"command\"\ncommand = \"true\"\n",
+    )
+    .unwrap();
+    let opts = kk_core::eval::EvalOptions { cases: vec!["tiny".into(), "tiny-fail".into(), "tiny-vm".into()], ..Default::default() };
     let progress = Arc::new(Mutex::new(0u32));
     let p2 = progress.clone();
     let report = kk_agent::evals::run_suite(rt.clone(), opts, tokio_util::sync::CancellationToken::new(), move |_| {
@@ -460,11 +466,18 @@ async fn eval_runner_measures_and_reports() {
     assert_eq!(report.status, "done");
     let tiny = report.cases.iter().find(|c| c.id == "tiny").unwrap();
     assert_eq!(tiny.runs.len(), 2);
-    assert_eq!(tiny.pass_rate(), 1.0, "{:?}", tiny.runs);
+    assert_eq!(tiny.pass_rate(), Some(1.0), "{:?}", tiny.runs);
+    // The mock server reports no token usage: unknown, not zero.
+    assert_eq!(tiny.runs[0].prompt_tokens, None);
+    assert!(report.limits.contains_key("mock"), "effective limits recorded for comparison");
     assert!(tiny.runs[0].llm_calls >= 2 && tiny.runs[0].tool_calls >= 1);
     assert!(tiny.runs[0].checks[1].detail.contains("fixed correctly"));
     let fail = report.cases.iter().find(|c| c.id == "tiny-fail").unwrap();
-    assert_eq!(fail.pass_rate(), 0.0);
+    assert_eq!(fail.pass_rate(), Some(0.0));
+    // No passing VM check here: the VM case is skipped, not failed.
+    let vm = report.cases.iter().find(|c| c.id == "tiny-vm").unwrap();
+    assert!(vm.runs[0].skipped.as_deref().unwrap_or("").contains("VM check"), "{:?}", vm.runs);
+    assert_eq!(vm.pass_rate(), None);
     assert!(fail.runs[0].checks[0].detail.contains("does not match"));
     assert!(*progress.lock().unwrap() >= 4);
     let saved = kk_agent::evals::list_reports(&rt).unwrap();
@@ -913,4 +926,79 @@ async fn verification_never_fails_open() {
     ws.send_user_message("write d.txt").unwrap();
     wait_idle(&ws, &main.id, 1).await;
     assert_eq!(verifications(&ws, &main.id)[0].0, VerificationStatus::Pass);
+}
+
+// ------------------------------------------------ P2 regression tests
+
+#[tokio::test]
+async fn rewind_restores_files_and_conversation_and_can_be_undone() {
+    let s = script(
+        vec![
+            tool_call("write_file", json!({"path": "app.txt", "content": "v2 (bad)"})),
+            text("Changed it."),
+            text("Fresh start."),
+        ],
+        vec![],
+    );
+    let (_d, rt) = setup(s.clone(), 1).await;
+    let ws = rt.create_workspace("Rewind", "general").await.unwrap();
+    ws.update_manifest(|m| m.settings.verification = Verification::Off).unwrap();
+    std::fs::write(ws.files_dir().join("app.txt"), "v1 (good)").unwrap();
+    let main = ws.main_agent().unwrap();
+    ws.send_user_message("SECRET-WORD-ONE: change app.txt").unwrap();
+    wait_idle(&ws, &main.id, 1).await;
+    assert_eq!(std::fs::read_to_string(ws.files_dir().join("app.txt")).unwrap(), "v2 (bad)");
+    // An automatic checkpoint was taken before the run.
+    let cps = ws.checkpoints().list().unwrap();
+    assert_eq!(cps.len(), 1);
+    assert!(cps[0].auto && cps[0].label.contains("SECRET-WORD-ONE"));
+    // Rewind files and conversation.
+    let undo = ws.rewind(&cps[0].id, true).await.unwrap();
+    assert_eq!(std::fs::read_to_string(ws.files_dir().join("app.txt")).unwrap(), "v1 (good)");
+    ws.send_user_message("hello again").unwrap();
+    wait_idle(&ws, &main.id, 2).await;
+    let log = s.log.lock().unwrap().clone();
+    let last = &log.iter().rfind(|(k, _)| k == "main").unwrap().1;
+    let all = last["messages"].to_string();
+    assert!(!all.contains("SECRET-WORD-ONE") && !all.contains("v2 (bad)"), "rewound conversation is hidden from the agent");
+    assert!(all.contains("hello again"));
+    // The rewound events are still in the log.
+    let ev = ws.store().agent_events(&main.id, 0).unwrap();
+    assert!(ev.iter().any(|e| matches!(&e.kind, EventKind::Message { text, .. } if text.contains("SECRET-WORD-ONE"))));
+    // Undo: back to the state before the rewind.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    ws.rewind(&undo, false).await.unwrap();
+    assert_eq!(std::fs::read_to_string(ws.files_dir().join("app.txt")).unwrap(), "v2 (bad)");
+}
+
+#[tokio::test]
+async fn ledger_survives_compaction_and_reaches_reviewers() {
+    let s = script(
+        vec![
+            tool_call("ledger_record", json!({"kind": "requirement", "title": "Output must be UTF-8 without BOM", "detail": "Stated by the user."})),
+            tool_call("ledger_record", json!({"kind": "regression_test", "title": "CLI prints help", "command": "./cli --help", "expect": "exit 0, shows usage"})),
+            tool_call("ledger_search", json!({"query": "utf-8"})),
+            tool_call("write_file", json!({"path": "x.txt", "content": "ok"})),
+            text("Done."),
+        ],
+        vec![text("Checked.\nVERDICT: PASS")],
+    );
+    let (_d, rt) = setup(s.clone(), 1).await;
+    let ws = rt.create_workspace("Ledger", "general").await.unwrap();
+    ws.update_manifest(|m| m.settings.verification = Verification::Reviewer).unwrap();
+    let main = ws.main_agent().unwrap();
+    ws.send_user_message("write x.txt; output must be utf-8").unwrap();
+    wait_idle(&ws, &main.id, 1).await;
+    let l = ws.store().ledger().unwrap();
+    assert_eq!(l.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), vec!["R1", "T1"]);
+    let r = results(&ws, &main.id);
+    assert!(r[2].contains("[R1]") && r[2].contains("UTF-8"), "{}", r[2]);
+    let log = s.log.lock().unwrap().clone();
+    // Later requests carry the ledger in the system prompt; the reviewer gets it with the test command.
+    let last_main = &log.iter().rfind(|(k, _)| k == "main").unwrap().1;
+    assert!(last_main["messages"][0]["content"].as_str().unwrap().contains("[R1] Requirement: Output must be UTF-8 without BOM"));
+    let rev = &log.iter().find(|(k, _)| k == "reviewer").unwrap().1;
+    let task = user_text(rev["messages"].as_array().unwrap());
+    assert!(task.contains("[T1]") && task.contains("./cli --help"), "{task}");
+    assert!(tool_names(rev).contains(&"ledger_search".to_string()));
 }

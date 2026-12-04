@@ -378,9 +378,34 @@ pub fn load_skill_dir(dir: &Path) -> Result<Vec<Skill>> {
     Ok(out)
 }
 
+/// Save a skill. A different existing version is kept in the skill's
+/// `history/` folder first (nothing is lost when a skill is edited,
+/// promoted or replaced).
 pub fn save_skill_to(dir: &Path, skill: &Skill) -> Result<()> {
     skill.validate()?;
-    write_atomic(&dir.join(&skill.name).join("SKILL.md"), skill.to_markdown().as_bytes())
+    let path = dir.join(&skill.name).join("SKILL.md");
+    let new = skill.to_markdown();
+    if let Ok(old) = std::fs::read_to_string(&path) {
+        if old == new {
+            return Ok(());
+        }
+        let hist = dir.join(&skill.name).join("history");
+        std::fs::create_dir_all(&hist)?;
+        write_atomic(&hist.join(format!("{}.md", kk_core::now().format("%Y%m%d-%H%M%S%.3f"))), old.as_bytes())?;
+    }
+    write_atomic(&path, new.as_bytes())
+}
+
+/// Earlier versions of a skill, newest first: (file name, content).
+pub fn skill_history(dir: &Path, name: &str) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = std::fs::read_dir(dir.join(name).join("history"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((e.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(e.path()).ok()?)))
+        .collect();
+    v.sort_by(|a, b| b.0.cmp(&a.0));
+    v
 }
 
 fn backup_home_config(root: &Path, from_version: u32) -> Result<()> {
@@ -462,5 +487,20 @@ mod tests {
         s.schema_version = 99;
         fsutil::write_toml(&h.settings_path(), &s).unwrap();
         assert!(Home::open(&root, &d.path().join("cache")).is_err());
+    }
+
+    #[test]
+    fn skill_versions_are_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mk = |body: &str| Skill::parse(&format!("---\nname: demo\ndescription: Use when testing.\n---\n{body}\n")).unwrap();
+        save_skill_to(tmp.path(), &mk("v1")).unwrap();
+        save_skill_to(tmp.path(), &mk("v1")).unwrap();
+        assert!(skill_history(tmp.path(), "demo").is_empty(), "no new version for identical content");
+        save_skill_to(tmp.path(), &mk("v2")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        save_skill_to(tmp.path(), &mk("v3")).unwrap();
+        let h = skill_history(tmp.path(), "demo");
+        assert_eq!(h.len(), 2);
+        assert!(h[0].1.contains("v2") && h[1].1.contains("v1"), "newest first");
     }
 }

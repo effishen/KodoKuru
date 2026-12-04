@@ -298,7 +298,51 @@ pub async fn workspace_skill_action(
             let s = w.dir().skill(&name)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such skill in this workspace"))?;
             st.rt.home.save_skill(&s)?;
         }
-        _ => return Err(err(StatusCode::BAD_REQUEST, "action must be add, remove or promote")),
+        // Measure first: run the skill's evals with the library version
+        // (baseline) and this workspace's version (candidate); promote only
+        // if the candidate does at least as well.
+        "evaluate-promote" => {
+            let s = w.dir().skill(&name)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such skill in this workspace"))?;
+            if st.rt.is_locked().await {
+                return Err(err(StatusCode::CONFLICT, "KodoKuru is locked"));
+            }
+            let token = {
+                let mut g = st.evals.lock().unwrap();
+                if g.is_some() {
+                    return Err(err(StatusCode::CONFLICT, "an eval run is already in progress"));
+                }
+                let t = tokio_util::sync::CancellationToken::new();
+                *g = Some(t.clone());
+                t
+            };
+            let rt = st.rt.clone();
+            let slot = st.evals.clone();
+            let w2 = w.clone();
+            tokio::spawn(async move {
+                let rt2 = rt.clone();
+                let progress = move |rep: &kk_core::eval::EvalReport| rt2.publish(None, kk_agent::Live::Eval { report: Box::new(rep.clone()) });
+                let msg = match kk_agent::evals::compare_skill(rt.clone(), s.clone(), 0, token, progress).await {
+                    Ok((base, cand)) => {
+                        let (b, c) = (kk_agent::evals::overall_pass_rate(&base), kk_agent::evals::overall_pass_rate(&cand));
+                        let pct = |x: Option<f32>| x.map(|v| format!("{:.0}%", v * 100.0)).unwrap_or_else(|| "n/a".into());
+                        match (b, c) {
+                            (Some(b), Some(c)) if c >= b => match rt.home.save_skill(&s) {
+                                Ok(()) => (format!("Promoted skill `{}` to the library: candidate {} vs baseline {} on its evals (reports {} / {}).", s.name, pct(Some(c)), pct(Some(b)), cand.id, base.id), "info"),
+                                Err(e) => (format!("Evaluation passed but promoting `{}` failed: {e:#}", s.name), "error"),
+                            },
+                            _ => (format!("Not promoted: skill `{}` scored {} against the library version's {} (reports {} / {}). Promote anyway from the skills panel if you're sure.", s.name, pct(c), pct(b), cand.id, base.id), "warn"),
+                        }
+                    }
+                    Err(e) => (format!("Could not evaluate skill `{}`: {e:#}", s.name), "warn"),
+                };
+                if let Ok(main) = w2.main_agent() {
+                    w2.notice(Some(&main.id), msg.1, msg.0);
+                }
+                *slot.lock().unwrap() = None;
+            });
+            return Ok(Json(json!({"ok": true, "started": true})));
+        }
+        _ => return Err(err(StatusCode::BAD_REQUEST, "action must be add, remove, promote or evaluate-promote")),
     }
     Ok(Json(json!({"ok": true})))
 }
@@ -703,4 +747,90 @@ pub async fn diagnostics(State(st): State<AppState>, _a: Authed, Path(id): Path<
         "workspace_settings": w.settings(),
         "llm_calls": calls,
     })))
+}
+
+// ------------------------------------------------- ledger, checkpoints, history
+
+pub async fn get_ledger(State(st): State<AppState>, _a: Authed, Path(id): Path<String>) -> R {
+    let w = ws(&st, &id).await?;
+    Ok(Json(json!({"entries": w.store().ledger()?})))
+}
+
+#[derive(Deserialize)]
+pub struct LedgerBody {
+    #[serde(default)]
+    id: String,
+    kind: String,
+    title: String,
+    #[serde(default)]
+    detail: String,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    expect: Option<String>,
+}
+
+/// The user adds or edits a ledger entry.
+pub async fn put_ledger(State(st): State<AppState>, _a: Authed, Path(id): Path<String>, Json(b): Json<LedgerBody>) -> R {
+    let w = ws(&st, &id).await?;
+    let e = LedgerItem {
+        id: b.id,
+        kind: kk_agent::tools_ledger_kind(&b.kind)?,
+        title: b.title,
+        detail: b.detail,
+        status: b.status.unwrap_or_else(|| "active".into()),
+        supersedes: None,
+        command: b.command.filter(|c| !c.trim().is_empty()),
+        expect: b.expect.filter(|c| !c.trim().is_empty()),
+        refs: vec![],
+        by: Sender::User,
+        updated: kk_core::now(),
+    };
+    let e = kk_agent::ledger_upsert(&w, e)?;
+    Ok(Json(json!({"entry": e})))
+}
+
+pub async fn list_checkpoints(State(st): State<AppState>, _a: Authed, Path(id): Path<String>) -> R {
+    let w = ws(&st, &id).await?;
+    let list: Vec<Value> = w
+        .checkpoints()
+        .list()?
+        .into_iter()
+        .rev()
+        .map(|c| json!({"id": c.id, "label": c.label, "created": c.created, "seq": c.seq, "auto": c.auto,
+                        "files": c.files.len(), "bytes": c.total_bytes(), "skipped": c.skipped}))
+        .collect();
+    Ok(Json(json!({"checkpoints": list})))
+}
+
+#[derive(Deserialize)]
+pub struct CheckpointBody {
+    #[serde(default)]
+    label: String,
+}
+
+pub async fn create_checkpoint(State(st): State<AppState>, _a: Authed, Path(id): Path<String>, Json(b): Json<CheckpointBody>) -> R {
+    let w = ws(&st, &id).await?;
+    let label = if b.label.trim().is_empty() { "Manual checkpoint".to_string() } else { b.label };
+    let c = w.create_checkpoint(&label, false).await?;
+    Ok(Json(json!({"id": c.id})))
+}
+
+#[derive(Deserialize)]
+pub struct RewindBody {
+    #[serde(default)]
+    conversation: bool,
+}
+
+pub async fn rewind(State(st): State<AppState>, _a: Authed, Path((id, cp)): Path<(String, String)>, Json(b): Json<RewindBody>) -> R {
+    let w = ws(&st, &id).await?;
+    let undo = w.rewind(&cp, b.conversation).await?;
+    Ok(Json(json!({"ok": true, "undo": undo})))
+}
+
+pub async fn skill_history(State(st): State<AppState>, _a: Authed, Path(name): Path<String>) -> R {
+    let h = kk_home::skill_history(&st.rt.home.skills_dir(), &name);
+    Ok(Json(json!({"versions": h.into_iter().map(|(v, t)| json!({"version": v, "text": t})).collect::<Vec<_>>()})))
 }

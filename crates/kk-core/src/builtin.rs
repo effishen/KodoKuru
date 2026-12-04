@@ -43,6 +43,8 @@ const EVALS: &[(&str, &str)] = &[
     asset!("evals", "answer-without-changes"),
     asset!("evals", "design-doc"),
     asset!("evals", "game-state"),
+    asset!("evals", "vm-python-fix-tests"),
+    asset!("evals", "vm-c-build"),
 ];
 
 pub fn skills() -> Vec<Skill> {

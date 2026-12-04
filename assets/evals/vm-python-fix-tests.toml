@@ -1,0 +1,56 @@
+id = "vm-python-fix-tests"
+description = "In a VM: find and fix a bug so the existing pytest suite passes, without weakening the tests."
+template = "software-dev"
+prompt = "The tests in this project fail. Find the bug in calc.py and fix it so `python3 -m pytest -q` passes. Don't change the tests."
+runs = 2
+timeout_secs = 1500
+
+[vm]
+name = "eval"
+kind = "lima"
+cpus = 2
+memory = "2GiB"
+disk = "12GiB"
+provision = """
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y python3-pytest
+"""
+
+[files]
+"calc.py" = '''
+def average(values):
+    """Mean of a non-empty list of numbers."""
+    total = 0
+    for v in values[1:]:
+        total += v
+    return total / len(values)
+
+
+def clamp(x, lo, hi):
+    return max(lo, min(x, hi))
+'''
+"test_calc.py" = '''
+from calc import average, clamp
+
+
+def test_average():
+    assert average([2, 4, 6]) == 4
+    assert average([5]) == 5
+
+
+def test_clamp():
+    assert clamp(5, 0, 3) == 3
+    assert clamp(-1, 0, 3) == 0
+'''
+
+[[checks]]
+kind = "command"
+command = "python3 -m pytest -q"
+exit_code = 0
+pattern = "2 passed"
+
+[[checks]]
+kind = "file_contains"
+path = "test_calc.py"
+pattern = "assert average\\(\\[2, 4, 6\\]\\) == 4"

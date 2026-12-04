@@ -10,6 +10,7 @@ pub(crate) mod delegate;
 pub(crate) mod envs;
 mod fs;
 mod media;
+pub(crate) mod ledger;
 mod plan;
 mod recall;
 pub(crate) mod shell;
@@ -90,6 +91,7 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
     v.extend(media::tools());
     v.extend(recall::tools());
     v.extend(plan::tools());
+    v.extend(ledger::tools());
     v
 }
 
@@ -112,7 +114,7 @@ pub const MAIN_BASE: &[&str] = &["fs", "shell", "checklist", "tasks", "core", "d
 pub const HELPER_BASE: &[&str] = &["fs", "shell", "checklist", "core"];
 /// Tools an independent reviewer may use: look and run, but not change files.
 pub const REVIEWER_TOOLS: &[&str] =
-    &["list_files", "read_file", "search_text", "run_command", "use_skill", "update_checklist", "state_get", "env_list", "recall"];
+    &["list_files", "read_file", "search_text", "run_command", "use_skill", "update_checklist", "state_get", "env_list", "recall", "ledger_search"];
 
 /// Tools available given the unlocked groups, optionally restricted to names.
 pub async fn available(ctx: &ToolCtx, groups: &std::collections::BTreeSet<String>, only: Option<&[&str]>) -> Vec<Arc<dyn Tool>> {

@@ -252,6 +252,29 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         link: Option<String>,
     },
+    /// A checkpoint of the workspace files was taken.
+    Checkpoint {
+        id: String,
+        label: String,
+        auto: bool,
+        files: u32,
+        bytes: u64,
+    },
+    /// Files were restored to a checkpoint. With `conversation`, the
+    /// agent's conversation also goes back to `to_seq`: later events are
+    /// hidden from it (kept in the log, shown as rewound in the UI).
+    Rewind {
+        checkpoint: String,
+        to_seq: i64,
+        conversation: bool,
+        /// Checkpoint of the state before the rewind (to undo it).
+        undo: String,
+    },
+    /// A new version of an engineering-ledger entry (the latest version of
+    /// each id wins; nothing is deleted).
+    LedgerEntry {
+        entry: LedgerItem,
+    },
     /// The user approved the agent's plan (plan-first workspaces): changes
     /// are allowed until the agent's next final reply.
     PlanApproved {
@@ -296,6 +319,47 @@ pub enum VerificationStatus {
     NotReviewed,
     /// The agent is waiting for the user's answer.
     NeedsInput,
+}
+
+/// Durable engineering memory, independent of conversation summaries.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum LedgerKind {
+    Requirement,
+    Constraint,
+    Decision,
+    /// A known failure or bug.
+    Failure,
+    /// A regression test that must keep passing.
+    RegressionTest,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LedgerItem {
+    pub id: String,
+    pub kind: LedgerKind,
+    pub title: String,
+    #[serde(default)]
+    pub detail: String,
+    /// `active`, `resolved` (failures), `superseded`, `retired`.
+    #[serde(default = "active")]
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supersedes: Option<String>,
+    /// For regression tests: the command to run and what it must show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect: Option<String>,
+    /// Event references (#seq) with the evidence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<i64>,
+    pub by: Sender,
+    pub updated: crate::Timestamp,
+}
+
+fn active() -> String {
+    "active".into()
 }
 
 /// Why an assistant reply was cut off, and what was not run because of it.

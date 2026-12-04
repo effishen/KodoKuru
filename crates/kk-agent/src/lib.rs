@@ -64,3 +64,12 @@ pub struct LiveMsg {
 pub fn valid_profile_name(n: &str) -> bool {
     !n.is_empty() && n.len() <= 40 && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
+
+/// Ledger helpers for the server (the tool module is private).
+pub fn tools_ledger_kind(s: &str) -> anyhow::Result<kk_core::LedgerKind> {
+    tools::ledger::kind_of(s)
+}
+
+pub fn ledger_upsert(ws: &Workspace, e: kk_core::LedgerItem) -> anyhow::Result<kk_core::LedgerItem> {
+    tools::ledger::upsert(ws, e)
+}
