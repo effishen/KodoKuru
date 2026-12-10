@@ -5,7 +5,15 @@ import { useGlobalLive, useLocalStorage, useWorkspace } from "./hooks";
 import type { AppState, Template, WorkspaceSummary } from "./types";
 import { Login, Setup } from "./components/Auth";
 import { Chat, stateLabel } from "./components/Chat";
-import { Close, Gear, LockIcon, Logo, Panel, Plus } from "./components/Icons";
+import {
+  Close,
+  Gear,
+  LockIcon,
+  Logo,
+  Panel,
+  Plus,
+  Menu,
+} from "./components/Icons";
 import {
   Board,
   ChecklistView,
@@ -137,6 +145,11 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const [wsId, setWsId] = useLocalStorage<string | null>("kk.ws", null);
   const [panel, setPanel] = useLocalStorage<boolean>("kk.panel", true);
   const [tab, setTab] = useLocalStorage<PanelTab>("kk.tab", "checklist");
+  // Narrow screens: the sidebar and the side panel open as overlays on demand.
+  const narrow = useNarrow();
+  const [nav, setNav] = useState(false);
+  const [panelOverlay, setPanelOverlay] = useState(false);
+  const panelOpen = narrow ? panelOverlay : panel;
   const [showInternal, setShowInternal] = useLocalStorage<boolean>(
     "kk.internal",
     true,
@@ -205,8 +218,21 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   );
 
   return (
-    <div className={`app ${panel && detail && !settings ? "with-panel" : ""}`}>
-      <aside className="sidebar">
+    <div
+      className={`app ${panelOpen && detail && !settings ? "with-panel" : ""} ${nav ? "nav-open" : ""}`}
+    >
+      {narrow && (nav || (panelOverlay && detail && !settings)) && (
+        <div
+          className="overlay-backdrop"
+          onClick={() => (setNav(false), setPanelOverlay(false))}
+        />
+      )}
+      <aside
+        className="sidebar"
+        onClick={(e) =>
+          (e.target as HTMLElement).closest("button") && setNav(false)
+        }
+      >
         <div className="brand">
           <Logo /> <span>KodoKuru</span>
         </div>
@@ -298,6 +324,13 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           />
         ) : !detail ? (
           <div className="empty-main">
+            <button
+              className="icon-btn menu-btn corner"
+              title="Workspaces"
+              onClick={() => setNav(true)}
+            >
+              <Menu />
+            </button>
             <Logo size={48} />
             <h2>
               {workspaces.length ? "Loading…" : "Create your first workspace"}
@@ -312,6 +345,13 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           <>
             <header className="topbar">
               <div className="topbar-title">
+                <button
+                  className="icon-btn menu-btn"
+                  title="Workspaces"
+                  onClick={() => setNav(true)}
+                >
+                  <Menu />
+                </button>
                 <b>{detail.manifest.name}</b>
                 <span className="muted"> · {current?.agent.name}</span>
               </div>
@@ -333,9 +373,11 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
                   details
                 </label>
                 <button
-                  className={`icon-btn ${panel ? "on" : ""}`}
+                  className={`icon-btn ${panelOpen ? "on" : ""}`}
                   title="Side panel"
-                  onClick={() => setPanel(!panel)}
+                  onClick={() =>
+                    narrow ? setPanelOverlay(!panelOverlay) : setPanel(!panel)
+                  }
                 >
                   <Panel />
                 </button>
@@ -359,7 +401,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
         )}
       </main>
 
-      {panel && detail && !settings && (
+      {panelOpen && detail && !settings && (
         <aside className="panel">
           <div className="tabs">
             {(
@@ -459,4 +501,17 @@ export function App() {
   if (!state.authenticated)
     return <Login locked={state.locked} onDone={load} />;
   return <Main app={state} onLocked={onLocked} />;
+}
+
+/** True on screens too narrow for the three-column layout (matches the CSS breakpoint). */
+function useNarrow() {
+  const q = "(max-width: 860px)";
+  const [n, setN] = useState(() => window.matchMedia(q).matches);
+  useEffect(() => {
+    const m = window.matchMedia(q);
+    const f = () => setN(m.matches);
+    m.addEventListener("change", f);
+    return () => m.removeEventListener("change", f);
+  }, []);
+  return n;
 }

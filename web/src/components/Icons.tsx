@@ -2,7 +2,11 @@
 
 type P = { size?: number; className?: string };
 
-const S = ({ size = 16, className, children }: P & { children: React.ReactNode }) => (
+const S = ({
+  size = 16,
+  className,
+  children,
+}: P & { children: React.ReactNode }) => (
   <svg
     width={size}
     height={size}
@@ -23,7 +27,15 @@ export const Logo = ({ size = 22 }: P) => (
   <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden>
     <circle cx="16" cy="16" r="13" fill="var(--accent)" />
     <circle cx="16" cy="16" r="5" fill="var(--bg)" />
-    <circle cx="16" cy="16" r="9" fill="none" stroke="var(--bg)" strokeWidth="1.5" strokeDasharray="3 3" />
+    <circle
+      cx="16"
+      cy="16"
+      r="9"
+      fill="none"
+      stroke="var(--bg)"
+      strokeWidth="1.5"
+      strokeDasharray="3 3"
+    />
   </svg>
 );
 
@@ -67,6 +79,11 @@ export const Tool = (p: P) => (
 export const Brain = (p: P) => (
   <S {...p}>
     <path d="M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 6 1V5a2 2 0 0 0-3-1zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-6 1" />
+  </S>
+);
+export const Menu = (p: P) => (
+  <S {...p}>
+    <path d="M4 7h16M4 12h16M4 17h16" />
   </S>
 );
 export const Panel = (p: P) => (

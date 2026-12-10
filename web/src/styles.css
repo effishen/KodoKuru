@@ -19,8 +19,11 @@
   --err-soft: #fbe5e3;
   --info: #3a6ea5;
   --info-soft: #e5eef8;
-  --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Inter, Roboto, sans-serif;
-  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, ui-serif, serif;
+  --sans:
+    ui-sans-serif, system-ui, -apple-system, "Segoe UI", Inter, Roboto,
+    sans-serif;
+  --serif:
+    "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, ui-serif, serif;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   --radius: 12px;
 }
@@ -371,6 +374,8 @@ code {
   gap: 12px;
 }
 .topbar-title {
+  flex: 0 1 auto;
+  min-width: 90px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -379,12 +384,17 @@ code {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.topbar-right > :not(.state-text) {
   flex: none;
 }
 .state-text {
   font-size: 12px;
   color: var(--muted);
   max-width: 340px;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -712,10 +722,15 @@ pre.plain {
 }
 .approval-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .approval-actions input {
-  flex: 1;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.approval-actions .btn {
+  flex: none;
 }
 
 /* composer */
@@ -1152,6 +1167,7 @@ pre.plain {
 }
 .form label.check,
 label.check {
+  display: flex;
   flex-direction: row;
   align-items: center;
   gap: 8px;
@@ -1162,16 +1178,38 @@ label.check {
   margin: 14px 0 0;
 }
 .recovery-key {
-  font-family: var(--mono);
-  font-size: 17px;
+  position: relative;
   background: var(--card);
   border: 1px dashed var(--accent);
-  border-radius: 10px;
-  padding: 14px;
-  text-align: center;
-  letter-spacing: 0.04em;
-  margin: 14px 0 8px;
-  word-break: break-all;
+  border-radius: 12px;
+  padding: 18px 16px 14px;
+  margin: 18px 0 6px;
+}
+.recovery-groups {
+  display: grid;
+  grid-template-columns: repeat(4, auto);
+  justify-content: center;
+  gap: 8px 14px;
+  font-family: var(--mono);
+  font-size: 17px;
+  letter-spacing: 0.06em;
+  user-select: all;
+}
+.recovery-copy {
+  display: block;
+  margin: 14px auto 0;
+}
+.auth-card label.check.recovery-ack {
+  margin: 20px 0 6px;
+}
+.auth-card > .btn.wide {
+  margin-top: 14px;
+}
+.auth-card .form .btn.wide {
+  margin-top: 6px;
+}
+.auth-foot {
+  margin-top: 18px;
 }
 
 /* ----------------------------------------------------------------- modal */
@@ -1423,7 +1461,7 @@ textarea.code {
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 8px 10px;
+  padding: 10px 12px;
   margin-bottom: 8px;
   cursor: pointer;
 }
@@ -1539,25 +1577,103 @@ table.evals td {
   font-size: 12px;
   margin-top: 6px;
 }
-.vmcheck-result {
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 10px 12px;
-  margin: 8px 0;
+.vmcheck {
+  margin-top: 18px;
 }
-.vmcheck-result.ok {
-  border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+.vmcheck-banner {
+  margin-bottom: 10px;
 }
-.vmcheck-result.bad {
-  border-color: color-mix(in srgb, var(--err) 45%, var(--border));
+.vmcheck-banner.ok b {
+  color: var(--ok);
 }
-.vmcheck-result ul {
+.vmcheck-banner.bad b {
+  color: var(--err);
+}
+.vmcheck-banner .meter {
+  margin-top: 8px;
+}
+.vmcheck-steps {
   list-style: none;
   padding: 0;
-  margin: 8px 0 0;
+  margin: 0 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
 }
-.vmcheck-result li {
-  margin-bottom: 6px;
+.vmcheck-steps li {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 9px 12px;
+  font-size: 14px;
+}
+.vmcheck-steps li + li {
+  border-top: 1px solid var(--border);
+}
+.vmcheck-steps li.pending,
+.vmcheck-steps li.skipped {
+  color: var(--muted);
+}
+.step-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  border: 1.5px solid var(--border-strong, var(--border));
+}
+.step-icon.ok {
+  background: var(--ok);
+  border-color: var(--ok);
+  color: #fff;
+}
+.step-icon.failed {
+  background: var(--err);
+  border-color: var(--err);
+  color: #fff;
+}
+.step-icon.skipped {
+  border-style: dashed;
+}
+.spinner.step-icon {
+  border-width: 2px;
+}
+.step-body {
+  min-width: 0;
+  flex: 1;
+}
+.step-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 2px;
+}
+.step-fail {
+  color: var(--err);
+  margin-top: 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.vmcheck-details {
+  margin: 4px 0 12px;
+}
+.vmcheck-details .vmcheck-log {
+  margin-top: 6px;
+}
+.actions-row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 14px;
+}
+.actions-row > .btn.ghost:last-child:not(:first-child) {
+  margin-left: auto;
 }
 .vmcheck-log {
   max-height: 220px;
@@ -1789,8 +1905,29 @@ details.budgets {
 details.budgets > label {
   margin-top: 8px;
 }
+/* The side panel has eight tabs in ~340px: a 4×2 segmented grid, all visible. */
 .panel .tabs {
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  padding: 10px;
+  overflow: visible;
+}
+.panel .tabs button {
+  border-bottom: none;
+  border-radius: 7px;
+  padding: 6px 4px;
+  font-size: 13px;
+  text-align: center;
+}
+.panel .tabs button:hover {
+  color: var(--text);
+  background: var(--bubble);
+}
+.panel .tabs button.on {
+  background: var(--card);
+  color: var(--accent);
+  box-shadow: 0 0 0 1px var(--border-strong);
 }
 .calls-wrap {
   overflow-x: auto;
@@ -1862,4 +1999,120 @@ details.advanced summary {
   cursor: pointer;
   color: var(--muted);
   font-size: 13px;
+}
+
+/* ---- Shared spacing and sizing rules ----
+   Buttons placed directly in a column (a .form, a card) keep their natural
+   width instead of stretching; only .btn.wide spans the column. Text areas
+   fill their container. Groups of buttons always go in .row-actions or
+   .actions-row, which space them. */
+.form > .btn,
+.form > a.btn,
+.skill-edit > .btn {
+  align-self: flex-start;
+}
+.form > .btn.wide {
+  align-self: stretch;
+}
+textarea {
+  width: 100%;
+  resize: vertical;
+}
+.composer textarea {
+  width: auto;
+}
+.skill-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+  padding: 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.skill-edit .row-actions {
+  margin-top: 0;
+}
+.skill-card .row-actions {
+  margin-top: 6px;
+}
+a {
+  color: var(--accent);
+}
+a:hover {
+  color: var(--accent-hover);
+}
+td.small {
+  white-space: nowrap;
+}
+
+/* ---- Narrow screens: sidebar and side panel open as overlays ---- */
+.menu-btn {
+  display: none;
+}
+@media (max-width: 860px) {
+  .menu-btn {
+    display: inline-flex;
+    margin-right: 6px;
+    vertical-align: middle;
+  }
+  .empty-main {
+    position: relative;
+  }
+  .menu-btn.corner {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+  }
+  .app.nav-open .sidebar {
+    display: flex;
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: min(300px, 86vw);
+    z-index: 60;
+    box-shadow: 4px 0 24px rgba(0, 0, 0, 0.18);
+  }
+  .app.with-panel .panel {
+    display: flex;
+    position: fixed;
+    inset: 0 0 0 auto;
+    width: min(380px, 92vw);
+    z-index: 60;
+    box-shadow: -4px 0 24px rgba(0, 0, 0, 0.18);
+  }
+  .overlay-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.32);
+    z-index: 55;
+  }
+  .topbar {
+    padding: 8px 12px;
+  }
+  .topbar-title .muted {
+    display: none;
+  }
+  .composer-wrap {
+    padding: 0 12px 12px;
+  }
+  .settings .tabs,
+  .settings-head + .tabs {
+    flex-wrap: wrap;
+  }
+}
+.claude-panel > .claude-row:first-of-type {
+  border-top: none;
+}
+.claude-panel.embedded {
+  margin: 0;
+  background: var(--bg);
+}
+.plan + .link,
+.plan .link {
+  margin-top: 8px;
+  display: inline-block;
+}
+.row-actions label.check {
+  margin: 0;
 }

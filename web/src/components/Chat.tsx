@@ -983,16 +983,14 @@ export function Chat({
                     : `${stateLabel(st)}…`}
               </div>
             )}
-          {!running &&
-            (st?.state === "error" ||
-              st?.state === "paused" ||
-              st?.state === "locked") && (
-              <div
-                className={`notice ${st.state === "error" ? "error" : "warn"}`}
-              >
-                {stateLabel(st)}
-              </div>
-            )}
+          {/* A pause already posts its own notice in the conversation. */}
+          {!running && (st?.state === "error" || st?.state === "locked") && (
+            <div
+              className={`notice ${st.state === "error" ? "error" : "warn"}`}
+            >
+              {stateLabel(st)}
+            </div>
+          )}
         </div>
       </div>
       <div className="composer-wrap">
