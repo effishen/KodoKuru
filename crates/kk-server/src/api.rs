@@ -503,6 +503,8 @@ pub async fn get_vm_check(State(st): State<AppState>, _a: Authed) -> R {
         "running": st.rt.vm_check_running(),
         "result": st.rt.vm_check_result(),
         "log": st.rt.vm_check_log(),
+        "steps": st.rt.vm_check_steps().1,
+        "started": st.rt.vm_check_steps().0,
         "cpus": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
         "memory_gib": kk_env::host_memory_gib(),
     })))

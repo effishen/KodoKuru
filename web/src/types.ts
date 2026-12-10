@@ -286,6 +286,15 @@ export interface VmCheckState {
     summary: string;
   } | null;
   log: string[];
+  /** Live steps of a running check, and when it started (unix ms). */
+  steps?: {
+    name: string;
+    state: string;
+    detail: string;
+    started: number;
+    ms: number | null;
+  }[];
+  started?: number | null;
   cpus: number;
   memory_gib: number;
 }

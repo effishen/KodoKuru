@@ -65,6 +65,18 @@ pub fn engine_transport(base_url: &str) -> &'static str {
 }
 
 
+/// One step of a running VM check.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct VmCheckLiveStep {
+    pub name: String,
+    /// running | ok | failed
+    pub state: String,
+    pub detail: String,
+    /// Unix ms.
+    pub started: i64,
+    pub ms: Option<u64>,
+}
+
 pub struct Runtime {
     pub home: Home,
     pub client: Client,
@@ -77,6 +89,9 @@ pub struct Runtime {
     vm_check: std::sync::Mutex<Option<tokio_util::sync::CancellationToken>>,
     /// Recent VM check output, for pages that poll instead of streaming.
     vm_check_log: std::sync::Mutex<Vec<String>>,
+    /// The VM check's steps so far (from its progress markers), for a live
+    /// step list that doesn't depend on the capped log.
+    vm_check_steps: std::sync::Mutex<(Option<i64>, Vec<VmCheckLiveStep>)>,
     /// KodoKuru's MCP server for Claude Code runs.
     pub mcp: crate::mcp::Registry,
     /// Installing and signing in Claude Code from the web interface.
@@ -101,6 +116,7 @@ impl Runtime {
             live,
             vm_check: Default::default(),
             vm_check_log: Default::default(),
+            vm_check_steps: Default::default(),
             mcp: Default::default(),
             claude: Default::default(),
         }))
@@ -521,6 +537,11 @@ impl Runtime {
         self.vm_check_log.lock().unwrap().clone()
     }
 
+    /// When the running check started (unix ms) and its steps so far.
+    pub fn vm_check_steps(&self) -> (Option<i64>, Vec<VmCheckLiveStep>) {
+        self.vm_check_steps.lock().unwrap().clone()
+    }
+
     pub fn vm_check_running(&self) -> bool {
         self.vm_check.lock().unwrap().is_some()
     }
@@ -536,12 +557,31 @@ impl Runtime {
             c
         };
         self.vm_check_log.lock().unwrap().clear();
+        *self.vm_check_steps.lock().unwrap() = (Some(chrono::Utc::now().timestamp_millis()), Vec::new());
         let me = self.clone();
         tokio::spawn(async move {
             me.publish(None, Live::VmCheck { running: true, line: None, result: None });
             let pub_rt = me.clone();
             let progress = move |line: String| {
                 tracing::info!("vm check: {line}");
+                {
+                    // Step markers from kk_env::vmcheck: "▸ name", "  ok: …", "  failed: …".
+                    let mut st = pub_rt.vm_check_steps.lock().unwrap();
+                    if let Some(name) = line.strip_prefix("▸ ") {
+                        st.1.push(VmCheckLiveStep { name: name.trim().into(), state: "running".into(), detail: String::new(), started: chrono::Utc::now().timestamp_millis(), ms: None });
+                    } else if let Some(last) = st.1.last_mut().filter(|s| s.state == "running") {
+                        let done = |s: &mut VmCheckLiveStep, state: &str, d: &str| {
+                            s.state = state.into();
+                            s.detail = d.trim().into();
+                            s.ms = Some((chrono::Utc::now().timestamp_millis() - s.started).max(0) as u64);
+                        };
+                        if let Some(d) = line.strip_prefix("  ok: ") {
+                            done(last, "ok", d);
+                        } else if let Some(d) = line.strip_prefix("  failed: ") {
+                            done(last, "failed", d);
+                        }
+                    }
+                }
                 {
                     let mut log = pub_rt.vm_check_log.lock().unwrap();
                     log.push(line.clone());

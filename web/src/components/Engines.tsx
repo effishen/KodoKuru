@@ -241,7 +241,12 @@ export function Engines({ health }: { health: EngineHealth[] }) {
       {msg && (
         <div className={msg.ok ? "ok small" : "error small"}>{msg.text}</div>
       )}
-      {(hasClaude || edit?.entry === null) && <ClaudeCodePanel />}
+      {/* With the form open, the form shows it for Claude types only. */}
+      {!edit && hasClaude && (
+        <ClaudeCodePanel
+          signIn={engines.some((e) => typeOf(e) === "claude_sub")}
+        />
+      )}
       <details className="advanced">
         <summary>
           Advanced: edit engines.toml (voice, image and other engine kinds,
@@ -526,14 +531,17 @@ function EngineForm({
         </label>
       </div>
       {claude && (
-        <p className="muted small">
-          Claude Code runs as the workspace's agent in a sandbox that sees only
-          that workspace; KodoKuru's tools, approvals and checks still apply.
-          Whatever it reads is sent to Anthropic.{" "}
-          {type === "claude_sub"
-            ? "Install and sign in below."
-            : "Install it below; no sign-in is needed with an API key."}
-        </p>
+        <>
+          <p className="muted small">
+            Claude Code runs as the workspace's agent in a sandbox that sees
+            only that workspace; KodoKuru's tools, approvals and checks still
+            apply. Whatever it reads is sent to Anthropic.{" "}
+            {type === "claude_sub"
+              ? "Install it and sign in here:"
+              : "Install it here (no sign-in is needed with an API key):"}
+          </p>
+          <ClaudeCodePanel signIn={type === "claude_sub"} embedded />
+        </>
       )}
       {err && <div className="error small">{err}</div>}
       <div className="row-actions">
@@ -569,7 +577,13 @@ interface ClaudeState {
 }
 
 /** Install, update and sign in Claude Code. */
-export function ClaudeCodePanel() {
+export function ClaudeCodePanel({
+  signIn = true,
+  embedded,
+}: {
+  signIn?: boolean;
+  embedded?: boolean;
+}) {
   const [s, setS] = useState<ClaudeState | null>(null);
   const [latest, setLatest] = useState<string | null>(null);
   const [url, setUrl] = useState<string | null>(null);
@@ -626,8 +640,8 @@ export function ClaudeCodePanel() {
     ? Math.round((s.job.done_bytes / s.job.total_bytes) * 100)
     : 0;
   return (
-    <div className="claude-panel">
-      <h3>Claude Code</h3>
+    <div className={`claude-panel ${embedded ? "embedded" : ""}`}>
+      {!embedded && <h3>Claude Code</h3>}
       {!s.bubblewrap && (
         <p className="warn-text small">
           The sandbox program (bubblewrap) is missing on this machine, so Claude
@@ -676,100 +690,104 @@ export function ClaudeCodePanel() {
             : "Install Claude Code"}
         </button>
       </div>
-      <div className="claude-row">
-        <span className={`dot-s ${signedIn ? "online" : "offline"}`} />
-        <div className="grow">
-          <b>Sign-in (Claude subscription)</b>
-          <div className="muted small">
-            {!installed
-              ? "Install Claude Code first."
-              : signedIn
-                ? `Signed in${s.auth?.plan ? ` · ${s.auth.plan} plan` : ""}${s.auth?.method && s.auth.method !== "claude.ai" ? ` · ${s.auth.method}` : ""}`
-                : "Not signed in. Engines with an API key don't need this."}
+      {signIn && (
+        <>
+          <div className="claude-row">
+            <span className={`dot-s ${signedIn ? "online" : "offline"}`} />
+            <div className="grow">
+              <b>Sign-in (Claude subscription)</b>
+              <div className="muted small">
+                {!installed
+                  ? "Install Claude Code first."
+                  : signedIn
+                    ? `Signed in${s.auth?.plan ? ` · ${s.auth.plan} plan` : ""}${s.auth?.method && s.auth.method !== "claude.ai" ? ` · ${s.auth.method}` : ""}`
+                    : "Not signed in. Engines with an API key don't need this."}
+              </div>
+            </div>
+            {installed && !signedIn && !url && (
+              <button
+                className="btn small primary"
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    const r = await api.post<{ url: string }>("/claude/login", {
+                      console: false,
+                    });
+                    setUrl(r.url);
+                  })
+                }
+              >
+                Sign in
+              </button>
+            )}
+            {installed && signedIn && (
+              <button
+                className="btn small ghost"
+                disabled={busy}
+                onClick={() =>
+                  confirm("Sign Claude Code out on this machine?") &&
+                  run(() => api.post("/claude/logout").then(() => {}))
+                }
+              >
+                Sign out
+              </button>
+            )}
           </div>
-        </div>
-        {installed && !signedIn && !url && (
-          <button
-            className="btn small primary"
-            disabled={busy}
-            onClick={() =>
-              run(async () => {
-                const r = await api.post<{ url: string }>("/claude/login", {
-                  console: false,
-                });
-                setUrl(r.url);
-              })
-            }
-          >
-            Sign in
-          </button>
-        )}
-        {installed && signedIn && (
-          <button
-            className="btn small ghost"
-            disabled={busy}
-            onClick={() =>
-              confirm("Sign Claude Code out on this machine?") &&
-              run(() => api.post("/claude/logout").then(() => {}))
-            }
-          >
-            Sign out
-          </button>
-        )}
-      </div>
-      {url && (
-        <div className="claude-login">
-          <ol className="small">
-            <li>
-              Open{" "}
-              <a href={url} target="_blank" rel="noreferrer noopener">
-                Anthropic's sign-in page
-              </a>{" "}
-              and approve access with your Claude account.
-            </li>
-            <li>Copy the code it shows and paste it here.</li>
-          </ol>
-          <div className="row-actions">
-            <input
-              className="grow"
-              autoComplete="off"
-              placeholder="Paste the code"
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-            />
-            <button
-              className="btn small primary"
-              disabled={busy || !code.trim()}
-              onClick={() =>
-                run(async () => {
-                  const r = await api.post<{ message: string }>(
-                    "/claude/login/code",
-                    { code: code.trim() },
-                  );
-                  setCode("");
-                  setUrl(null);
-                  setMsg({ ok: true, text: r.message || "Signed in." });
-                })
-              }
-            >
-              Finish sign-in
-            </button>
-            <button
-              className="btn small ghost"
-              onClick={() =>
-                run(() =>
-                  api.post("/claude/login/cancel").then(() => setUrl(null)),
-                )
-              }
-            >
-              Cancel
-            </button>
-          </div>
-          <p className="muted small">
-            The code goes straight to the official Claude Code program, which
-            keeps the sign-in; KodoKuru doesn't store it.
-          </p>
-        </div>
+          {url && (
+            <div className="claude-login">
+              <ol className="small">
+                <li>
+                  Open{" "}
+                  <a href={url} target="_blank" rel="noreferrer noopener">
+                    Anthropic's sign-in page
+                  </a>{" "}
+                  and approve access with your Claude account.
+                </li>
+                <li>Copy the code it shows and paste it here.</li>
+              </ol>
+              <div className="row-actions">
+                <input
+                  className="grow"
+                  autoComplete="off"
+                  placeholder="Paste the code"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                />
+                <button
+                  className="btn small primary"
+                  disabled={busy || !code.trim()}
+                  onClick={() =>
+                    run(async () => {
+                      const r = await api.post<{ message: string }>(
+                        "/claude/login/code",
+                        { code: code.trim() },
+                      );
+                      setCode("");
+                      setUrl(null);
+                      setMsg({ ok: true, text: r.message || "Signed in." });
+                    })
+                  }
+                >
+                  Finish sign-in
+                </button>
+                <button
+                  className="btn small ghost"
+                  onClick={() =>
+                    run(() =>
+                      api.post("/claude/login/cancel").then(() => setUrl(null)),
+                    )
+                  }
+                >
+                  Cancel
+                </button>
+              </div>
+              <p className="muted small">
+                The code goes straight to the official Claude Code program,
+                which keeps the sign-in; KodoKuru doesn't store it.
+              </p>
+            </div>
+          )}
+        </>
       )}
       {msg && (
         <div className={msg.ok ? "ok small" : "error small"}>{msg.text}</div>
