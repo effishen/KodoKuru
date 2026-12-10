@@ -79,6 +79,8 @@ pub struct Runtime {
     vm_check_log: std::sync::Mutex<Vec<String>>,
     /// KodoKuru's MCP server for Claude Code runs.
     pub mcp: crate::mcp::Registry,
+    /// Installing and signing in Claude Code from the web interface.
+    pub claude: Arc<crate::claude_setup::Setup>,
 }
 
 impl Runtime {
@@ -100,6 +102,7 @@ impl Runtime {
             vm_check: Default::default(),
             vm_check_log: Default::default(),
             mcp: Default::default(),
+            claude: Default::default(),
         }))
     }
 
@@ -251,6 +254,48 @@ impl Runtime {
         Ok(())
     }
 
+    /// Add or change one engine from the settings form (`fields` are the
+    /// keys it sets). An API key given with it goes into the vault as
+    /// `engine-<id>` and the engine refers to it; the key never reaches
+    /// engines.toml.
+    pub async fn upsert_engine(self: &Arc<Self>, mut fields: serde_json::Map<String, serde_json::Value>, key: Option<String>, make_default: bool) -> Result<()> {
+        let id = fields.get("id").and_then(|v| v.as_str()).context("engine id is required")?.to_string();
+        anyhow::ensure!(valid_ident(&id), "engine id may use letters, digits, '-', '_' and '.'");
+        if let Some(k) = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()) {
+            let name = format!("engine-{id}");
+            self.with_vault(|v| v.set(&name, &k)).await?;
+            fields.insert("api_key".into(), serde_json::Value::String(format!("secret:{name}")));
+        }
+        let f = self.home.upsert_engine(&fields, make_default)?;
+        *self.engines.write().await = f;
+        let me = self.clone();
+        tokio::spawn(async move { me.check_health().await });
+        Ok(())
+    }
+
+    /// Remove an engine (and the key KodoKuru stored for it).
+    pub async fn remove_engine(self: &Arc<Self>, id: &str) -> Result<()> {
+        let f = self.home.remove_engine(id)?;
+        *self.engines.write().await = f;
+        let name = format!("engine-{id}");
+        let _ = self.with_vault(|v| v.remove(&name).map(|_| ())).await;
+        let me = self.clone();
+        tokio::spawn(async move { me.check_health().await });
+        Ok(())
+    }
+
+    /// The first Claude Code engine (for its `command`), or the defaults.
+    pub async fn claude_engine(&self) -> EngineConfig {
+        self.engines
+            .read()
+            .await
+            .engines
+            .iter()
+            .find(|e| e.backend == EngineBackend::ClaudeCode)
+            .cloned()
+            .unwrap_or_else(|| toml::from_str("id = \"claude\"\nbackend = \"claude_code\"").expect("default engine"))
+    }
+
     /// The chat engine to use: an explicit override (helpers), else the
     /// workspace default, else the global default, else the first chat engine.
     pub async fn chat_engine(&self, settings: &WorkspaceSettings, override_id: Option<&str>) -> Result<EngineConfig> {
@@ -334,7 +379,7 @@ impl Runtime {
                         h.status = if signed_in { "online" } else if key.is_err() { "locked" } else { "offline" }.into();
                         if !signed_in {
                             h.detail = Some(if e.api_key.is_empty() {
-                                "Claude Code is not signed in: run `kodokuru claude login` on the KodoKuru machine".into()
+                                "Claude Code is not signed in: Settings → Engines → Claude Code → Sign in".into()
                             } else {
                                 "the API key is not available (vault locked or secret missing)".into()
                             });

@@ -60,6 +60,7 @@ mime_guess = "2"
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
 tar = "0.4"
+toml_edit = "0.22"
 flate2 = "1"
 
 [profile.release]

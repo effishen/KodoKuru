@@ -261,6 +261,77 @@ impl Home {
         Ok(f)
     }
 
+    /// Add or change one engine from the settings form, keeping the rest of
+    /// engines.toml (comments, other engines, hand-written keys) as it is.
+    /// `fields` are the keys the form sets; `null` removes a key. With
+    /// `make_default`, or when there is no default yet, it becomes the
+    /// default chat engine.
+    pub fn upsert_engine(&self, fields: &serde_json::Map<String, serde_json::Value>, make_default: bool) -> Result<EnginesFile> {
+        let id = fields.get("id").and_then(|v| v.as_str()).context("engine id is required")?.to_string();
+        anyhow::ensure!(kk_core::valid_ident(&id), "engine id may use letters, digits, '-', '_' and '.'");
+        let raw = self.engines_raw().unwrap_or_default();
+        let mut doc: toml_edit::DocumentMut = raw.parse().context("engines.toml is not valid TOML")?;
+        let arr = doc
+            .entry("engine")
+            .or_insert(toml_edit::Item::ArrayOfTables(Default::default()))
+            .as_array_of_tables_mut()
+            .context("`engine` in engines.toml must be [[engine]] tables")?;
+        let pos = arr.iter().position(|t| t.get("id").and_then(|v| v.as_str()) == Some(id.as_str()));
+        let table = match pos {
+            Some(i) => arr.get_mut(i).expect("index"),
+            None => {
+                arr.push(toml_edit::Table::new());
+                arr.get_mut(arr.len() - 1).expect("pushed")
+            }
+        };
+        // `id` first, so new entries read naturally.
+        let mut keys: Vec<&String> = fields.keys().collect();
+        keys.sort_by_key(|k| k.as_str() != "id");
+        for k in keys {
+            let v = &fields[k];
+            if v.is_null() {
+                table.remove(k);
+                continue;
+            }
+            let mut new = json_to_toml(v).with_context(|| format!("engine field `{k}`"))?;
+            // Keep a trailing comment on the line.
+            if let Some(old) = table.get(k).and_then(|i| i.as_value()) {
+                *new.decor_mut() = old.decor().clone();
+            }
+            table[k.as_str()] = toml_edit::Item::Value(new);
+        }
+        let is_chat = table.get("kind").and_then(|v| v.as_str()).unwrap_or("chat") == "chat";
+        let no_default = doc.get("default_chat").and_then(|v| v.as_str()).unwrap_or("").is_empty();
+        if is_chat && (make_default || no_default) {
+            doc["default_chat"] = toml_edit::value(id);
+        }
+        self.save_engines_raw(&doc.to_string())
+    }
+
+    /// Remove one engine; if it was the default, the next chat engine
+    /// becomes the default.
+    pub fn remove_engine(&self, id: &str) -> Result<EnginesFile> {
+        let raw = self.engines_raw().unwrap_or_default();
+        let mut doc: toml_edit::DocumentMut = raw.parse().context("engines.toml is not valid TOML")?;
+        if let Some(arr) = doc.get_mut("engine").and_then(|i| i.as_array_of_tables_mut()) {
+            arr.retain(|t| t.get("id").and_then(|v| v.as_str()) != Some(id));
+        }
+        if doc.get("default_chat").and_then(|v| v.as_str()) == Some(id) {
+            let next = doc
+                .get("engine")
+                .and_then(|i| i.as_array_of_tables())
+                .and_then(|a| a.iter().find(|t| t.get("kind").and_then(|v| v.as_str()).unwrap_or("chat") == "chat"))
+                .and_then(|t| t.get("id").and_then(|v| v.as_str()).map(str::to_string));
+            match next {
+                Some(n) => doc["default_chat"] = toml_edit::value(n),
+                None => {
+                    doc.remove("default_chat");
+                }
+            }
+        }
+        self.save_engines_raw(&doc.to_string())
+    }
+
     // ----------------------------------------------- skills & templates
 
     pub fn skills_dir(&self) -> PathBuf {
@@ -438,9 +509,63 @@ fn backup_home_config(root: &Path, from_version: u32) -> Result<()> {
     Ok(())
 }
 
+fn json_to_toml(v: &serde_json::Value) -> Result<toml_edit::Value> {
+    use serde_json::Value as J;
+    Ok(match v {
+        J::String(s) => s.as_str().into(),
+        J::Bool(b) => (*b).into(),
+        J::Number(n) => match n.as_i64() {
+            Some(i) => i.into(),
+            None => n.as_f64().context("number")?.into(),
+        },
+        J::Array(items) => {
+            let mut a = toml_edit::Array::new();
+            for i in items {
+                a.push(json_to_toml(i)?);
+            }
+            a.into()
+        }
+        J::Object(map) => {
+            let mut t = toml_edit::InlineTable::new();
+            for (k, v) in map {
+                if !v.is_null() {
+                    t.insert(k, json_to_toml(v)?);
+                }
+            }
+            t.into()
+        }
+        J::Null => anyhow::bail!("null"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn engines_are_edited_without_losing_the_rest() {
+        let d = tempfile::tempdir().unwrap();
+        let h = Home::open(&d.path().join("home"), &d.path().join("cache")).unwrap();
+        h.save_engines_raw("# my notes\ndefault_chat = \"local\"\n\n[[engine]]\nid = \"local\" # the Mac\nbase_url = \"http://10.0.0.2:8000/v1\"\ncontext_window = 65536\n").unwrap();
+        let add = |j: serde_json::Value, def: bool| h.upsert_engine(j.as_object().unwrap(), def);
+        let f = add(serde_json::json!({"id": "claude", "backend": "claude_code", "model": "opus"}), false).unwrap();
+        assert_eq!(f.default_chat, "local", "an existing default stays");
+        assert_eq!(f.engines.len(), 2);
+        // Editing changes only the given keys; null removes one.
+        let f = add(serde_json::json!({"id": "local", "model": "qwen", "notes": null, "extra": {"top_k": 20}}), true).unwrap();
+        let local = f.engines.iter().find(|e| e.id == "local").unwrap();
+        assert_eq!((local.model.as_str(), local.context_window), ("qwen", 65536));
+        assert_eq!(local.extra.get("top_k").and_then(|v| v.as_integer()), Some(20));
+        let raw = h.engines_raw().unwrap();
+        assert!(raw.contains("# my notes") && raw.contains("# the Mac"), "comments kept:\n{raw}");
+        // Invalid input is refused and nothing is written.
+        assert!(add(serde_json::json!({"id": "bad", "backend": "claude_code", "temperature": 0.5}), false).is_err());
+        assert!(add(serde_json::json!({"id": "no spaces"}), false).is_err());
+        assert_eq!(h.load_engines().unwrap().engines.len(), 2);
+        // Removing the default picks the next chat engine.
+        let f = h.remove_engine("local").unwrap();
+        assert_eq!((f.default_chat.as_str(), f.engines.len()), ("claude", 1));
+    }
 
     #[test]
     fn open_creates_layout_and_is_idempotent() {

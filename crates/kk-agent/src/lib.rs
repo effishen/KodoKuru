@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod claude;
+pub mod claude_setup;
 pub mod mcp;
 pub mod context;
 pub mod evals;

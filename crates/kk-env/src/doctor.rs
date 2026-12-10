@@ -179,7 +179,7 @@ pub fn check(cache: &Path) -> Report {
         ok: true,
         detail: claude
             .map(|p| format!("{} (sign in with `kodokuru claude login`)", p.display()))
-            .unwrap_or_else(|| "not installed (optional: only for Claude Code engines; see https://code.claude.com)".into()),
+            .unwrap_or_else(|| "not on PATH (optional: Settings → Engines → Claude Code installs it into the KodoKuru folder)".into()),
         apt: None,
         hint: None,
         vm_only: false,

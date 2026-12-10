@@ -217,6 +217,102 @@ pub async fn check_engines(State(st): State<AppState>, _a: Authed) -> R {
     Ok(Json(json!({"health": st.rt.health().await})))
 }
 
+#[derive(Deserialize)]
+pub struct EngineEntryReq {
+    /// The keys the form sets (`null` removes one).
+    engine: serde_json::Map<String, Value>,
+    /// An API key to store in the vault for this engine.
+    #[serde(default)]
+    key: Option<String>,
+    #[serde(default)]
+    make_default: bool,
+}
+
+pub async fn upsert_engine(State(st): State<AppState>, _a: Authed, Json(r): Json<EngineEntryReq>) -> R {
+    st.rt.upsert_engine(r.engine, r.key, r.make_default).await?;
+    Ok(Json(json!({"engines": st.rt.engines().await, "raw": st.rt.home.engines_raw()?})))
+}
+
+pub async fn delete_engine(State(st): State<AppState>, _a: Authed, Path(id): Path<String>) -> R {
+    st.rt.remove_engine(&id).await?;
+    Ok(Json(json!({"engines": st.rt.engines().await, "raw": st.rt.home.engines_raw()?})))
+}
+
+/// Claude Code on this machine: installed version, install job, sign-in.
+pub async fn claude_status(State(st): State<AppState>, _a: Authed) -> R {
+    let root = &st.rt.home.root;
+    let engine = st.rt.claude_engine().await;
+    let program = kk_agent::claude::program(&engine, root).ok();
+    let auth = match &program {
+        Some(_) => kk_agent::claude::auth_status(root, &engine, false).await.unwrap_or_else(|e| json!({"error": format!("{e:#}")})),
+        None => Value::Null,
+    };
+    Ok(Json(json!({
+        "installed": program.as_ref().map(|p| json!({
+            "path": p.path.display().to_string(),
+            "managed": kk_agent::claude_setup::managed_program(root).is_some_and(|m| m.canonicalize().ok().as_ref() == Some(&p.path)),
+            "version": auth["version"],
+        })),
+        "bubblewrap": std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("bwrap").is_file())),
+        "job": st.rt.claude.job(),
+        "auth": auth,
+        "login_pending": st.rt.claude.pending_login().await,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct ChannelQ {
+    #[serde(default)]
+    channel: Option<String>,
+}
+
+pub async fn claude_latest(_st: State<AppState>, _a: Authed, Query(q): Query<ChannelQ>) -> R {
+    let version = kk_agent::claude_setup::latest_version(q.channel.as_deref().unwrap_or("latest")).await?;
+    Ok(Json(json!({"version": version})))
+}
+
+pub async fn claude_install(State(st): State<AppState>, _a: Authed, Json(q): Json<ChannelQ>) -> R {
+    st.rt.claude.start_install(st.rt.home.root.clone(), q.channel.unwrap_or_else(|| "latest".into()))?;
+    Ok(Json(json!({"job": st.rt.claude.job()})))
+}
+
+#[derive(Deserialize)]
+pub struct ClaudeLoginReq {
+    #[serde(default)]
+    console: bool,
+}
+
+pub async fn claude_login(State(st): State<AppState>, _a: Authed, Json(r): Json<ClaudeLoginReq>) -> R {
+    let engine = st.rt.claude_engine().await;
+    let url = st.rt.claude.start_login(&st.rt.home.root, &engine, r.console).await?;
+    Ok(Json(json!({"url": url})))
+}
+
+#[derive(Deserialize)]
+pub struct ClaudeCodeReq {
+    code: String,
+}
+
+pub async fn claude_login_code(State(st): State<AppState>, _a: Authed, Json(r): Json<ClaudeCodeReq>) -> R {
+    let message = st.rt.claude.finish_login(&r.code).await?;
+    let rt = st.rt.clone();
+    tokio::spawn(async move { rt.check_health().await });
+    Ok(Json(json!({"ok": true, "message": message})))
+}
+
+pub async fn claude_login_cancel(State(st): State<AppState>, _a: Authed) -> R {
+    st.rt.claude.cancel_login().await;
+    Ok(Json(json!({"ok": true})))
+}
+
+pub async fn claude_logout(State(st): State<AppState>, _a: Authed) -> R {
+    let engine = st.rt.claude_engine().await;
+    kk_agent::claude_setup::logout(&st.rt.home.root, &engine)?;
+    let rt = st.rt.clone();
+    tokio::spawn(async move { rt.check_health().await });
+    Ok(Json(json!({"ok": true})))
+}
+
 pub async fn list_secrets(State(st): State<AppState>, _a: Authed) -> R {
     let names = st.rt.with_vault(|v| Ok(v.names())).await?;
     Ok(Json(json!({"names": names})))
@@ -461,10 +557,19 @@ pub async fn list_workspaces(State(st): State<AppState>, _a: Authed) -> R {
 pub struct CreateWs {
     name: String,
     template: String,
+    /// The agent's engine (empty = the global default).
+    #[serde(default)]
+    engine: Option<String>,
 }
 
 pub async fn create_workspace(State(st): State<AppState>, _a: Authed, Json(r): Json<CreateWs>) -> R {
+    if let Some(e) = r.engine.as_deref().filter(|e| !e.is_empty()) {
+        anyhow::Context::with_context(st.rt.engine(e).await, || format!("unknown engine {e}"))?;
+    }
     let w = st.rt.create_workspace(&r.name, &r.template).await?;
+    if let Some(e) = r.engine.filter(|e| !e.is_empty()) {
+        w.update_manifest(|m| m.settings.default_engine = e)?;
+    }
     Ok(Json(json!({"id": w.id()})))
 }
 

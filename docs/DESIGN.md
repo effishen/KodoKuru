@@ -114,7 +114,13 @@ Per-workspace encryption under the vault key is on the roadmap if a threat model
 
 ## Engines
 
-`engines.toml` lists every engine. **Chat** engines are an agent's brain; other kinds (TTS, image) are capabilities the agent can use through the `media` tools once a skill unlocks them. Each engine has `max_concurrent`, and the scheduler holds one inference slot per request. With one slot (one Mac running oMLX), agents take turns, request by request.
+`engines.toml` lists every engine. It is edited from Settings → Engines:
+- an **Add engine** form for your own server, Claude (subscription), Claude (API key) or another API provider;
+- edit, make default and remove on each engine.
+
+Form changes go through `toml_edit`, so comments and hand-written keys stay. Keys typed in the form go to the vault, never into the file. Each workspace picks its agent, helper and reviewer engines from dropdowns, and its agent engine already at creation. The raw file stays editable under *Advanced*, for every option and for voice and image engines.
+
+ **Chat** engines are an agent's brain; other kinds (TTS, image) are capabilities the agent can use through the `media` tools once a skill unlocks them. Each engine has `max_concurrent`, and the scheduler holds one inference slot per request. With one slot (one Mac running oMLX), agents take turns, request by request.
 
 A background loop checks `GET /models` on every engine every 20 s, and the UI shows online/offline/busy. When an engine is unreachable, runs move to *waiting for engine* and retry with backoff (3 s → 60 s); they don't fail.
 
@@ -230,8 +236,16 @@ Commits and PRs stay the user's: KodoKuru sets Claude Code's attribution setting
 
 ### Sign-in, limits and terms
 
-- **Subscription:** run `kodokuru claude login` once on the KodoKuru machine. It runs Claude Code's own `claude auth login` with KodoKuru's config folder, so the sign-in lives in the home and moves with it. KodoKuru never reads the credentials: `kodokuru claude status` and Settings → Engines show only the version, whether it is signed in, and the plan type.
-- **API key:** set `api_key`. It is passed from the vault to the sandboxed process only.
+- **Install** (Settings → Engines → Claude Code → Install; nothing is installed until then). Anthropic publishes the native `claude` program per platform as an npm package (`@anthropic-ai/claude-code-linux-x64`, …). KodoKuru:
+  1. downloads that package from the npm registry over TLS, with no npm or Node.js involved;
+  2. checks the SHA-512 the registry publishes for it;
+  3. unpacks only the program into `<home>/tools/claude-code/<version>/`;
+  4. checks that it runs and reports that version;
+  5. switches `current` to it, keeping the previous version.
+
+  The install moves with the home folder. An engine's `command`, or a `claude` on PATH, is used if there's no managed copy. Update is the same button.
+- **Subscription sign-in** (Settings → Engines → Claude Code → Sign in). KodoKuru runs the official `claude auth login` with its config folder (`<home>/claude-code/`, so the sign-in moves with the home). It shows the sign-in link the program prints, and passes the code the user pastes back to the program's input. The program exchanges the code with Anthropic and stores the credentials. KodoKuru never stores or logs the code, and doesn't put it or the link in error messages. Settings shows only the version, whether it is signed in, and the plan type. `kodokuru claude login|status|logout` does the same from a terminal.
+- **API key:** entered in the engine form, stored in the vault as `engine-<id>` and referenced from `engines.toml`. It is passed from the vault to the sandboxed process only.
 - **Usage limits.** When the plan's limit is reached (Claude Code's `rate_limit_event`), the run waits until the reported reset time and continues the same session. It pauses instead if `engine_wait_minutes` is shorter. Usage warnings appear as notices, and API retries show as *waiting for engine*.
 - **Terms.** This is the use Anthropic's terms describe: the unmodified Claude Code binary, signed in by its owner through Anthropic's flow, for their own individual use. KodoKuru doesn't extract or reuse tokens, doesn't offer Claude to anyone else, and doesn't present itself as Claude Code. Subscription limits assume ordinary individual use; many unattended agents in parallel is the user's call to make.
 - **Data.** Whatever Claude reads (workspace files, command output, delegated reports) is sent to Anthropic. Choosing this engine for a workspace is that decision; local engines keep everything on your hardware.
@@ -256,8 +270,14 @@ These tests run the real `claude` 2.1.341, offline, against a fake Anthropic API
 
 Unit tests cover the stream parser (including subagent messages, block merging and tool calls recorded before they run), the classification of usage limits, sign-in and failures, the command line, and the sandbox mounts. A headless-browser run against the same fakes checked the chat, the Inference panel and the engine status.
 
+Setup from the web interface is tested too:
+- the managed install against the real npm registry (download, SHA-512 check, unpack, version check, no-op reinstall; an ignored test, since it downloads ~100 MB);
+- the sign-in relay with the real `claude auth login` in a throwaway home: the link is shown, the code is passed on, and a failure is reported without echoing the code;
+- engine add, edit and remove keep comments and hand-written keys, and refuse invalid input without writing;
+- a browser run: add a local, a Claude-subscription and a Claude-API-key engine through the form, install Claude Code from the button, start the sign-in, create a workspace with Claude as its engine, and set a local helper engine.
+
 **Not verified:**
-- **Subscription sign-in and real usage-limit messages:** they need a real Claude account. Parsing follows the Agent SDK's documented `rate_limit_event`, plus the classic `usage limit reached|<epoch>` text.
+- **Completing a subscription sign-in, and real usage-limit messages:** they need a real Claude account. Parsing follows the Agent SDK's documented `rate_limit_event`, plus the classic `usage limit reached|<epoch>` text.
 - **Real-model behaviour:** for example, how well Claude follows the orchestration guidance.
 - **Bubblewrap as a non-root user** on Ubuntu 24.04+ (AppArmor's user-namespace restriction; Ubuntu's bwrap profile allows it). The tests ran as root.
 

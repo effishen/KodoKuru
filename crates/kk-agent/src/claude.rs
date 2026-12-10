@@ -73,13 +73,16 @@ fn which(name: &str) -> Option<PathBuf> {
     })
 }
 
-/// Find `claude` (the engine's `command`, or on PATH) and the folders it
-/// needs (an npm install also needs `node`).
-pub fn program(engine: &EngineConfig) -> Result<Program> {
-    let given = if engine.command.trim().is_empty() {
-        which("claude").context("the `claude` program was not found on PATH; install Claude Code, or set `command` on the engine")?
-    } else {
+/// Find `claude`: the engine's `command` if set, else the copy KodoKuru
+/// installed in the home (Settings → Engines → Claude Code), else `claude`
+/// on PATH. Also the folders it needs (an npm install also needs `node`).
+pub fn program(engine: &EngineConfig, home_root: &Path) -> Result<Program> {
+    let given = if !engine.command.trim().is_empty() {
         PathBuf::from(engine.command.trim())
+    } else if let Some(p) = crate::claude_setup::managed_program(home_root) {
+        p
+    } else {
+        which("claude").context("Claude Code is not installed: install it in Settings → Engines → Claude Code")?
     };
     let path = given.canonicalize().with_context(|| format!("Claude Code program {}", given.display()))?;
     let mut extra_ro = Vec::new();
@@ -674,7 +677,7 @@ async fn invoke(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, c
     let new_upto = pending.last().map(|e| e.seq).unwrap_or(upto);
 
     // Sandbox.
-    let program = program(engine).map_err(Abort::Fail)?;
+    let program = program(engine, &rt.home.root).map_err(Abort::Fail)?;
     if which("bwrap").is_none() {
         return Err(Abort::Fail(anyhow!(
             "bubblewrap (bwrap) is required to run Claude Code in a sandbox; install it (`sudo apt install bubblewrap`, or `kodokuru doctor --fix`)"
@@ -926,7 +929,7 @@ pub(crate) async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunC
             End::UsageLimit(resets) => wait_for_reset(ws, &agent.id, engine, ctl, resets).await?,
             End::Auth(msg) => {
                 return exit_paused(format!(
-                    "Claude Code is not signed in for engine `{}` ({}); run `kodokuru claude login` on the KodoKuru machine{}",
+                    "Claude Code is not signed in for engine `{}` ({}); sign in under Settings → Engines → Claude Code{}",
                     engine.id,
                     kk_llm::truncate(&msg, 200),
                     if engine.api_key.is_empty() { "" } else { ", or check the API key" }
@@ -960,7 +963,7 @@ pub async fn inspect(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConf
         "backend": "claude_code",
         "agent": agent.name,
         "engine": eng,
-        "program": program(engine).map(|p| p.path.display().to_string()).unwrap_or_else(|e| format!("not found: {e:#}")),
+        "program": program(engine, &ws.rt.home.root).map(|p| p.path.display().to_string()).unwrap_or_else(|e| format!("not found: {e:#}")),
         "session": session,
         "session_upto": upto,
         "helper_engine": helper_engine.map(|e| e.id),
@@ -995,7 +998,7 @@ pub fn config_dir(home_root: &Path) -> PathBuf {
 /// Run `claude` outside the sandbox with KodoKuru's Claude Code config
 /// folder and nothing else of KodoKuru's environment (sign-in commands).
 pub fn plain_command(home_root: &Path, engine: &EngineConfig) -> Result<std::process::Command> {
-    let program = program(engine)?;
+    let program = program(engine, home_root)?;
     let config = config_dir(home_root);
     std::fs::create_dir_all(&config)?;
     let mut c = std::process::Command::new(&program.path);
@@ -1012,7 +1015,7 @@ pub fn plain_command(home_root: &Path, engine: &EngineConfig) -> Result<std::pro
 /// KodoKuru's Claude Code config folder. Never includes the account's
 /// email or any token.
 pub async fn auth_status(home_root: &Path, engine: &EngineConfig, has_key: bool) -> Result<Value> {
-    let program = program(engine)?;
+    let program = program(engine, home_root)?;
     let config = config_dir(home_root);
     std::fs::create_dir_all(&config)?;
     let version = tokio::process::Command::new(&program.path)

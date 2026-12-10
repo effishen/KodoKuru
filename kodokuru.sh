@@ -94,7 +94,9 @@ apt_missing() {
 }
 
 install_packages() {
-  local base=(curl git ca-certificates build-essential tar gzip)
+  # bubblewrap: the sandbox for Claude Code engines (Claude Code itself is
+  # installed from the web interface, only if you add a Claude engine).
+  local base=(curl git ca-certificates build-essential tar gzip bubblewrap)
   local vm=()
   if [ $NO_DOCTOR -eq 0 ]; then
     case "$(uname -m)" in

@@ -1,6 +1,13 @@
 import { useEffect, useState } from "react";
 import { api, live } from "../api";
 import { VmCheck } from "./VmCheck";
+import {
+  Engines,
+  engineList,
+  defaultChat,
+  typeLabel,
+  type EnginesInfo,
+} from "./Engines";
 import type {
   AppState,
   EngineHealth,
@@ -74,152 +81,6 @@ export function Settings({
         {tab === "workspace" && wsId && <WorkspaceSettingsView wsId={wsId} />}
         {tab === "security" && <Security app={app} />}
         {tab === "about" && <About app={app} />}
-      </div>
-    </div>
-  );
-}
-
-function Engines({ health }: { health: EngineHealth[] }) {
-  const [raw, setRaw] = useState("");
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const [h, setH] = useState(health);
-  useEffect(() => setH(health), [health]);
-  useEffect(() => {
-    api
-      .get<{ raw: string; health: EngineHealth[] }>("/engines")
-      .then((r) => (setRaw(r.raw), setH(r.health)));
-  }, []);
-  const save = async () => {
-    try {
-      await api.put("/engines", { raw });
-      setMsg({ ok: true, text: "Saved." });
-      const r = await api.post<{ health: EngineHealth[] }>("/engines/check");
-      setH(r.health);
-    } catch (e: any) {
-      setMsg({ ok: false, text: e.message });
-    }
-  };
-  return (
-    <div>
-      <p className="muted">
-        The engine catalog every workspace picks from. <code>kind</code> is{" "}
-        <code>chat</code>, <code>tts</code>, <code>image</code>,{" "}
-        <code>stt</code> or <code>embeddings</code>. Keep API keys in Secrets
-        and reference them as <code>api_key = "secret:name"</code>. Agents read{" "}
-        <code>notes</code> and <code>cost</code> when choosing engines.
-      </p>
-      <details className="small">
-        <summary>Use Claude (your Claude subscription) as an engine</summary>
-        <p>
-          A chat engine with <code>backend = "claude_code"</code> runs the
-          official Claude Code program for the workspace's agent, in a sandbox
-          that sees only that workspace. Claude Code runs the agent loop;
-          KodoKuru's tools (commands in the workspace's VMs, helpers, ledger,
-          checklist, plans) reach it over MCP, with the same approvals and
-          permissions. Install Claude Code on this machine, then sign in once on
-          it with <code>kodokuru claude login</code> (Anthropic's own sign-in;
-          KodoKuru never sees your credentials). Usage counts against your
-          plan's limits; when a limit is reached the agent waits for the reset.
-          To use an Anthropic API key instead, set{" "}
-          <code>api_key = "secret:…"</code>.
-        </p>
-        <pre className="plain small">{`[[engine]]
-id = "claude"
-backend = "claude_code"
-model = "opus"              # optional: an alias or full model name
-reasoning_effort = "high"   # optional: low, medium, high, xhigh, max
-notes = "Claude via my subscription: orchestrates complex work"`}</pre>
-        <p>
-          To have Claude orchestrate and your local models do delegated work,
-          set the workspace's <i>helper engine</i> to a local engine.
-        </p>
-      </details>
-      <table className="health">
-        <tbody>
-          {h.map((e) => (
-            <tr key={e.id}>
-              <td>
-                <span className={`dot-s ${e.status}`} /> <b>{e.id}</b>
-              </td>
-              <td className="muted">{e.kind}</td>
-              <td>{e.status}</td>
-              <td className="muted small">
-                {e.capacity ? `${e.busy}/${e.capacity} busy` : ""}
-              </td>
-              <td className="muted small">
-                {e.claude ? (
-                  <span>
-                    Claude Code{" "}
-                    {e.claude.version?.replace(" (Claude Code)", "")} ·{" "}
-                    {e.claude.signed_in
-                      ? e.claude.method === "api_key"
-                        ? "API key"
-                        : `signed in${e.claude.plan ? ` (${e.claude.plan})` : ""}`
-                      : "not signed in"}
-                    {e.detail && <div>{e.detail}</div>}
-                  </span>
-                ) : (
-                  e.detail
-                )}
-              </td>
-              <td className="muted small">
-                {!e.claude && e.limits && (
-                  <span
-                    title={[
-                      `context from ${e.limits.context_source}`,
-                      ...e.limits.notes,
-                    ].join("\n")}
-                  >
-                    ctx {e.limits.context_window.toLocaleString()} · out{" "}
-                    {e.limits.max_output_tokens.toLocaleString()} · prompt ≤{" "}
-                    {e.limits.prompt_budget.toLocaleString()}
-                    {e.limits.notes.length > 0 && " ⚠"}
-                  </span>
-                )}
-              </td>
-              <td className="small">
-                {e.transport === "plain" && (
-                  <span
-                    className="pill warn"
-                    title="Prompts, code and replies cross the network unencrypted"
-                  >
-                    unencrypted
-                  </span>
-                )}
-                {e.transport === "tls" && (
-                  <span
-                    className="pill info"
-                    title="TLS; post-quantum key exchange when the server supports it"
-                  >
-                    TLS
-                  </span>
-                )}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {h.some((e) => e.transport === "plain") && (
-        <p className="small warn-text">
-          Engines marked <b>unencrypted</b> use plain HTTP over the network, so
-          prompts, code and replies can be read on the way. Serve them over
-          HTTPS (for example behind a reverse proxy on the Mac) to get TLS,
-          which KodoKuru negotiates with post-quantum key exchange when the
-          server supports it.
-        </p>
-      )}
-      <textarea
-        className="code"
-        value={raw}
-        onChange={(e) => setRaw(e.target.value)}
-        spellCheck={false}
-        rows={22}
-      />
-      <div className="row-actions">
-        <button className="btn primary" onClick={save}>
-          Save engines.toml
-        </button>
-        {msg && <span className={msg.ok ? "ok" : "error"}>{msg.text}</span>}
       </div>
     </div>
   );
@@ -729,6 +590,7 @@ function WorkspaceSettingsView({ wsId }: { wsId: string }) {
   const [root, setRoot] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<PromptProfile[]>([]);
+  const [engines, setEngines] = useState<EnginesInfo | null>(null);
   useEffect(() => {
     api
       .get<any>(`/workspaces/${wsId}`)
@@ -736,6 +598,7 @@ function WorkspaceSettingsView({ wsId }: { wsId: string }) {
     api
       .get<{ profiles: PromptProfile[] }>("/prompts")
       .then((r) => setProfiles(r.profiles));
+    api.get<EnginesInfo>("/engines").then(setEngines);
   }, [wsId]);
   if (!s) return null;
   const set = (k: keyof WorkspaceSettings, v: any) => setS({ ...s, [k]: v });
@@ -773,23 +636,6 @@ function WorkspaceSettingsView({ wsId }: { wsId: string }) {
         <input
           value={s.reviewer_skill}
           onChange={(e) => set("reviewer_skill", e.target.value)}
-        />
-      </label>
-      <label>
-        Reviewer engine (empty = same as the agent; a different model catches
-        different mistakes)
-        <input
-          value={s.reviewer_engine ?? ""}
-          onChange={(e) => set("reviewer_engine", e.target.value || null)}
-        />
-      </label>
-      <label>
-        Helper engine (empty = same as the agent). With Claude as the agent, set
-        a local engine here: Claude orchestrates and hands delegated work to
-        your local models.
-        <input
-          value={s.helper_engine ?? ""}
-          onChange={(e) => set("helper_engine", e.target.value || null)}
         />
       </label>
       <label>
@@ -840,13 +686,27 @@ function WorkspaceSettingsView({ wsId }: { wsId: string }) {
       {policy("command_policy", "Shell commands")}
       {policy("skill_policy", "Agent saving new skills")}
       {policy("paid_engine_policy", "Paid engines")}
-      <label>
-        Default chat engine (empty = global default){" "}
-        <input
-          value={s.default_engine}
-          onChange={(e) => set("default_engine", e.target.value)}
-        />
-      </label>
+      <EngineSelect
+        label="Agent engine"
+        info={engines}
+        value={s.default_engine}
+        onChange={(v) => set("default_engine", v)}
+        emptyLabel={`Default engine (${defaultChat(engines) || "none"})`}
+      />
+      <EngineSelect
+        label="Helper engine: where delegated work runs. With Claude as the agent, pick a local engine so Claude orchestrates and your hardware does the delegated work."
+        info={engines}
+        value={s.helper_engine ?? ""}
+        onChange={(v) => set("helper_engine", v || null)}
+        emptyLabel="Same as the agent"
+      />
+      <EngineSelect
+        label="Reviewer engine: who checks finished work (a different model catches different mistakes)"
+        info={engines}
+        value={s.reviewer_engine ?? ""}
+        onChange={(v) => set("reviewer_engine", v || null)}
+        emptyLabel="Same as the agent"
+      />
       <label>
         Allowed engines (comma separated, empty = all)
         <input
@@ -1349,5 +1209,38 @@ function SkillHistory({
         </details>
       ))}
     </details>
+  );
+}
+
+/** Choose one of the configured chat engines. */
+export function EngineSelect({
+  label,
+  info,
+  value,
+  onChange,
+  emptyLabel,
+}: {
+  label: string;
+  info: EnginesInfo | null;
+  value: string;
+  onChange: (v: string) => void;
+  emptyLabel: string;
+}) {
+  const chat = engineList(info).filter((e) => (e.kind ?? "chat") === "chat");
+  const known = !value || chat.some((e) => e.id === value);
+  return (
+    <label>
+      {label}
+      <select value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">{emptyLabel}</option>
+        {chat.map((e) => (
+          <option key={e.id} value={e.id}>
+            {e.id} ({typeLabel(e)}
+            {e.model ? `, ${e.model}` : ""})
+          </option>
+        ))}
+        {!known && <option value={value}>{value} (not configured)</option>}
+      </select>
+    </label>
   );
 }
