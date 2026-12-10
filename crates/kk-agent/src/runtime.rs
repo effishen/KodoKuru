@@ -37,6 +37,9 @@ pub struct EngineHealth {
     /// key exchange when the server supports it), `local` (plain HTTP to this
     /// machine) or `plain` (plain HTTP over the network: readable on the way).
     pub transport: String,
+    /// Claude Code engines: version and sign-in state (no account details).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claude: Option<serde_json::Value>,
 }
 
 /// See [`EngineHealth::transport`].
@@ -74,6 +77,8 @@ pub struct Runtime {
     vm_check: std::sync::Mutex<Option<tokio_util::sync::CancellationToken>>,
     /// Recent VM check output, for pages that poll instead of streaming.
     vm_check_log: std::sync::Mutex<Vec<String>>,
+    /// KodoKuru's MCP server for Claude Code runs.
+    pub mcp: crate::mcp::Registry,
 }
 
 impl Runtime {
@@ -94,6 +99,7 @@ impl Runtime {
             live,
             vm_check: Default::default(),
             vm_check_log: Default::default(),
+            mcp: Default::default(),
         }))
     }
 
@@ -316,7 +322,34 @@ impl Runtime {
                 transport: engine_transport(&e.base_url).into(),
                 backend_context: None,
                 limits: None,
+                claude: None,
             };
+            if e.backend == EngineBackend::ClaudeCode {
+                // Anthropic's API over HTTPS unless a gateway is set.
+                h.transport = if e.base_url.is_empty() { "tls".into() } else { engine_transport(&e.base_url).into() };
+                let key = self.resolve_key(&e.api_key).await;
+                match crate::claude::auth_status(&self.home.root, e, matches!(key, Ok(Some(_)))).await {
+                    Ok(v) => {
+                        let signed_in = v["signed_in"].as_bool().unwrap_or(false);
+                        h.status = if signed_in { "online" } else if key.is_err() { "locked" } else { "offline" }.into();
+                        if !signed_in {
+                            h.detail = Some(if e.api_key.is_empty() {
+                                "Claude Code is not signed in: run `kodokuru claude login` on the KodoKuru machine".into()
+                            } else {
+                                "the API key is not available (vault locked or secret missing)".into()
+                            });
+                        }
+                        h.models = e.model.is_empty().then(Vec::new).unwrap_or_else(|| vec![e.model.clone()]);
+                        h.claude = Some(v);
+                    }
+                    Err(err) => {
+                        h.status = "offline".into();
+                        h.detail = Some(format!("{err:#}"));
+                    }
+                }
+                out.push(h);
+                continue;
+            }
             match self.resolve_key(&e.api_key).await {
                 Err(err) => {
                     h.status = "locked".into();

@@ -12,6 +12,7 @@ Each **workspace** is an isolated, portable folder with its own agent, skills, f
 - **Helpers for the right jobs.** Independent checks, context-heavy exploration and parallel subtasks go to short-lived helpers with a fresh context; several run at once.
 - **Evals.** Small end-to-end test tasks, including real build-and-test tasks in disposable VMs, run several times each in throwaway workspaces, to see whether an engine, prompt profile, verification mode or skill edit actually helps on your hardware. Skill edits are promoted to the library only if they score at least as well as the previous version.
 - **Any OpenAI-compatible engine** (oMLX, llama.cpp, vLLM, Ollama…), plus text-to-speech and image engines as tools.
+- **Claude, with your own subscription.** A `claude_code` engine runs the official Claude Code program as the workspace's agent, sandboxed to that workspace. KodoKuru's tools reach it over MCP: commands in the workspace's VMs, the ledger, plans and approvals. Hand delegated work to local models with a *helper engine*, so Claude orchestrates while your hardware does the rest. Sign in once with `kodokuru claude login` (Anthropic's own sign-in); usage counts against your plan, and when a limit is reached the agent waits for the reset.
 - **Survives restarts and outages.** Agent work resumes after a restart, waits while an engine is offline, and compacts long conversations in stages (old tool output first, then a structured summary) without losing the originals, which the agent can recall.
 - **Work happens in the workspace's own VMs.** While designing, the agent proposes the VMs the work needs; you edit or approve them, KodoKuru creates them (with Lima), and from then on commands run only inside them. Workspace files are shared into the VMs at `/workspace` (and read-only inputs at `/inputs`), never copied. VMs set to no network really have none (an egress firewall the agent can't lift).
 - **One password** logs you in and decrypts your secrets, Proton-style, with a recovery key.
@@ -69,6 +70,18 @@ Then in **Settings**:
 
    A plain `http://` address on your network is flagged **unencrypted**: prompts and code cross the LAN readable. Serving oMLX over HTTPS (for example behind a reverse proxy on the Mac) gets you TLS, post-quantum when the proxy supports ML-KEM.
 
+3. **Optional: Claude as an engine.** Install [Claude Code](https://code.claude.com) on the KodoKuru machine, run `kodokuru claude login` there once, and add:
+
+   ```toml
+   [[engine]]
+   id = "claude"
+   backend = "claude_code"
+   model = "opus"            # optional
+   notes = "Claude via my subscription: orchestrates complex work"
+   ```
+
+   Pick it as a workspace's engine. To have Claude orchestrate and your local model do delegated work, set that workspace's **helper engine** to your local engine (Settings → Workspace). Claude Code runs sandboxed to the workspace, with no shell of its own: its commands go through KodoKuru into the workspace's VMs. Whatever it reads goes to Anthropic, so use local engines for anything that must stay on your hardware. Details are in [DESIGN.md](docs/DESIGN.md#claude-code-engine).
+
 Create a workspace from a template and start talking to its agent.
 
 ## Commands
@@ -80,6 +93,7 @@ Create a workspace from a template and start talking to its agent.
 | `kodokuru logs [-f]` | Show or follow the log |
 | `kodokuru doctor [--fix]` | Check and install VM prerequisites (KVM, QEMU, Lima…) |
 | `kodokuru update` | Install the newest release now (also checked on every start) |
+| `kodokuru claude login` / `status` / `logout` | Sign Claude Code in for Claude Code engines (your Claude subscription), check it, sign out |
 
 Global options: `--home DIR` (default `$KODOKURU_HOME` or `~/.local/share/kodokuru`) and `--cache DIR` (default `~/.cache/kodokuru`).
 

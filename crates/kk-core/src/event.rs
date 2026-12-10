@@ -270,6 +270,14 @@ pub enum EventKind {
         /// Checkpoint of the state before the rewind (to undo it).
         undo: String,
     },
+    /// An agent that runs on an external agent engine (Claude Code) has a
+    /// conversation there too: its session id, and the last event of this
+    /// log that has been sent to it (later messages are sent next time).
+    ExternalSession {
+        engine: String,
+        session_id: String,
+        upto: i64,
+    },
     /// A new version of an engineering-ledger entry (the latest version of
     /// each id wins; nothing is deleted).
     LedgerEntry {

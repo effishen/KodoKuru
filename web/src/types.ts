@@ -1,8 +1,10 @@
 // Mirrors the Rust types serialised by the KodoKuru API.
 
-export type Sender = { kind: "user" } | { kind: "harness" } | { kind: "agent"; id: string };
+export type Sender =
+  { kind: "user" } | { kind: "harness" } | { kind: "agent"; id: string };
 
-export type MessageKind = { kind: "chat" } | { kind: "delegation" } | { kind: "harness" };
+export type MessageKind =
+  { kind: "chat" } | { kind: "delegation" } | { kind: "harness" };
 
 export type RunState =
   | { state: "idle" }
@@ -74,36 +76,96 @@ type EventBody =
   | { type: "agent_created"; agent: AgentInfo }
   | { type: "skill_loaded"; skill: string }
   | { type: "skill_saved"; skill: string; by: Sender }
-  | { type: "message"; to: string; from: Sender; text: string; kind: MessageKind }
+  | {
+      type: "message";
+      to: string;
+      from: Sender;
+      text: string;
+      kind: MessageKind;
+    }
   | {
       type: "assistant";
       content: string;
       reasoning?: string | null;
       tool_calls: ToolCall[];
-      usage?: { prompt_tokens: number; completion_tokens: number; elapsed_ms: number } | null;
+      usage?: {
+        prompt_tokens: number;
+        completion_tokens: number;
+        elapsed_ms: number;
+      } | null;
       engine: string;
       finish_reason?: string | null;
       cut_off?: { reason: string; dropped_calls: string[] } | null;
     }
-  | { type: "tool_result"; call_id: string; name: string; output: string; is_error: boolean }
+  | {
+      type: "tool_result";
+      call_id: string;
+      name: string;
+      output: string;
+      is_error: boolean;
+    }
   | { type: "checklist"; items: ChecklistItem[] }
   | { type: "task_upsert"; task: Task }
   | { type: "run_state"; state: RunState }
-  | { type: "approval_requested"; approval_id: string; call_id: string; tool: string; summary: string; arguments: string }
-  | { type: "approval_resolved"; approval_id: string; approved: boolean; note: string; arguments?: string | null }
+  | {
+      type: "approval_requested";
+      approval_id: string;
+      call_id: string;
+      tool: string;
+      summary: string;
+      arguments: string;
+    }
+  | {
+      type: "approval_resolved";
+      approval_id: string;
+      approved: boolean;
+      note: string;
+      arguments?: string | null;
+    }
   | { type: "compaction"; summary: string; upto_seq: number }
   | { type: "state_set"; key: string; value: unknown }
   | { type: "env_state"; name: string; state: string; detail: string }
   | { type: "notice"; level: string; text: string; link?: string | null }
   | { type: "context_trim"; elide_upto: number }
   | ({ type: "llm_call" } & LlmCall)
-  | { type: "verification"; status: VerificationStatus; method: string; detail: string; link?: string | null }
+  | {
+      type: "verification";
+      status: VerificationStatus;
+      method: string;
+      detail: string;
+      link?: string | null;
+    }
   | { type: "plan_approved"; plan: string }
   | { type: "ledger_entry"; entry: LedgerItem }
-  | { type: "checkpoint"; id: string; label: string; auto: boolean; files: number; bytes: number }
-  | { type: "rewind"; checkpoint: string; to_seq: number; conversation: boolean; undo: string };
+  | {
+      type: "checkpoint";
+      id: string;
+      label: string;
+      auto: boolean;
+      files: number;
+      bytes: number;
+    }
+  | {
+      type: "rewind";
+      checkpoint: string;
+      to_seq: number;
+      conversation: boolean;
+      undo: string;
+    }
+  | {
+      type: "external_session";
+      engine: string;
+      session_id: string;
+      upto: number;
+    };
 
-export type VerificationStatus = "pass" | "fail" | "inconclusive" | "unavailable" | "not_reviewed" | "needs_input";
+export type VerificationStatus =
+  | "pass"
+  | "fail"
+  | "inconclusive"
+  | "unavailable"
+  | "not_reviewed"
+  | "needs_input";
 
 export interface LlmCall {
   purpose: string;
@@ -131,7 +193,8 @@ export interface LlmCall {
   agent?: string;
 }
 
-export type LedgerKind = "requirement" | "constraint" | "decision" | "failure" | "regression_test";
+export type LedgerKind =
+  "requirement" | "constraint" | "decision" | "failure" | "regression_test";
 
 export interface LedgerItem {
   id: string;
@@ -216,7 +279,12 @@ export interface VmCheckStep {
 
 export interface VmCheckState {
   running: boolean;
-  result: { ok: boolean; at: string; steps: VmCheckStep[]; summary: string } | null;
+  result: {
+    ok: boolean;
+    at: string;
+    steps: VmCheckStep[];
+    summary: string;
+  } | null;
   log: string[];
   cpus: number;
   memory_gib: number;
@@ -245,6 +313,7 @@ export interface WorkspaceSettings {
   default_environment?: string | null;
   approval_mode: "autonomous" | "plan_first";
   reviewer_engine?: string | null;
+  helper_engine?: string | null;
   max_continuations: number;
   max_self_checks: number;
   max_reviews: number;
@@ -252,7 +321,11 @@ export interface WorkspaceSettings {
   control_max_tokens?: number | null;
   engine_wait_minutes: number;
   tool_output_limit: number;
-  compaction: { trigger: number; keep_recent: number; summary_max_tokens?: number | null };
+  compaction: {
+    trigger: number;
+    keep_recent: number;
+    summary_max_tokens?: number | null;
+  };
   capture_requests: boolean;
   prompt_profile: string;
   prompt_extra?: string;
@@ -276,7 +349,12 @@ export interface WorkspaceDetail {
   tasks: Task[];
   skills: { name: string; description: string }[];
   envs: { recipe: EnvRecipe; status: { state: string; message?: string } }[];
-  approvals: { approval_id: string; agent_id: string; tool: string; summary: string }[];
+  approvals: {
+    approval_id: string;
+    agent_id: string;
+    tool: string;
+    summary: string;
+  }[];
   last_seq: number;
 }
 
@@ -301,6 +379,13 @@ export interface EngineHealth {
   transport?: "tls" | "local" | "plain";
   backend_context?: number | null;
   limits?: EngineLimits | null;
+  /** Claude Code engines: version and sign-in (no account details). */
+  claude?: {
+    version?: string;
+    signed_in?: boolean;
+    method?: string;
+    plan?: string | null;
+  } | null;
 }
 
 export interface Template {
@@ -315,11 +400,20 @@ export interface Template {
 
 export type Check =
   | { kind: "file_exists" | "file_absent"; path: string }
-  | { kind: "file_contains" | "file_not_contains"; path: string; pattern: string }
+  | {
+      kind: "file_contains" | "file_not_contains";
+      path: string;
+      pattern: string;
+    }
   | { kind: "file_equals"; path: string; content: string }
   | { kind: "reply_contains" | "reply_not_contains"; pattern: string }
   | { kind: "state_matches"; key_pattern: string; value?: unknown }
-  | { kind: "command"; command: string; exit_code: number; pattern?: string | null }
+  | {
+      kind: "command";
+      command: string;
+      exit_code: number;
+      pattern?: string | null;
+    }
   | { kind: "judge"; rubric: string; files: string[] };
 
 export interface EvalCase {
@@ -354,7 +448,13 @@ export interface EvalReport {
   id: string;
   started_at: string;
   finished_at?: string | null;
-  options: { engine: string; verification?: Verification | null; cases: string[]; runs: number; label: string };
+  options: {
+    engine: string;
+    verification?: Verification | null;
+    cases: string[];
+    runs: number;
+    label: string;
+  };
   version: string;
   cases: { id: string; runs: RunResult[] }[];
   status: string;

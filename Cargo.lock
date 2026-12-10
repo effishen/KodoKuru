@@ -1189,6 +1189,7 @@ dependencies = [
  "kk-home",
  "kk-llm",
  "kk-store",
+ "libc",
  "rand 0.8.8",
  "regex",
  "serde",
@@ -1341,6 +1342,7 @@ name = "kodokuru"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "chrono",
  "clap",
  "flate2",
@@ -1359,6 +1361,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
+ "toml",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",

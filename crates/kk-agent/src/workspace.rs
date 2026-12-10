@@ -120,6 +120,9 @@ impl Workspace {
     pub fn files_dir(&self) -> PathBuf {
         self.dir.files_dir()
     }
+    pub fn skills_dir(&self) -> PathBuf {
+        self.dir.skills_dir()
+    }
     pub fn store(&self) -> &Store {
         &self.dir.store
     }

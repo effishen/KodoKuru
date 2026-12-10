@@ -23,6 +23,7 @@ regex.workspace = true
 walkdir.workspace = true
 globset.workspace = true
 rand.workspace = true
+libc.workspace = true
 chrono.workspace = true
 
 [dev-dependencies]

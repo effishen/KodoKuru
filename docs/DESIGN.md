@@ -53,6 +53,7 @@ The home and workspaces carry a **schema version**. A newer KodoKuru upgrades ol
   checkpoints/     content-addressed file snapshots for rewind
   debug/requests/  exact request bodies, only while "capture requests" is on
   skills/<name>/   SKILL.md for each skill used here (copied in, so the folder works anywhere)
+  claude/          Claude Code engine only: this workspace's Claude Code transcripts (projects/) and its skills plugin
   envs/<name>/     env.toml recipe + lima/ (Lima's LIMA_HOME: the VM disk, its config and ssh key)
   attachments/
   .lock            held while open; prevents two KodoKuru processes sharing it
@@ -81,6 +82,8 @@ The rule is post-quantum protection wherever it is possible today, and saying pl
 | KodoKuru ↔ VMs | OpenSSH (Lima) over a local port; 9p shared folders over virtio | OpenSSH 9.x already defaults to the hybrid `sntrup761x25519-sha512` key exchange, and this traffic never leaves the machine. |
 | TLS certificate signature | ECDSA P-256 | No: browsers don't accept ML-DSA certificates yet. Signatures matter only at connection time, so recorded traffic stays safe. |
 | Release updates | Manifest signed with Ed25519 **and** ML-DSA-65, both required | Yes: an attacker must break both. |
+| Claude Code engine → Anthropic | Claude Code's own TLS (not KodoKuru's rustls) | Claude Code 2.1.341 offers and negotiates **X25519MLKEM768** when the server supports it (tested against KodoKuru's own PQ server). Whether Anthropic's API servers choose it could not be checked from the build environment. |
+| Claude Code ↔ KodoKuru tools | Unix socket in the home's `run/` folder (mode 0600), one-time token per run | Local only: never on the network. |
 | Session tokens, CSRF | random 256-bit values | Not applicable (no public-key crypto). |
 | Workspace data at rest | Not encrypted by KodoKuru (see below) | Use full-disk encryption: AES-256 (LUKS, ZFS native encryption) is post-quantum safe. |
 
@@ -158,6 +161,106 @@ The UI distinguishes *reading the context* (prefill) from *generating*. A first-
 - literal `<` and `>` in normal text not being swallowed;
 - mixed native and text tool calls, malformed arguments, and a tool call cut off by the length limit.
 
+## Claude Code engine
+
+An engine with `backend = "claude_code"` runs the official, unmodified **Claude Code** CLI (`claude`) for the agent, instead of KodoKuru calling a model itself. The point is to use your own Claude subscription (Claude Code draws from the plan's usage limits) or an Anthropic API key, with KodoKuru still owning the project: workspace, VMs, permissions, ledger, checkpoints and verification. It is opt-in per engine. The built-in loop stays the default, and both can be mixed: Claude as the agent, local models as helpers.
+
+```toml
+[[engine]]
+id = "claude"
+backend = "claude_code"
+model = "opus"              # optional: alias or full name (--model)
+reasoning_effort = "high"   # optional: low | medium | high | xhigh | max (--effort)
+# api_key = "secret:anthropic"   # optional: an API key instead of the subscription sign-in
+# base_url = "https://…"         # optional: ANTHROPIC_BASE_URL (gateway)
+# command = "/path/to/claude"    # optional: default is `claude` on PATH
+```
+
+Sampling settings (`temperature`, `extra`) are refused for this backend rather than silently ignored: Claude Code doesn't take them.
+
+### Division of labour
+
+- **Claude Code runs the agent loop**, including model calls, its own context compaction and its own subagents. KodoKuru sends it the agent's new messages and records its stream as ordinary assistant and tool events, so the chat, history, checkpoints, rewind and the Inference panel work unchanged. Each agent keeps one Claude Code session (`--resume`). A conversation rewind, or switching engines, starts a new session, which is given the visible conversation so far.
+- **KodoKuru's tools reach Claude Code over MCP.** Claude Code starts `kodokuru mcp-bridge` (from KodoKuru's binary) as a stdio MCP server inside the sandbox. The bridge relays to the daemon's Unix socket after sending the run's one-time token, which identifies the workspace, agent and run.
+
+  Claude Code gets these KodoKuru tools:
+  - `run_command` (in the workspace's VMs);
+  - `delegate`;
+  - the checklist, ledger, `submit_plan` and VM proposals;
+  - task board, state, media, and saving skills.
+
+  KodoKuru's file tools are left out, because Claude Code's own Read, Write, Edit, Glob and Grep do the same inside the sandbox. Tool calls run through `execute_tool`, the same path as KodoKuru's own loop, so approvals, plan-first, read-only and output caps all apply.
+- **KodoKuru's checks still decide when a reply is final.** New messages, open checklist items and verification work as for the built-in loop, through one shared function (`gate_final`):
+  - a self-check is a turn in Claude's session;
+  - a review is a fresh read-only helper, on `reviewer_engine` or the agent's engine.
+- **Orchestration.** `helper_engine` (workspace setting) chooses the engine for delegated helpers. With Claude as the agent and a local engine there, Claude plans and checks while local models do the delegated work, at no cost to the Claude quota. Claude Code's own subagents (Task) still work and use the quota.
+
+### Sandbox
+
+Claude Code runs under **bubblewrap** (`bwrap`; `kodokuru doctor --fix` installs it). The run is refused if bubblewrap is missing; there is no unsandboxed fallback.
+
+The root is an empty tmpfs. Only these are mounted:
+- system folders (`/usr`, `/etc`, `/opt`, `/lib*`, …), read-only;
+- the Claude Code program itself, if installed elsewhere, read-only;
+- the workspace files at `/workspace`, read-only for read-only agents;
+- `/inputs`, read-only;
+- `/outputs`;
+- Claude Code's config folder from the home (`claude-code/`, holding its sign-in), with this workspace's transcript folder mounted over its `projects/`;
+- the workspace's skills, as a Claude Code plugin;
+- the bridge program and socket.
+
+The vault, other workspaces, VM disks, the rest of the home and the user's home folder are not visible. Other isolation:
+- PID, IPC and UTS namespaces are separate;
+- all capabilities are dropped;
+- the sandbox dies with KodoKuru.
+
+The network is shared, because Claude Code has to reach Anthropic.
+
+Claude Code itself runs with:
+- `--restricted`: no shell or code-running tools, file tools confined to the working folders, user and project settings ignored;
+- `--strict-mcp-config`: only KodoKuru's MCP server;
+- an explicit `--tools` list, without Bash, Claude's task list or questions to the user;
+- KodoKuru as its `--permission-prompt-tool`.
+
+The permission gate allows reads, search and skills. Edits are allowed only under `/workspace` and `/outputs`, and only while no restriction applies (plan-first before approval, read-only agents). `WebFetch` follows `command_policy`: with *ask*, the user approves each URL. Anything unknown is refused.
+
+The environment is cleared: only PATH, HOME, the config folder, proxy settings and an optional API key are set. Telemetry and other non-essential traffic are off, as is self-update inside the sandbox.
+
+Commits and PRs stay the user's: KodoKuru sets Claude Code's attribution settings to empty, and its prompt forbids AI attribution lines.
+
+### Sign-in, limits and terms
+
+- **Subscription:** run `kodokuru claude login` once on the KodoKuru machine. It runs Claude Code's own `claude auth login` with KodoKuru's config folder, so the sign-in lives in the home and moves with it. KodoKuru never reads the credentials: `kodokuru claude status` and Settings → Engines show only the version, whether it is signed in, and the plan type.
+- **API key:** set `api_key`. It is passed from the vault to the sandboxed process only.
+- **Usage limits.** When the plan's limit is reached (Claude Code's `rate_limit_event`), the run waits until the reported reset time and continues the same session. It pauses instead if `engine_wait_minutes` is shorter. Usage warnings appear as notices, and API retries show as *waiting for engine*.
+- **Terms.** This is the use Anthropic's terms describe: the unmodified Claude Code binary, signed in by its owner through Anthropic's flow, for their own individual use. KodoKuru doesn't extract or reuse tokens, doesn't offer Claude to anyone else, and doesn't present itself as Claude Code. Subscription limits assume ordinary individual use; many unattended agents in parallel is the user's call to make.
+- **Data.** Whatever Claude reads (workspace files, command output, delegated reports) is sent to Anthropic. Choosing this engine for a workspace is that decision; local engines keep everything on your hardware.
+
+### What differs from the built-in loop
+
+- No sampling or output-limit control, and no KodoKuru compaction: Claude Code manages its own context.
+- The Inference panel shows the engine, session, sandbox, KodoKuru's prompt addition, the per-turn context and the MCP tools. Its runs table has one row per Claude Code run, with the reported tokens.
+- `max_concurrent` doesn't limit Claude Code runs. The plan's limits do, and holding a slot across a whole run could deadlock a run that delegates.
+- Single model calls (eval judges) need an OpenAI-compatible engine.
+
+### Tested
+
+These tests run the real `claude` 2.1.341, offline, against a fake Anthropic API with a dummy key (`crates/kodokuru/tests/claude_e2e.rs`; skipped where `claude` or `bwrap` is missing):
+- native writes land in the workspace, and writes to `/inputs` are refused;
+- the ledger, checklist and `delegate` (to a local OpenAI-compatible helper engine) work over MCP;
+- the self-check runs as a session turn;
+- a follow-up resumes the same session with its history;
+- plan-first blocks Claude's edits until the plan is approved, then allows them in the same session;
+- the engine status reports the sign-in method;
+- the request Claude Code sends has KodoKuru's prompt addition and no shell tool.
+
+Unit tests cover the stream parser (including subagent messages, block merging and tool calls recorded before they run), the classification of usage limits, sign-in and failures, the command line, and the sandbox mounts. A headless-browser run against the same fakes checked the chat, the Inference panel and the engine status.
+
+**Not verified:**
+- **Subscription sign-in and real usage-limit messages:** they need a real Claude account. Parsing follows the Agent SDK's documented `rate_limit_event`, plus the classic `usage limit reached|<epoch>` text.
+- **Real-model behaviour:** for example, how well Claude follows the orchestration guidance.
+- **Bubblewrap as a non-root user** on Ubuntu 24.04+ (AppArmor's user-namespace restriction; Ubuntu's bwrap profile allows it). The tests ran as root.
+
 ## The agent loop
 
 A **run** rebuilds the agent's history from the event log, calls the engine (streaming deltas to the UI), executes tool calls, and repeats until the agent gives a final reply that passes these checks:
@@ -181,7 +284,7 @@ A **run** rebuilds the agent's history from the event log, calls the engine (str
 - `not_reviewed`;
 - `needs_input`.
 
-Only `pass` from a reviewer is shown as **Verified**. Everything else is shown as what it is: a self-check pass reads "self-assessed", and a failed or impossible review is never shown as success.
+Only `pass` from a reviewer is shown as **Verified**. Everything else is shown as what it is: a self-check pass reads "Self-assessed: complete (not independently verified)", and a failed or impossible review is never shown as success.
 
 **Reviewers and helpers are confined by KodoKuru, not by instructions.**
 - A reviewer is a *read-only* helper, and any helper it starts inherits that.
@@ -430,6 +533,8 @@ Built and tested (97 automated tests, plus browser runs against a mock engine):
   - a cut-off reply and its continuation;
   - the ledger, an independent review shown as *Verified*;
   - the Inference panel and checkpoint rewind/undo.
+
+Claude Code engine: see "Claude Code engine → Tested" above for what was run against the real CLI, and what was not.
 
 Not yet verified on real hardware:
 - Booting Lima VMs on real KVM (the Proxmox guest with nested virtualization), and with it:

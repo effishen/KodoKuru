@@ -323,6 +323,8 @@ export function Inspector({
   }, [wsId, calls]);
   if (err) return <div className="error small">{err}</div>;
   if (!d) return <div className="muted small">Loading…</div>;
+  if ((d as any).backend === "claude_code")
+    return <ClaudeInspector d={d as any} wsId={wsId} />;
   const e = d.engine;
   const pct = Math.min(
     100,
@@ -489,6 +491,154 @@ export function Inspector({
         </table>
       </div>
       {!d.calls.length && <p className="muted small">No model calls yet.</p>}
+    </div>
+  );
+}
+
+/** Inference panel for an agent running on Claude Code. */
+function ClaudeInspector({ d, wsId }: { d: any; wsId: string }) {
+  const e = d.engine;
+  return (
+    <div className="inspector">
+      <h4>Claude Code</h4>
+      <table className="kv">
+        <tbody>
+          <tr>
+            <td>Engine</td>
+            <td>
+              <b>{e.id}</b> · model{" "}
+              <code>{e.model || "(Claude Code default)"}</code>
+              {e.reasoning_effort && <> · effort {e.reasoning_effort}</>}
+            </td>
+          </tr>
+          <tr>
+            <td>Sign-in</td>
+            <td>{e.api_key}</td>
+          </tr>
+          <tr>
+            <td>Program</td>
+            <td>
+              <code>{d.program}</code>
+            </td>
+          </tr>
+          <tr>
+            <td>Session</td>
+            <td>
+              {d.session ? (
+                <code>{d.session}</code>
+              ) : (
+                "a new session starts with the next message"
+              )}
+            </td>
+          </tr>
+          <tr>
+            <td>Helpers</td>
+            <td>
+              {d.helper_engine ? (
+                <>
+                  delegated work runs on <b>{d.helper_engine}</b>
+                </>
+              ) : (
+                "same engine as the agent"
+              )}
+            </td>
+          </tr>
+          <tr>
+            <td>Permissions</td>
+            <td>
+              {d.restriction ? (
+                <span className="warn-text">
+                  changes blocked {d.restriction}
+                </span>
+              ) : (
+                "normal"
+              )}
+            </td>
+          </tr>
+          <tr>
+            <td>Built-in tools</td>
+            <td>{d.claude_tools.join(", ")} (no shell)</td>
+          </tr>
+        </tbody>
+      </table>
+      <details>
+        <summary>Sandbox</summary>
+        <ul className="small">
+          {d.sandbox.map((s: string) => (
+            <li key={s}>{s}</li>
+          ))}
+        </ul>
+      </details>
+      <details>
+        <summary>KodoKuru's addition to the system prompt</summary>
+        <pre className="plain small">{d.system_prompt}</pre>
+      </details>
+      <details>
+        <summary>Context sent with each message</summary>
+        <pre className="plain small">{d.context_block}</pre>
+      </details>
+      <details>
+        <summary>KodoKuru tools over MCP ({d.tools.length})</summary>
+        {d.tools.map((t: any) => (
+          <details key={t.name} className="tool-schema">
+            <summary>
+              <code>{t.name}</code>{" "}
+              <span className="muted small">{t.description.slice(0, 90)}</span>
+            </summary>
+            <pre className="plain small">
+              {JSON.stringify(t.parameters, null, 2)}
+            </pre>
+          </details>
+        ))}
+      </details>
+      <h4>Runs</h4>
+      <p className="muted small">
+        One row per Claude Code run (a turn can include many model calls and
+        tools). Tokens are as Claude Code reports them.{" "}
+        <a
+          href={`/api/workspaces/${wsId}/diagnostics`}
+          download={`kodokuru-diagnostics-${wsId}.json`}
+        >
+          Download diagnostics
+        </a>
+      </p>
+      <div className="calls-wrap">
+        <table className="calls">
+          <thead>
+            <tr>
+              <th>When</th>
+              <th>Purpose</th>
+              <th>Ended</th>
+              <th>Model calls</th>
+              <th>Prompt</th>
+              <th>Output</th>
+              <th>Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            {d.calls.map((c: any) => (
+              <tr
+                key={c.seq}
+                className={c.outcome === "complete" ? "" : "warn"}
+                title={c.error ?? ""}
+              >
+                <td>{new Date(c.ts).toLocaleTimeString()}</td>
+                <td>
+                  {c.purpose}
+                  {c.agent !== d.agent && (
+                    <span className="muted"> · {c.agent}</span>
+                  )}
+                </td>
+                <td>{c.outcome.replace("_", " ")}</td>
+                <td>{c.messages || "–"}</td>
+                <td>{c.prompt_tokens?.toLocaleString() ?? "–"}</td>
+                <td>{c.completion_tokens?.toLocaleString() ?? "–"}</td>
+                <td>{ms(c.elapsed_ms)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

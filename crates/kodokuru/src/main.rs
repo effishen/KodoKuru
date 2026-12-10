@@ -94,6 +94,27 @@ enum Cmd {
     /// Release signing (for maintainers): keys, signing, verification
     #[command(subcommand)]
     Release(ReleaseCmd),
+    /// Claude Code engine: sign in with your Claude subscription, check, sign out
+    #[command(subcommand)]
+    Claude(ClaudeCmd),
+    /// Internal: relays Claude Code's MCP connection to KodoKuru
+    #[command(hide = true)]
+    McpBridge { socket: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum ClaudeCmd {
+    /// Sign in to Claude Code with your Claude subscription (Anthropic's own
+    /// sign-in flow; KodoKuru never sees your credentials)
+    Login {
+        /// Sign in with an Anthropic Console account (API billing) instead
+        #[arg(long)]
+        console: bool,
+    },
+    /// Show whether Claude Code is signed in
+    Status,
+    /// Sign Claude Code out
+    Logout,
 }
 
 #[derive(Subcommand)]
@@ -158,8 +179,83 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Release(r) => release_cmd(r),
+        Cmd::Claude(c) => claude_cmd(&loc, c),
+        Cmd::McpBridge { socket } => mcp_bridge(&socket),
     }
     .context("kodokuru")
+}
+
+/// The first Claude Code engine in engines.toml (for its `command`), or the
+/// defaults.
+fn claude_engine(home: &Home) -> kk_core::EngineConfig {
+    home.load_engines()
+        .ok()
+        .and_then(|f| f.engines.into_iter().find(|e| e.backend == kk_core::EngineBackend::ClaudeCode))
+        .unwrap_or_else(|| toml::from_str("id = \"claude\"\nbackend = \"claude_code\"").expect("default engine"))
+}
+
+fn claude_cmd(loc: &Locations, c: ClaudeCmd) -> Result<()> {
+    let home = loc.open()?;
+    let engine = claude_engine(&home);
+    let run = |args: &[&str]| -> Result<()> {
+        let status = kk_agent::claude::plain_command(&home.root, &engine)?.args(args).status()?;
+        anyhow::ensure!(status.success(), "claude {} failed", args.join(" "));
+        Ok(())
+    };
+    match c {
+        ClaudeCmd::Login { console } => {
+            println!("Signing Claude Code in for KodoKuru (settings in {}).", kk_agent::claude::config_dir(&home.root).display());
+            println!("Follow Anthropic's sign-in below; on a machine without a browser, open the link it prints on any device.\n");
+            run(&["auth", "login", if console { "--console" } else { "--claudeai" }])?;
+            println!("\nDone. Choose a Claude Code engine for a workspace in Settings (engine with backend = \"claude_code\").");
+            Ok(())
+        }
+        ClaudeCmd::Logout => run(&["auth", "logout"]),
+        ClaudeCmd::Status => {
+            let rt = tokio::runtime::Runtime::new()?;
+            let v = rt.block_on(kk_agent::claude::auth_status(&home.root, &engine, false))?;
+            println!("{}", serde_json::to_string_pretty(&v)?);
+            Ok(())
+        }
+    }
+}
+
+/// Claude Code's MCP server for KodoKuru: relays stdin/stdout to the
+/// daemon's socket after sending this run's token (from the environment
+/// Claude Code gives it). Nothing is interpreted here.
+fn mcp_bridge(socket: &std::path::Path) -> Result<()> {
+    use std::io::{Read, Write};
+    let token = std::env::var("KODOKURU_MCP_TOKEN").context("KODOKURU_MCP_TOKEN is not set")?;
+    let mut sock = std::os::unix::net::UnixStream::connect(socket).with_context(|| format!("connecting to {}", socket.display()))?;
+    sock.write_all(format!("{{\"token\":\"{}\"}}\n", token.trim()).as_bytes())?;
+    let mut to_sock = sock.try_clone()?;
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin().lock();
+        let mut buf = [0u8; 65536];
+        loop {
+            match stdin.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if to_sock.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = to_sock.shutdown(std::net::Shutdown::Write);
+    });
+    let mut stdout = std::io::stdout().lock();
+    let mut buf = [0u8; 65536];
+    loop {
+        match sock.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                stdout.write_all(&buf[..n])?;
+                stdout.flush()?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn release_cmd(r: ReleaseCmd) -> Result<()> {

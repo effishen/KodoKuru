@@ -1795,3 +1795,6 @@ details.budgets > label {
 .calls-wrap {
   overflow-x: auto;
 }
+.verify.self b {
+  color: var(--info);
+}

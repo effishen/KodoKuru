@@ -75,7 +75,7 @@ fn may_sudo(mode: Mode, question: &str) -> bool {
 
 pub async fn doctor(home: &kk_home::Home, mode: Mode) -> Result<()> {
     let report = kk_env::doctor::check(&home.cache);
-    if report.vm_ready() {
+    if report.all_ok() {
         if matches!(mode, Mode::Report | Mode::Fix) {
             println!("{}", report.render());
         }

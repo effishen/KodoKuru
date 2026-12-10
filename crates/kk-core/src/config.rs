@@ -40,14 +40,40 @@ pub enum ToolCallMode {
     Text,
 }
 
+/// How KodoKuru talks to a chat engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineBackend {
+    /// An OpenAI-compatible server; KodoKuru runs the agent loop and makes
+    /// every model call itself.
+    #[default]
+    Openai,
+    /// The official Claude Code CLI (`claude`), run unmodified in a sandbox.
+    /// Claude Code runs the agent loop; KodoKuru provides the workspace,
+    /// its tools (over MCP), permissions, checkpoints and verification.
+    /// Signs in with the user's own Claude subscription (`kodokuru claude
+    /// login`) or, when `api_key` is set, an Anthropic API key.
+    ClaudeCode,
+}
+
 /// One entry in the global engine catalog (`engines.toml`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineConfig {
     pub id: String,
     #[serde(default)]
     pub kind: EngineKind,
-    /// OpenAI-compatible base URL, e.g. `http://10.0.0.20:8000/v1`.
+    /// `openai` (default) or `claude_code`.
+    #[serde(default, skip_serializing_if = "is_default_backend")]
+    pub backend: EngineBackend,
+    /// OpenAI-compatible base URL, e.g. `http://10.0.0.20:8000/v1`. For
+    /// `claude_code`: optional Anthropic API base URL (`ANTHROPIC_BASE_URL`),
+    /// e.g. for a gateway.
+    #[serde(default)]
     pub base_url: String,
+    /// `claude_code` only: path of the `claude` program (empty = find it
+    /// on PATH).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub command: String,
     /// Model name sent in requests.
     #[serde(default)]
     pub model: String,
@@ -159,6 +185,30 @@ pub struct EngineLimits {
 
 impl EngineConfig {
     pub fn validate(&self) -> anyhow::Result<()> {
+        if self.backend == EngineBackend::ClaudeCode {
+            // Claude Code takes no sampling parameters; refuse rather than
+            // silently ignore them.
+            anyhow::ensure!(self.kind == EngineKind::Chat, "engine `{}`: backend claude_code must be a chat engine", self.id);
+            anyhow::ensure!(
+                self.temperature.is_none() && self.extra.is_empty(),
+                "engine `{}`: Claude Code does not accept temperature or extra parameters; remove them",
+                self.id
+            );
+            if let Some(e) = &self.reasoning_effort {
+                anyhow::ensure!(
+                    CLAUDE_EFFORTS.contains(&e.as_str()),
+                    "engine `{}`: reasoning_effort for Claude Code must be one of {}",
+                    self.id,
+                    CLAUDE_EFFORTS.join(", ")
+                );
+            }
+            anyhow::ensure!(
+                self.base_url.is_empty() || self.base_url.starts_with("https://") || self.base_url.starts_with("http://127.0.0.1") || self.base_url.starts_with("http://localhost"),
+                "engine `{}`: base_url for Claude Code must be https:// (or a local http://127.0.0.1 gateway)",
+                self.id
+            );
+            return Ok(());
+        }
         for (k, why) in RESERVED_EXTRA {
             anyhow::ensure!(!self.extra.contains_key(*k), "engine `{}`: `extra.{k}` is not allowed: {why}", self.id);
         }
@@ -245,6 +295,13 @@ fn default_cost() -> String {
     "local".into()
 }
 
+fn is_default_backend(b: &EngineBackend) -> bool {
+    *b == EngineBackend::Openai
+}
+
+/// Effort levels Claude Code accepts (`--effort`).
+pub const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct EnginesFile {
     /// Engine used by roles that do not name one.
@@ -265,7 +322,7 @@ impl EnginesFile {
             anyhow::ensure!(crate::valid_ident(&e.id), "invalid engine id {:?}", e.id);
             anyhow::ensure!(seen.insert(&e.id), "duplicate engine id {:?}", e.id);
             anyhow::ensure!(
-                e.base_url.starts_with("http://") || e.base_url.starts_with("https://"),
+                e.backend == EngineBackend::ClaudeCode || e.base_url.starts_with("http://") || e.base_url.starts_with("https://"),
                 "engine {}: base_url must start with http:// or https://",
                 e.id
             );
@@ -373,6 +430,11 @@ pub struct WorkspaceSettings {
     /// A different model catches different mistakes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer_engine: Option<String>,
+    /// Engine for helpers the agent delegates to (unset = the agent's own
+    /// engine). With Claude Code as the agent, set a local engine here so
+    /// Claude orchestrates and local models do the delegated work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper_engine: Option<String>,
     /// Engine ids the agent may use. Empty means all.
     #[serde(default)]
     pub allowed_engines: Vec<String>,

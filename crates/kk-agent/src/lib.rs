@@ -2,6 +2,8 @@
 //! demand, fresh-context helpers for delegated tasks, tools, and the loop.
 
 pub mod agent;
+pub mod claude;
+pub mod mcp;
 pub mod context;
 pub mod evals;
 pub mod prompt;

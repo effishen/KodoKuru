@@ -28,7 +28,12 @@ pub struct Report {
 }
 
 impl Report {
+    /// Everything VM environments need is in place.
     pub fn vm_ready(&self) -> bool {
+        self.checks.iter().filter(|c| c.vm_only).all(|c| c.ok)
+    }
+    /// Every check passed (VMs and the rest).
+    pub fn all_ok(&self) -> bool {
         self.checks.iter().all(|c| c.ok)
     }
     pub fn missing_apt(&self) -> Vec<String> {
@@ -156,6 +161,28 @@ pub fn check(cache: &Path) -> Report {
         apt: None,
         hint: Some("run `kodokuru doctor --fix`".into()),
         vm_only: true,
+    });
+    // Claude Code engines run in a bubblewrap sandbox.
+    let bwrap = which("bwrap");
+    checks.push(Check {
+        name: "bubblewrap".into(),
+        ok: bwrap.is_some(),
+        detail: bwrap.map(|p| p.display().to_string()).unwrap_or_else(|| "not installed (needed to run Claude Code engines in a sandbox)".into()),
+        apt: Some("bubblewrap".into()),
+        hint: Some("sudo apt-get install bubblewrap".into()),
+        vm_only: false,
+    });
+    let claude = which("claude");
+    checks.push(Check {
+        name: "claude".into(),
+        // Optional: only Claude Code engines need it.
+        ok: true,
+        detail: claude
+            .map(|p| format!("{} (sign in with `kodokuru claude login`)", p.display()))
+            .unwrap_or_else(|| "not installed (optional: only for Claude Code engines; see https://code.claude.com)".into()),
+        apt: None,
+        hint: None,
+        vm_only: false,
     });
     Report { checks }
 }

@@ -83,6 +83,27 @@ function toolSummary(c: ToolCall): string {
       return `${a.key} = ${JSON.stringify(a.value)}`.slice(0, 80);
     case "roll_dice":
       return a.dice ?? "";
+    // Claude Code's built-in tools.
+    case "Read":
+    case "Write":
+    case "Edit":
+    case "MultiEdit":
+      return a.file_path ?? "";
+    case "NotebookEdit":
+      return a.notebook_path ?? "";
+    case "Glob":
+      return a.pattern ?? "";
+    case "Grep":
+      return `/${a.pattern ?? ""}/ ${a.path ?? ""}`;
+    case "Task":
+    case "Agent":
+      return a.description ?? "";
+    case "Skill":
+      return a.skill ?? a.name ?? "";
+    case "WebFetch":
+      return a.url ?? "";
+    case "WebSearch":
+      return a.query ?? "";
     default: {
       const first = Object.values(a).find((v) => typeof v === "string") as
         string | undefined;
@@ -92,6 +113,17 @@ function toolSummary(c: ToolCall): string {
 }
 
 const TOOL_LABEL: Record<string, string> = {
+  Read: "Read",
+  Write: "Wrote",
+  Edit: "Edited",
+  MultiEdit: "Edited",
+  Glob: "Listed",
+  Grep: "Searched",
+  Task: "Subagent",
+  Agent: "Subagent",
+  Skill: "Loaded skill",
+  WebFetch: "Fetched",
+  WebSearch: "Searched the web",
   run_command: "Ran",
   read_file: "Read",
   write_file: "Wrote",
@@ -758,7 +790,12 @@ function Timeline({
         const linked = e.link ? agentsById.get(e.link)?.agent : undefined;
         const title = (
           <span>
-            <b>{label[e.status] ?? e.status}</b>{" "}
+            <b>
+              {/* Only an independent reviewer's pass counts as verified. */}
+              {e.status === "pass" && e.method !== "reviewer"
+                ? "Self-assessed: complete (not independently verified)"
+                : (label[e.status] ?? e.status)}
+            </b>{" "}
             <span className="muted">
               ·{" "}
               {e.method === "reviewer"
@@ -774,13 +811,16 @@ function Timeline({
           linked ? (
             <Collapsible
               key={e.seq}
-              className={`verify ${e.status}`}
+              className={`verify ${e.status === "pass" && e.method !== "reviewer" ? "self" : e.status}`}
               title={title}
             >
               <HelperTranscript helper={linked} ctx={ctx} />
             </Collapsible>
           ) : (
-            <div key={e.seq} className={`verify ${e.status}`}>
+            <div
+              key={e.seq}
+              className={`verify ${e.status === "pass" && e.method !== "reviewer" ? "self" : e.status}`}
+            >
               {title}
             </div>
           ),

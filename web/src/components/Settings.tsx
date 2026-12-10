@@ -108,6 +108,32 @@ function Engines({ health }: { health: EngineHealth[] }) {
         and reference them as <code>api_key = "secret:name"</code>. Agents read{" "}
         <code>notes</code> and <code>cost</code> when choosing engines.
       </p>
+      <details className="small">
+        <summary>Use Claude (your Claude subscription) as an engine</summary>
+        <p>
+          A chat engine with <code>backend = "claude_code"</code> runs the
+          official Claude Code program for the workspace's agent, in a sandbox
+          that sees only that workspace. Claude Code runs the agent loop;
+          KodoKuru's tools (commands in the workspace's VMs, helpers, ledger,
+          checklist, plans) reach it over MCP, with the same approvals and
+          permissions. Install Claude Code on this machine, then sign in once on
+          it with <code>kodokuru claude login</code> (Anthropic's own sign-in;
+          KodoKuru never sees your credentials). Usage counts against your
+          plan's limits; when a limit is reached the agent waits for the reset.
+          To use an Anthropic API key instead, set{" "}
+          <code>api_key = "secret:…"</code>.
+        </p>
+        <pre className="plain small">{`[[engine]]
+id = "claude"
+backend = "claude_code"
+model = "opus"              # optional: an alias or full model name
+reasoning_effort = "high"   # optional: low, medium, high, xhigh, max
+notes = "Claude via my subscription: orchestrates complex work"`}</pre>
+        <p>
+          To have Claude orchestrate and your local models do delegated work,
+          set the workspace's <i>helper engine</i> to a local engine.
+        </p>
+      </details>
       <table className="health">
         <tbody>
           {h.map((e) => (
@@ -120,9 +146,24 @@ function Engines({ health }: { health: EngineHealth[] }) {
               <td className="muted small">
                 {e.capacity ? `${e.busy}/${e.capacity} busy` : ""}
               </td>
-              <td className="muted small">{e.detail}</td>
               <td className="muted small">
-                {e.limits && (
+                {e.claude ? (
+                  <span>
+                    Claude Code{" "}
+                    {e.claude.version?.replace(" (Claude Code)", "")} ·{" "}
+                    {e.claude.signed_in
+                      ? e.claude.method === "api_key"
+                        ? "API key"
+                        : `signed in${e.claude.plan ? ` (${e.claude.plan})` : ""}`
+                      : "not signed in"}
+                    {e.detail && <div>{e.detail}</div>}
+                  </span>
+                ) : (
+                  e.detail
+                )}
+              </td>
+              <td className="muted small">
+                {!e.claude && e.limits && (
                   <span
                     title={[
                       `context from ${e.limits.context_source}`,
@@ -740,6 +781,15 @@ function WorkspaceSettingsView({ wsId }: { wsId: string }) {
         <input
           value={s.reviewer_engine ?? ""}
           onChange={(e) => set("reviewer_engine", e.target.value || null)}
+        />
+      </label>
+      <label>
+        Helper engine (empty = same as the agent). With Claude as the agent, set
+        a local engine here: Claude orchestrates and hands delegated work to
+        your local models.
+        <input
+          value={s.helper_engine ?? ""}
+          onChange={(e) => set("helper_engine", e.target.value || null)}
         />
       </label>
       <label>

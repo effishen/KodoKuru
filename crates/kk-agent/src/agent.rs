@@ -38,13 +38,13 @@ enum Exit {
 }
 
 #[derive(Debug)]
-enum Abort {
+pub(crate) enum Abort {
     Exit(ExitKind),
     Fail(anyhow::Error),
 }
 
 #[derive(Debug)]
-enum ExitKind {
+pub(crate) enum ExitKind {
     Cancelled,
     Locked,
     Paused(String),
@@ -89,6 +89,14 @@ fn exit<T>(e: Exit) -> Result<T, Abort> {
         Exit::Paused(r) => ExitKind::Paused(r),
         Exit::Locked => ExitKind::Locked,
     }))
+}
+
+pub(crate) fn exit_paused<T>(reason: String) -> Result<T, Abort> {
+    exit(Exit::Paused(reason))
+}
+
+pub(crate) fn exit_cancelled<T>() -> Result<T, Abort> {
+    exit(Exit::Cancelled)
 }
 
 /// Seq of the agent's last final reply (assistant turn without tool calls).
@@ -172,7 +180,7 @@ pub async fn run_helper(ws: &Arc<Workspace>, helper: &AgentInfo, ctl: &RunCtl, o
 }
 
 #[derive(Clone, Copy)]
-enum Mode {
+pub(crate) enum Mode {
     /// The workspace's agent. `inputs_after`: seq of its previous final reply.
     Main { inputs_after: i64 },
     /// A helper, optionally limited to some tool names.
@@ -257,6 +265,9 @@ pub async fn inspect(ws: &Arc<Workspace>) -> Result<serde_json::Value> {
     let settings = ws.settings();
     let rt = &ws.rt;
     let engine = rt.chat_engine(&settings, agent.engine.as_deref()).await?;
+    if engine.backend == EngineBackend::ClaudeCode {
+        return crate::claude::inspect(ws, &agent, &engine).await;
+    }
     let limits = rt.engine_limits(&engine).await;
     let tctx = ToolCtx {
         ws: ws.clone(),
@@ -303,7 +314,10 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl, mode: M
     let store = ws.store();
     let rt = &ws.rt;
     let settings = ws.settings();
-    let engine = rt.chat_engine(&settings, agent.engine.as_deref()).await?;
+    let engine = rt.chat_engine(&settings, engine_choice(agent, &settings).as_deref()).await?;
+    if engine.backend == EngineBackend::ClaudeCode {
+        return crate::claude::run_turns(ws, agent, ctl, mode, &engine).await;
+    }
     let key = rt.resolve_key(&engine.api_key).await?;
     let tctx = ToolCtx { ws: ws.clone(), agent: agent.clone(), cancel: ctl.cancel.clone(), ctl: ctl.clone(), call_id: String::new(), read_only: false };
     let text_mode = engine.tool_call_mode == ToolCallMode::Text;
@@ -339,13 +353,9 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl, mode: M
     let control_tokens = settings.control_max_tokens.unwrap_or(limits.max_output_tokens).min(limits.max_output_tokens);
 
     let mut steps = 0u32;
-    let mut nudges = 0u32;
-    let mut checks = 0u32;
-    let mut reviews = 0u32;
+    let mut gate = Gate::default();
     let mut empty_replies = 0u32;
     let mut cutoffs = 0u32;
-    let mut last_problems: Option<String> = None;
-    let mut last_reviewer: Option<String> = None;
     let mut last_compaction: Option<usize> = None;
     let mut did_work = false;
     let mut compacted_for_overflow = false;
@@ -477,110 +487,162 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl, mode: M
                 continue;
             }
         }
-        if matches!(mode, Mode::Main { .. }) && context::has_unprocessed_input(store, &agent.id)? {
-            // Messages arrived while we were working: answer them too.
-            ctl.again.store(false, std::sync::atomic::Ordering::SeqCst);
-            continue;
-        }
-        let open: Vec<ChecklistItem> = open_items(&store.checklist(&agent.id)?).into_iter().cloned().collect();
-        if !open.is_empty() && nudges < settings.checklist_reminders {
-            nudges += 1;
-            let list = open.iter().map(|i| format!("- {}", i.content)).collect::<Vec<_>>().join("\n");
-            harness(
-                ws,
-                &agent.id,
-                &format!(
-                    "Your checklist still has {} open item(s):\n{list}\nContinue with the next one. If an item is no longer needed, update the checklist (mark items completed only when verified). Then give your final report.",
-                    open.len()
-                ),
-            )?;
-            continue;
-        }
-        if let Mode::Main { inputs_after } = mode {
-            if did_work {
-                // Only affirmative evidence counts as verified. Every other
-                // outcome is recorded and shown as what it is.
-                let (status, method, detail, link) = match settings.verification {
-                    Verification::Off => (VerificationStatus::NotReviewed, "none", "verification is off for this workspace".to_string(), None),
-                    Verification::SelfCheck if checks < settings.max_self_checks => {
-                        checks += 1;
-                        match self_check(ws, agent, &engine, key.as_deref(), &system, &specs, text_mode, control_tokens, ctl).await? {
-                            Verdict::Continue { unmet, next } => {
-                                last_problems = Some(unmet.clone());
-                                harness(
-                                    ws,
-                                    &agent.id,
-                                    &format!("Completion check: not finished yet.\nUnmet: {unmet}\nNext: {next}\nContinue working, then give your final report."),
-                                )?;
-                                continue;
-                            }
-                            Verdict::Complete => (VerificationStatus::Pass, "self_check", "the agent's completion check found the request met (self-assessed)".into(), None),
-                            Verdict::NeedsInput => (VerificationStatus::NeedsInput, "self_check", "the agent is waiting for your answer".into(), None),
-                            Verdict::Unknown => (VerificationStatus::Inconclusive, "self_check", "the completion check gave no clear answer".into(), None),
-                        }
-                    }
-                    Verification::SelfCheck => (
-                        VerificationStatus::Fail,
-                        "self_check",
-                        format!("still unmet after {} completion checks: {}", settings.max_self_checks, last_problems.clone().unwrap_or_default()),
-                        None,
-                    ),
-                    Verification::Reviewer if reviews < settings.max_reviews => {
-                        reviews += 1;
-                        match review(ws, agent, inputs_after, &resp.content, ctl).await? {
-                            ReviewOutcome::Fail { problems, helper } => {
-                                last_problems = Some(problems.clone());
-                                last_reviewer = Some(helper);
-                                harness(
-                                    ws,
-                                    &agent.id,
-                                    &format!(
-                                        "An independent review of your work found problems:\n{problems}\nCheck each one against the workspace. Fix the real ones; if a finding is wrong, say why in your report. Then give your final report."
-                                    ),
-                                )?;
-                                continue;
-                            }
-                            ReviewOutcome::Pass { helper } => (VerificationStatus::Pass, "reviewer", "an independent reviewer checked the work and passed it".into(), Some(helper)),
-                            ReviewOutcome::Inconclusive { helper, text } => (
-                                VerificationStatus::Inconclusive,
-                                "reviewer",
-                                format!("the reviewer gave no clear verdict: {}", kk_llm::truncate(text.trim(), 300)),
-                                Some(helper),
-                            ),
-                            ReviewOutcome::Unavailable(why) => (VerificationStatus::Unavailable, "reviewer", why, None),
-                            ReviewOutcome::NothingToReview => (VerificationStatus::NotReviewed, "reviewer", "no request from the user to review against".into(), None),
-                        }
-                    }
-                    Verification::Reviewer => (
-                        VerificationStatus::Fail,
-                        "reviewer",
-                        format!(
-                            "the last of {} reviews still found problems; they were not resolved:\n{}",
-                            settings.max_reviews,
-                            last_problems.clone().unwrap_or_default()
-                        ),
-                        last_reviewer.clone(),
-                    ),
-                };
-                let label = match status {
-                    VerificationStatus::Pass => "PASS",
-                    VerificationStatus::Fail => "FAIL",
-                    VerificationStatus::Inconclusive => "INCONCLUSIVE",
-                    VerificationStatus::Unavailable => "UNAVAILABLE",
-                    VerificationStatus::NotReviewed => "NOT REVIEWED",
-                    VerificationStatus::NeedsInput => "NEEDS INPUT",
-                };
-                ws.emit(
-                    Some(&agent.id),
-                    EventKind::Verification { status, method: method.into(), detail: detail.clone(), link: link.clone() },
-                )?;
-                if !matches!(status, VerificationStatus::Pass | VerificationStatus::NotReviewed | VerificationStatus::NeedsInput) {
-                    ws.notice(Some(&agent.id), "warn", format!("Not verified ({label}): {detail}"));
-                }
-            }
+        let checker = Checker::Llm { engine: &engine, key: key.as_deref(), system: &system, specs: &specs, text_mode, max_tokens: control_tokens };
+        match gate_final(ws, agent, ctl, mode, &mut gate, &resp.content, did_work, checker).await? {
+            Gated::Again => continue,
+            Gated::Accept => {}
         }
         return Ok(resp.content);
     }
+}
+
+/// The engine of an agent: its own, else (helpers) the workspace's helper
+/// engine, else the workspace default.
+pub(crate) fn engine_choice(agent: &AgentInfo, settings: &WorkspaceSettings) -> Option<String> {
+    agent.engine.clone().or_else(|| if agent.is_main() { None } else { settings.helper_engine.clone() })
+}
+
+/// Counters of the checks a run has made on its final replies.
+#[derive(Default)]
+pub(crate) struct Gate {
+    nudges: u32,
+    checks: u32,
+    reviews: u32,
+    last_problems: Option<String>,
+    last_reviewer: Option<String>,
+}
+
+pub(crate) enum Gated {
+    /// The reply is the run's final reply.
+    Accept,
+    /// More work: a harness message (or new input) is waiting.
+    Again,
+}
+
+/// How a completion check is made for the agent's engine.
+pub(crate) enum Checker<'a> {
+    Llm { engine: &'a EngineConfig, key: Option<&'a str>, system: &'a str, specs: &'a [kk_llm::ToolSpec], text_mode: bool, max_tokens: u32 },
+    Claude { engine: &'a EngineConfig },
+}
+
+/// KodoKuru's checks on a candidate final reply, the same for every engine:
+/// new input first, open checklist items, then verification (completion
+/// check or independent review). Only affirmative evidence counts as
+/// verified; every other outcome is recorded and shown as what it is.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn gate_final(
+    ws: &Arc<Workspace>,
+    agent: &AgentInfo,
+    ctl: &RunCtl,
+    mode: Mode,
+    g: &mut Gate,
+    reply: &str,
+    did_work: bool,
+    checker: Checker<'_>,
+) -> Result<Gated, Abort> {
+    let store = ws.store();
+    let settings = ws.settings();
+    if matches!(mode, Mode::Main { .. }) && context::has_unprocessed_input(store, &agent.id)? {
+        // Messages arrived while we were working: answer them too.
+        ctl.again.store(false, std::sync::atomic::Ordering::SeqCst);
+        return Ok(Gated::Again);
+    }
+    let open: Vec<ChecklistItem> = open_items(&store.checklist(&agent.id)?).into_iter().cloned().collect();
+    if !open.is_empty() && g.nudges < settings.checklist_reminders {
+        g.nudges += 1;
+        let list = open.iter().map(|i| format!("- {}", i.content)).collect::<Vec<_>>().join("\n");
+        harness(
+            ws,
+            &agent.id,
+            &format!(
+                "Your checklist still has {} open item(s):\n{list}\nContinue with the next one. If an item is no longer needed, update the checklist (mark items completed only when verified). Then give your final report.",
+                open.len()
+            ),
+        )?;
+        return Ok(Gated::Again);
+    }
+    let Mode::Main { inputs_after } = mode else { return Ok(Gated::Accept) };
+    if !did_work {
+        return Ok(Gated::Accept);
+    }
+    let (status, method, detail, link) = match settings.verification {
+        Verification::Off => (VerificationStatus::NotReviewed, "none", "verification is off for this workspace".to_string(), None),
+        Verification::SelfCheck if g.checks < settings.max_self_checks => {
+            g.checks += 1;
+            let verdict = match checker {
+                Checker::Llm { engine, key, system, specs, text_mode, max_tokens } => {
+                    self_check(ws, agent, engine, key, system, specs, text_mode, max_tokens, ctl).await?
+                }
+                Checker::Claude { engine } => {
+                    let text = crate::claude::self_check(ws, agent, engine, ctl).await?;
+                    let v = parse_verdict(&ChatResponse { content: text, ..Default::default() });
+                    let _ = ws.emit(Some(&agent.id), EventKind::Notice { level: "check".into(), text: format!("Completion check: {}", verdict_label(&v)), link: None });
+                    v
+                }
+            };
+            match verdict {
+                Verdict::Continue { unmet, next } => {
+                    g.last_problems = Some(unmet.clone());
+                    harness(ws, &agent.id, &format!("Completion check: not finished yet.\nUnmet: {unmet}\nNext: {next}\nContinue working, then give your final report."))?;
+                    return Ok(Gated::Again);
+                }
+                Verdict::Complete => (VerificationStatus::Pass, "self_check", "the agent's completion check found the request met (self-assessed)".into(), None),
+                Verdict::NeedsInput => (VerificationStatus::NeedsInput, "self_check", "the agent is waiting for your answer".into(), None),
+                Verdict::Unknown => (VerificationStatus::Inconclusive, "self_check", "the completion check gave no clear answer".into(), None),
+            }
+        }
+        Verification::SelfCheck => (
+            VerificationStatus::Fail,
+            "self_check",
+            format!("still unmet after {} completion checks: {}", settings.max_self_checks, g.last_problems.clone().unwrap_or_default()),
+            None,
+        ),
+        Verification::Reviewer if g.reviews < settings.max_reviews => {
+            g.reviews += 1;
+            match review(ws, agent, inputs_after, reply, ctl).await? {
+                ReviewOutcome::Fail { problems, helper } => {
+                    g.last_problems = Some(problems.clone());
+                    g.last_reviewer = Some(helper);
+                    harness(
+                        ws,
+                        &agent.id,
+                        &format!(
+                            "An independent review of your work found problems:\n{problems}\nCheck each one against the workspace. Fix the real ones; if a finding is wrong, say why in your report. Then give your final report."
+                        ),
+                    )?;
+                    return Ok(Gated::Again);
+                }
+                ReviewOutcome::Pass { helper } => (VerificationStatus::Pass, "reviewer", "an independent reviewer checked the work and passed it".into(), Some(helper)),
+                ReviewOutcome::Inconclusive { helper, text } => (
+                    VerificationStatus::Inconclusive,
+                    "reviewer",
+                    format!("the reviewer gave no clear verdict: {}", kk_llm::truncate(text.trim(), 300)),
+                    Some(helper),
+                ),
+                ReviewOutcome::Unavailable(why) => (VerificationStatus::Unavailable, "reviewer", why, None),
+                ReviewOutcome::NothingToReview => (VerificationStatus::NotReviewed, "reviewer", "no request from the user to review against".into(), None),
+            }
+        }
+        Verification::Reviewer => (
+            VerificationStatus::Fail,
+            "reviewer",
+            format!("the last of {} reviews still found problems; they were not resolved:\n{}", settings.max_reviews, g.last_problems.clone().unwrap_or_default()),
+            g.last_reviewer.clone(),
+        ),
+    };
+    let label = match status {
+        VerificationStatus::Pass => "PASS",
+        VerificationStatus::Fail => "FAIL",
+        VerificationStatus::Inconclusive => "INCONCLUSIVE",
+        VerificationStatus::Unavailable => "UNAVAILABLE",
+        VerificationStatus::NotReviewed => "NOT REVIEWED",
+        VerificationStatus::NeedsInput => "NEEDS INPUT",
+    };
+    ws.emit(Some(&agent.id), EventKind::Verification { status, method: method.into(), detail: detail.clone(), link })?;
+    if !matches!(status, VerificationStatus::Pass | VerificationStatus::NotReviewed | VerificationStatus::NeedsInput) {
+        ws.notice(Some(&agent.id), "warn", format!("Not verified ({label}): {detail}"));
+    }
+    Ok(Gated::Accept)
 }
 
 /// Execute one assistant turn's tool calls. Ordinary calls run in order;
@@ -723,6 +785,12 @@ async fn call_llm(
     stream_ui: bool,
     purpose: &str,
 ) -> Result<ChatResponse, Abort> {
+    if engine.backend == EngineBackend::ClaudeCode {
+        return Err(Abort::Fail(anyhow!(
+            "engine `{}` runs Claude Code, which runs whole agent turns, not single model calls ({purpose}); use an OpenAI-compatible engine for this",
+            engine.id
+        )));
+    }
     let rt = ws.rt.clone();
     let mut backoff = Duration::from_secs(3);
     let wait_limit = ws.settings().engine_wait_minutes;
@@ -809,7 +877,7 @@ async fn call_llm(
     }
 }
 
-async fn execute_tool(ws: &Arc<Workspace>, ctx: &ToolCtx, tools: &[Arc<dyn Tool>], call: &ToolCall) -> Result<(String, bool), Abort> {
+pub(crate) async fn execute_tool(ws: &Arc<Workspace>, ctx: &ToolCtx, tools: &[Arc<dyn Tool>], call: &ToolCall) -> Result<(String, bool), Abort> {
     let Some(tool) = tools.iter().find(|t| t.name() == call.name) else {
         let names = tools.iter().map(|t| t.name()).collect::<Vec<_>>().join(", ");
         return Ok((format!("Unknown tool `{}`. Available tools: {names}", call.name), true));
@@ -921,14 +989,17 @@ async fn self_check(
         Err(e) => return Err(e),
     };
     let v = if resp.termination == Termination::Complete { parse_verdict(&resp) } else { Verdict::Unknown };
-    let label = match &v {
+    let _ = ws.emit(Some(&agent.id), EventKind::Notice { level: "check".into(), text: format!("Completion check: {}", verdict_label(&v)), link: None });
+    Ok(v)
+}
+
+fn verdict_label(v: &Verdict) -> String {
+    match v {
         Verdict::Complete => "COMPLETE".to_string(),
         Verdict::NeedsInput => "NEEDS_INPUT".to_string(),
-        Verdict::Unknown => "unclear (accepted)".to_string(),
+        Verdict::Unknown => "unclear".to_string(),
         Verdict::Continue { unmet, .. } => format!("CONTINUE — {unmet}"),
-    };
-    let _ = ws.emit(Some(&agent.id), EventKind::Notice { level: "check".into(), text: format!("Completion check: {label}"), link: None });
-    Ok(v)
+    }
 }
 
 fn parse_verdict(resp: &ChatResponse) -> Verdict {
@@ -1113,7 +1184,13 @@ async fn review(ws: &Arc<Workspace>, agent: &AgentInfo, inputs_after: i64, reply
     let checklist = tools::render_checklist(&ws.store().checklist(&agent.id)?);
     // Read-only, enforced: the reviewer can look and run things (confined)
     // but cannot change the work it is judging.
-    let helper = ws.create_helper_with(agent, "Independent review", Some(skill.name.clone()), settings.reviewer_engine.clone(), true)?;
+    // The reviewer's engine: its own setting, else the agent's engine (not
+    // the helper engine: a review is only as good as the model doing it).
+    let engine = match &settings.reviewer_engine {
+        Some(e) => Some(e.clone()),
+        None => ws.rt.chat_engine(&settings, agent.engine.as_deref()).await.ok().map(|e| e.id),
+    };
+    let helper = ws.create_helper_with(agent, "Independent review", Some(skill.name.clone()), engine, true)?;
     ws.emit(
         Some(&helper.id),
         EventKind::Message {
