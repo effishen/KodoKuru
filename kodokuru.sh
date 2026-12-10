@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 # KodoKuru launcher: installs what's missing, keeps the checkout and build up
-# to date, then runs the kodokuru binary with exactly the arguments you gave.
+# to date, then runs the kodokuru binary with the arguments you gave.
 #
-#   ./kodokuru.sh                  start (same as `./kodokuru.sh start`)
-#   ./kodokuru.sh start --foreground
-#   ./kodokuru.sh stop | restart | status | logs -f | doctor --fix | update
+#   ./kodokuru.sh                  start; if KodoKuru is already running, show
+#                                  what it is doing and how to restart/update
+#   ./kodokuru.sh --update         pull and build the newest version (the
+#                                  running KodoKuru keeps running)
+#   ./kodokuru.sh --force-restart  stop everything cleanly and start again
+#   ./kodokuru.sh --update --force-restart   both
+#   ./kodokuru.sh stop | status | logs -f | doctor --fix
 #   ./kodokuru.sh --help           all commands and options
 #
-# Every option belongs to the kodokuru binary and is passed through unchanged.
-# This script also honours two of them itself:
+# --update and --force-restart belong to this script; every other option
+# belongs to the kodokuru binary and is passed through unchanged. The script
+# also honours two of those itself:
 #   --no-update   don't `git pull` (the binary skips its release check too)
 #   --no-doctor   don't install system packages / VM prerequisites
 # and reads --home / --cache to know where things live.
@@ -19,7 +24,7 @@ set -euo pipefail
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT="$(dirname "$SELF")"
-BIN="$ROOT/target/release/kodokuru"
+BIN="${KODOKURU_BIN:-$ROOT/target/release/kodokuru}"
 MIN_RUST="1.89"
 NODE_MAJOR="22"
 NODE_MIRROR="${KODOKURU_NODE_MIRROR:-https://nodejs.org/dist}"
@@ -31,40 +36,57 @@ die() { printf '%skodokuru.sh:%s %s\n' "$C_R" "$C_0" "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
 # ------------------------------------------------------------ parse arguments
-# Read (never consume) the options this script cares about.
+# Take --update / --force-restart (this script's own); read, but pass on,
+# the binary's options this script also cares about.
 CMD=""
+CMD_POS=-1
 NO_UPDATE=0
 NO_DOCTOR=0
 CACHE_ARG=""
 INFO_ONLY=0
+WANT_UPDATE=0
+WANT_RESTART=0
+PASS=()   # arguments for the binary
+GLOBAL=() # --home/--cache, to ask the binary whether KodoKuru is running
 args=("$@")
 i=0
 while [ $i -lt ${#args[@]} ]; do
   a="${args[$i]}"
   case "$a" in
+    --update) WANT_UPDATE=1; i=$((i + 1)); continue ;;
+    --force-restart) WANT_RESTART=1; i=$((i + 1)); continue ;;
     --no-update) NO_UPDATE=1 ;;
     --no-doctor) NO_DOCTOR=1 ;;
-    --cache) i=$((i + 1)); CACHE_ARG="${args[$i]:-}" ;;
-    --cache=*) CACHE_ARG="${a#--cache=}" ;;
-    --home) i=$((i + 1)) ;;
-    --home=*) ;;
+    --cache) GLOBAL+=("$a" "${args[$((i + 1))]:-}"); PASS+=("$a"); i=$((i + 1)); CACHE_ARG="${args[$i]:-}"; a="$CACHE_ARG" ;;
+    --cache=*) CACHE_ARG="${a#--cache=}"; GLOBAL+=("$a") ;;
+    --home) GLOBAL+=("$a" "${args[$((i + 1))]:-}"); PASS+=("$a"); i=$((i + 1)); a="${args[$i]:-}" ;;
+    --home=*) GLOBAL+=("$a") ;;
     -h | --help | -V | --version) INFO_ONLY=1 ;;
     -*) ;;
-    *) [ -z "$CMD" ] && CMD="$a" ;;
+    *) [ -z "$CMD" ] && CMD="$a" && CMD_POS=${#PASS[@]} ;;
   esac
+  PASS+=("$a")
   i=$((i + 1))
 done
+# `restart` and `update` (in a git checkout) mean the same as the flags.
 case "$CMD" in
-  "" | start | restart | update) HEAVY=1 ;; # update + install + build
+  restart) WANT_RESTART=1 ;;
+  update) [ -d "$ROOT/.git" ] && WANT_UPDATE=1 ;;
+esac
+case "$CMD" in
+  "" | start | restart | update) HEAVY=1 ;; # may update, install and build
   *) HEAVY=0 ;;                              # stop/status/logs/doctor/help: just run
 esac
 [ $INFO_ONLY -eq 1 ] && HEAVY=0
+[ $NO_UPDATE -eq 1 ] && WANT_UPDATE=0
 
 CACHE="${CACHE_ARG:-${KODOKURU_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/kodokuru}}"
 mkdir -p "$CACHE/tools"
 export PATH="$HOME/.cargo/bin:$PATH"
 [ -x "$CACHE/tools/node/bin/node" ] && export PATH="$CACHE/tools/node/bin:$PATH"
 export KODOKURU_LAUNCHER=1
+# How you ran this script, so the binary's hints use the same command.
+export KODOKURU_LAUNCHER_CMD="$0"
 
 [ "$(uname -s)" = "Linux" ] || say "warning: only Linux is supported so far ($(uname -s) detected)"
 
@@ -223,6 +245,7 @@ update_checkout() {
   fi
   after="$(git rev-parse HEAD)"
   if [ "$before" != "$after" ]; then
+    PULLED=1
     say "updated $(git log --oneline "$before..$after" | wc -l | tr -d ' ') commit(s)"
     if ! git diff --quiet "$before" "$after" -- kodokuru.sh; then
       say "the launcher itself changed; restarting it"
@@ -261,23 +284,83 @@ build_rust() {
   if [ ! -x "$BIN" ]; then
     say "building KodoKuru (the first build takes a few minutes)"
     cargo build --release -p kodokuru
+    REBUILT=1
   elif newer_than "$BIN" crates assets web/dist Cargo.toml Cargo.lock; then
     say "rebuilding KodoKuru"
     cargo build --release -p kodokuru
+    REBUILT=1
   fi
 }
 
 # -------------------------------------------------------------------- run
-if [ $HEAVY -eq 1 ]; then
-  update_checkout
+PULLED=0
+REBUILT=0
+
+is_running() { [ -x "$BIN" ] && "$BIN" "${GLOBAL[@]}" running >/dev/null 2>&1; }
+
+# The binary's arguments with the subcommand replaced (or added).
+with_cmd() {
+  local out=("${PASS[@]}")
+  if [ $CMD_POS -ge 0 ]; then out[$CMD_POS]="$1"; else out+=("$1"); fi
+  exec "$BIN" "${out[@]}"
+}
+
+prepare() { # install what's missing and build what changed
   install_packages
   ensure_kvm
   build_web
   build_rust
-elif [ ! -x "$BIN" ]; then
-  install_packages
-  build_web
-  build_rust
+}
+
+if [ $HEAVY -eq 0 ]; then
+  [ -x "$BIN" ] || { install_packages; build_web; build_rust; }
+  for a in "${PASS[@]}"; do
+    if [ "$a" = "-h" ] || [ "$a" = "--help" ]; then
+      cat <<USAGE
+kodokuru.sh options (besides the kodokuru commands below):
+  $0                   start; if KodoKuru is already running, show what it is doing
+  $0 --update          pull and build the newest version (the running one keeps running)
+  $0 --force-restart   stop everything cleanly and start again
+  $0 --update --force-restart   both
+
+USAGE
+      break
+    fi
+  done
+  exec "$BIN" "${PASS[@]}"
 fi
 
-exec "$BIN" "${ORIG_ARGS[@]}"
+if [ $WANT_UPDATE -eq 1 ]; then
+  update_checkout
+fi
+
+if [ $WANT_RESTART -eq 1 ]; then
+  prepare
+  with_cmd restart # says what it interrupts, stops cleanly, starts again
+fi
+
+if [ $WANT_UPDATE -eq 1 ]; then
+  prepare
+  if is_running; then
+    if [ $PULLED -eq 1 ] || [ $REBUILT -eq 1 ]; then
+      say "the update is built; the running KodoKuru keeps the previous version until you restart:"
+    else
+      say "already up to date."
+    fi
+    "$BIN" "${GLOBAL[@]}" status || true
+    echo
+    echo "To switch to the new version (stops agent work and VMs cleanly; agents carry on after the restart):"
+    echo "  $0 --force-restart"
+    exit 0
+  fi
+  with_cmd start
+fi
+
+# Plain start: if KodoKuru is already running, change nothing (no pull, no
+# build, no restart) and let it say what it is doing and what you can do.
+if is_running; then
+  with_cmd start
+fi
+update_checkout
+prepare
+with_cmd start

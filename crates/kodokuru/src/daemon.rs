@@ -27,6 +27,11 @@ struct RunInfo {
     tls: bool,
     #[serde(default)]
     fingerprint: String,
+    /// What it was started with, so a restart keeps it.
+    #[serde(default)]
+    bind: String,
+    #[serde(default)]
+    port: u16,
 }
 
 fn info_path(home: &Path) -> PathBuf {
@@ -62,7 +67,7 @@ fn print_banner(home: &kk_home::Home, info: &RunInfo) {
             say!("\n  First-time setup code: {}", code.trim());
             say!("  Open the page above and enter this code to choose your password.");
         }
-    } else if kk_home::vault::exists(&home.vault_path()) {
+    } else if kk_home::vault::exists(&home.vault_path()) && read_activity(&home.root).is_none_or(|a| a.locked) {
         say!("  Log in on the page to unlock; queued agent work resumes after that.");
     }
 }
@@ -70,10 +75,16 @@ fn print_banner(home: &kk_home::Home, info: &RunInfo) {
 pub fn start(loc: &Locations, o: StartOpts) -> Result<()> {
     let home = loc.open()?;
     if running(&home)? {
+        // Never restart behind the user's back: say what is running and
+        // how to restart or update.
         match read_info(&home.root) {
-            Some(i) => print_banner(&home, &i),
-            None => println!("KodoKuru is already running."),
+            Some(i) => {
+                print_banner(&home, &i);
+                print_activity(&home, &i);
+            }
+            None => say!("KodoKuru is already running."),
         }
+        print_hints();
         return Ok(());
     }
     if !o.detached_child {
@@ -131,8 +142,7 @@ fn spawn_detached(home: &kk_home::Home, o: &StartOpts) -> Result<()> {
     }
     let child = cmd.spawn().context("start background process")?;
     let pid = child.id();
-    println!("Stopping KodoKuru (running VMs are shut down cleanly; this can take a minute)…");
-    // Long enough for VMs to shut down; Lima itself gives up after ~3 min.
+    println!("Starting KodoKuru in the background…");
     let deadline = Instant::now() + Duration::from_secs(240);
     while Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(200));
@@ -197,6 +207,8 @@ fn run_server(home: kk_home::Home, o: StartOpts) -> Result<()> {
         started_at: chrono::Utc::now(),
         tls,
         fingerprint,
+        bind: bind.clone(),
+        port,
     };
     kk_home::fsutil::write_atomic(&info_path(&home.root), serde_json::to_string_pretty(&info)?.as_bytes())?;
     if o.foreground && !o.detached_child {
@@ -259,10 +271,156 @@ pub fn status(loc: &Locations) -> Result<()> {
         return Ok(());
     }
     match read_info(&home.root) {
-        Some(i) => print_banner(&home, &i),
+        Some(i) => {
+            print_banner(&home, &i);
+            print_activity(&home, &i);
+        }
         None => println!("KodoKuru is running (no run info)."),
     }
     Ok(())
+}
+
+/// Exit code 0 when an instance is running, 1 when not (for kodokuru.sh).
+pub fn is_running(loc: &Locations) -> Result<bool> {
+    let home = loc.open()?;
+    running(&home)
+}
+
+/// Stop the running instance (if any) and start again, after saying what
+/// the restart interrupts.
+pub fn restart(loc: &Locations, mut o: StartOpts) -> Result<()> {
+    let home = loc.open()?;
+    if running(&home)? {
+        if let Some(info) = read_info(&home.root) {
+            // Come back on the same address unless told otherwise.
+            if o.port.is_none() && info.port != 0 {
+                o.port = Some(info.port);
+            }
+            if o.bind.is_none() && !info.bind.is_empty() {
+                o.bind = Some(info.bind.clone());
+            }
+            if !info.tls {
+                o.no_tls = true;
+            }
+            let lines = activity_lines(read_activity(&home.root).as_ref(), chrono::Utc::now());
+            if !lines.is_empty() {
+                say!("Restarting interrupts:");
+                for l in lines {
+                    say!("  • {l}");
+                }
+                say!("  Agents carry on where they left off after the restart.");
+            }
+            if newer_build(&info) {
+                say!("Switching to the newer build on disk.");
+            }
+        }
+        stop(loc)?;
+    }
+    start(loc, o)
+}
+
+fn activity_path(home: &Path) -> PathBuf {
+    home.join("run").join("activity.json")
+}
+
+fn read_activity(home: &Path) -> Option<kk_server::activity::Activity> {
+    serde_json::from_str(&std::fs::read_to_string(activity_path(home)).ok()?).ok()
+}
+
+/// The running process's program was replaced by a newer build (cargo or
+/// an update writes a new file; the old process keeps the deleted one).
+fn newer_build(info: &RunInfo) -> bool {
+    let Ok(target) = std::fs::read_link(format!("/proc/{}/exe", info.pid)) else { return false };
+    let t = target.to_string_lossy();
+    if t.ends_with(" (deleted)") {
+        return true;
+    }
+    // Same file, but modified after the process started.
+    std::fs::metadata(&target)
+        .and_then(|m| m.modified())
+        .map(|m| chrono::DateTime::<chrono::Utc>::from(m) > info.started_at + chrono::Duration::seconds(2))
+        .unwrap_or(false)
+}
+
+/// One line per thing a restart would interrupt (empty: nothing).
+pub(crate) fn activity_lines(a: Option<&kk_server::activity::Activity>, now: chrono::DateTime<chrono::Utc>) -> Vec<String> {
+    let Some(a) = a else { return vec!["(no activity report: this KodoKuru predates it, or has just started)".into()] };
+    let mut out = Vec::new();
+    if a.updated.is_some_and(|u| now - u > chrono::Duration::seconds(90)) {
+        out.push(format!("(activity report is {} min old)", (now - a.updated.unwrap()).num_minutes()));
+    }
+    if a.locked {
+        out.push("KodoKuru is locked: log in to the web page so queued agent work can continue".into());
+    }
+    for g in &a.agents {
+        let who = format!("{} in workspace “{}”", g.agent, g.workspace);
+        out.push(match g.state.as_str() {
+            "working" => format!("{who} is working (engine {})", g.engine),
+            "waiting_engine" => format!("{who} is waiting for engine {}: {}", g.engine, g.detail),
+            "waiting_approval" if g.detail.is_empty() => format!("{who} is waiting for your approval"),
+            "waiting_approval" => format!("{who} is waiting for your approval: {}", g.detail),
+            "locked" => format!("{who} is waiting for you to log in"),
+            "paused" => format!("{who} is paused: {}", g.detail),
+            other => format!("{who}: {other}"),
+        });
+    }
+    if a.evals_running {
+        out.push("an eval run is in progress (Settings → Evals)".into());
+    }
+    if a.vm_check_running {
+        out.push("the VM check is running".into());
+    }
+    if a.claude_install {
+        out.push("Claude Code is being installed".into());
+    }
+    out
+}
+
+fn print_activity(home: &kk_home::Home, info: &RunInfo) {
+    let since = info.started_at.with_timezone(&chrono::Local);
+    let up = chrono::Utc::now() - info.started_at;
+    say!(
+        "  Up:    since {} ({})",
+        since.format("%a %H:%M"),
+        if up.num_hours() >= 24 {
+            format!("{} d", up.num_days())
+        } else if up.num_hours() >= 1 {
+            format!("{} h {} min", up.num_hours(), up.num_minutes() % 60)
+        } else {
+            format!("{} min", up.num_minutes())
+        }
+    );
+    let lines = activity_lines(read_activity(&home.root).as_ref(), chrono::Utc::now());
+    if lines.is_empty() {
+        say!("\nNothing is in progress: no agent is working or waiting.");
+    } else {
+        say!("\nIn progress:");
+        for l in lines {
+            say!("  • {l}");
+        }
+    }
+    if newer_build(info) {
+        say!("\nA newer build is on disk than the one running: restart to use it.");
+    }
+}
+
+fn print_hints() {
+    let cmd = std::env::var("KODOKURU_LAUNCHER_CMD").ok().filter(|c| !c.is_empty());
+    say!("");
+    match cmd {
+        Some(c) => {
+            say!("To restart now (stops agent work and VMs cleanly, then starts again; agents carry on where they left off):");
+            say!("  {c} --force-restart");
+            say!("To update first (pulls and builds while KodoKuru keeps running), then restart:");
+            say!("  {c} --update");
+            say!("  {c} --force-restart");
+            say!("Or both in one go:  {c} --update --force-restart");
+        }
+        None => {
+            say!("To restart now (stops agent work and VMs cleanly, then starts again):  kodokuru restart");
+            say!("To update first:  kodokuru update, then kodokuru restart");
+        }
+    }
 }
 
 fn tail_file(p: &Path, n: usize) -> String {
@@ -289,5 +447,44 @@ pub fn logs(loc: &Locations, follow: bool, n: usize) -> Result<()> {
             continue;
         }
         print!("{line}");
+    }
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+    use kk_server::activity::{Activity, AgentActivity};
+
+    #[test]
+    fn activity_is_described_in_plain_words() {
+        let now = chrono::Utc::now();
+        let ag = |state: &str, detail: &str| AgentActivity {
+            workspace: "router-fw".into(),
+            agent: "Agent".into(),
+            state: state.into(),
+            engine: "claude".into(),
+            detail: detail.into(),
+        };
+        let a = Activity {
+            updated: Some(now),
+            locked: false,
+            agents: vec![ag("working", ""), ag("waiting_approval", "Create VM dev"), ag("waiting_engine", "Claude usage limit reached; continuing at Thu 15:00 UTC")],
+            evals_running: true,
+            vm_check_running: false,
+            claude_install: true,
+        };
+        let l = activity_lines(Some(&a), now);
+        assert_eq!(l[0], "Agent in workspace “router-fw” is working (engine claude)");
+        assert_eq!(l[1], "Agent in workspace “router-fw” is waiting for your approval: Create VM dev");
+        assert!(l[2].contains("waiting for engine claude: Claude usage limit"));
+        assert!(l.iter().any(|x| x.contains("eval run")) && l.iter().any(|x| x.contains("Claude Code is being installed")));
+        // Nothing going on: no lines.
+        assert!(activity_lines(Some(&Activity { updated: Some(now), ..Default::default() }), now).is_empty());
+        // A stale report says so; a missing one too.
+        let old = Activity { updated: Some(now - chrono::Duration::minutes(5)), ..Default::default() };
+        assert!(activity_lines(Some(&old), now)[0].contains("5 min old"));
+        assert!(activity_lines(None, now)[0].contains("no activity report"));
+        let locked = Activity { updated: Some(now), locked: true, ..Default::default() };
+        assert!(activity_lines(Some(&locked), now)[0].contains("locked"));
     }
 }

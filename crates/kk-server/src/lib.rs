@@ -3,6 +3,7 @@
 
 mod api;
 mod auth;
+pub mod activity;
 pub mod tls;
 
 use anyhow::Result;
@@ -172,6 +173,7 @@ async fn live(mut socket: WebSocket, st: AppState) {
 pub async fn serve(rt: Arc<Runtime>, opts: ServeOpts) -> Result<()> {
     let sessions = Arc::new(Sessions::new(opts.setup_code));
     let state = AppState { rt: rt.clone(), sessions, tls: opts.tls, evals: Default::default() };
+    activity::spawn_writer(rt.clone(), state.evals.clone());
     let app = router(state).into_make_service();
     let handle = axum_server::Handle::new();
     let h2 = handle.clone();

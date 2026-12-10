@@ -71,8 +71,11 @@ enum Cmd {
     Start(StartOpts),
     /// Stop the running KodoKuru (agent runs resume on next start)
     Stop,
-    /// Stop, then start
+    /// Stop, then start (says what it interrupts first)
     Restart(StartOpts),
+    /// Internal: exit 0 if KodoKuru is running, 1 if not (for kodokuru.sh)
+    #[command(hide = true)]
+    Running,
     /// Show whether KodoKuru is running and where
     Status,
     /// Show the log
@@ -156,10 +159,8 @@ fn main() -> Result<()> {
     let loc = cli.loc.clone();
     match cli.cmd.unwrap_or(Cmd::Start(StartOpts::default())) {
         Cmd::Start(o) => daemon::start(&loc, o),
-        Cmd::Restart(o) => {
-            daemon::stop(&loc)?;
-            daemon::start(&loc, o)
-        }
+        Cmd::Restart(o) => daemon::restart(&loc, o),
+        Cmd::Running => std::process::exit(if daemon::is_running(&loc)? { 0 } else { 1 }),
         Cmd::Stop => daemon::stop(&loc),
         Cmd::Status => daemon::status(&loc),
         Cmd::Logs { follow, lines } => daemon::logs(&loc, follow, lines),
