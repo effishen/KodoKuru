@@ -27,9 +27,9 @@ cd KodoKuru
 ./kodokuru.sh            # same as ./kodokuru.sh start
 ```
 
-`kodokuru.sh` is the only thing you run, the first time and every time after. Before handing over to the `kodokuru` binary it:
+`kodokuru.sh` is the only thing you run, the first time and every time after. When KodoKuru isn't running yet, it prepares everything and starts it. Before handing over to the `kodokuru` binary it:
 
-1. updates the checkout (`git pull --ff-only`, skipped if you have local changes) and restarts itself if the launcher changed;
+1. checks for an update (`git fetch`). If there is one, it lists the new commits and asks **Update now? [y/N]**. It never updates unasked: without a terminal to ask in, or when you answer no, it starts the version you have and tells you to run `./kodokuru.sh --update`;
 2. installs missing system packages through `sudo apt-get`: build tools, git and curl, bubblewrap (the sandbox for Claude engines), plus QEMU, `qemu-utils`, ssh and the SFTP server for VMs;
 3. adds you to the `kvm` group if needed and re-runs itself under that group, so you don't have to log out;
 4. installs Rust (rustup, your user only) and Node 22 (verified download into the cache) if they're missing or too old;
@@ -37,7 +37,20 @@ cd KodoKuru
 
 The binary then installs Lima into the cache, runs the prerequisite check, and starts in the background.
 
-All arguments are passed to `kodokuru` unchanged, so `./kodokuru.sh stop`, `./kodokuru.sh logs -f` and `./kodokuru.sh start --foreground --port 8443` all work. Two options are also honoured by the launcher itself: `--no-update` (no git pull, no release check) and `--no-doctor` (no package installs or prerequisite checks). Put it on your PATH with `ln -s "$PWD/kodokuru.sh" ~/.local/bin/kodokuru`.
+**When KodoKuru is already running**, `./kodokuru.sh` changes nothing: no pull, no build, no restart. It tells you:
+- what is in progress: which workspace's agent is working, and on which engine; what is waiting for your approval, for an engine or for you to log in; and whether an eval run, the VM check or a Claude Code install is going;
+- whether a newer build is waiting;
+- how to go on:
+
+```sh
+./kodokuru.sh --update          # pull and build the newest version; the running KodoKuru keeps running
+./kodokuru.sh --force-restart   # stop everything cleanly (agent work, VMs) and start again
+./kodokuru.sh --update --force-restart   # both in one go
+```
+
+A restart first lists what it interrupts. It comes back on the same address, and agents carry on where they left off once you log in again. `./kodokuru.sh status` shows the same report without the hints.
+
+All other arguments are passed to `kodokuru` unchanged, so `./kodokuru.sh stop`, `./kodokuru.sh logs -f` and `./kodokuru.sh start --foreground --port 8443` all work. Two options are also honoured by the launcher itself: `--no-update` (no git pull, no release check) and `--no-doctor` (no package installs or prerequisite checks). Put it on your PATH with `ln -s "$PWD/kodokuru.sh" ~/.local/bin/kodokuru`.
 
 `start` prints the address (HTTPS with a self-signed certificate, port 7443) and, the first time, a **setup code**. Open the address, enter the code and choose your password. Save the recovery key it shows. The next page checks that VMs work on this machine: it boots a small throwaway VM (downloading Ubuntu once, about 600 MB) and tells you what to fix if it can't.
 

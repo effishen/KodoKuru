@@ -63,6 +63,8 @@ impl UpdateState {
 
 pub enum Outcome {
     Updated(String),
+    /// A newer, installable release exists (check only).
+    Available(String),
     UpToDate,
     Skipped(String),
 }
@@ -84,14 +86,17 @@ pub fn asset_name() -> String {
     format!("kodokuru-{}-{}.tar.gz", std::env::consts::ARCH, std::env::consts::OS)
 }
 
-pub async fn check_and_install(home: &Path, repo: &str, force: bool) -> Result<Outcome> {
+/// Look for a newer release; with `install`, also verify and install it.
+/// Installing is always a deliberate step (`kodokuru update`, or answering
+/// yes at start); a plain start only checks.
+pub async fn check_and_install(home: &Path, repo: &str, force: bool, install: bool) -> Result<Outcome> {
     let exe = std::env::current_exe()?.canonicalize()?;
     let exe_s = exe.to_string_lossy();
     let source_build = exe_s.contains("/target/debug/") || exe_s.contains("/target/release/");
     // In a source checkout run through kodokuru.sh, git pull is the update.
     if source_build && (!force || std::env::var_os("KODOKURU_LAUNCHER").is_some()) {
         let why = if std::env::var_os("KODOKURU_LAUNCHER").is_some() {
-            "source checkout — kodokuru.sh keeps it up to date with git pull and rebuilds"
+            "source checkout: kodokuru.sh checks for updates with git and asks before pulling"
         } else {
             "running from a source build (use ./kodokuru.sh, or git pull && cargo build)"
         };
@@ -130,6 +135,9 @@ pub async fn check_and_install(home: &Path, repo: &str, force: bool) -> Result<O
     let (Some(man_url), Some(sig_url)) = (find("release-manifest.json"), find("release-manifest.sig.json")) else {
         bail!("release {tag} is not signed (no release-manifest.json / .sig.json); refusing to install it");
     };
+    if !install {
+        return Ok(Outcome::Available(tag));
+    }
     let dl = reqwest::Client::builder().user_agent("kodokuru").timeout(Duration::from_secs(600)).build()?;
     let man_bytes = dl.get(man_url).send().await?.error_for_status()?.bytes().await?;
     let sig: Signature = dl.get(sig_url).send().await?.error_for_status()?.json().await?;

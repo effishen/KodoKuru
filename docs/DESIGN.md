@@ -502,14 +502,33 @@ The base image stays cached for the first real VM. The result is stored per mach
 
 ## Process model and updates
 
-- `kodokuru.sh` (repo root) is the launcher for source checkouts. It does `git pull --ff-only` (and re-execs itself if it changed), installs system packages via sudo/apt (build tools, QEMU, ssh, SFTP server), handles the `kvm` group (re-running under `sg kvm`), installs Rust via rustup and Node 22 into the cache (SHA-256 verified) when missing, rebuilds the web UI and binary when sources changed, then execs `kodokuru` with the original arguments. It reads but never consumes options; `--no-update` and `--no-doctor` are global flags of the binary, so they pass through to any subcommand.
+- `kodokuru.sh` (repo root) is the launcher for source checkouts. When KodoKuru isn't running, it:
+  1. checks for an update with `git fetch`, lists the new commits and asks before pulling. Without a terminal, or on "no", it starts the current version and says how to update. Updating is always deliberate: `--update`, or "yes" here. After a pull it re-execs itself if the launcher changed;
+  2. installs system packages via sudo/apt (build tools, QEMU, ssh, SFTP server, bubblewrap);
+  3. handles the `kvm` group, re-running under `sg kvm`;
+  4. installs Rust via rustup and Node 22 into the cache (SHA-256 verified) when missing;
+  5. rebuilds the web UI and binary when sources changed;
+  6. starts it.
+
+  **When it is already running, a plain run changes nothing.** The binary's `start` prints the instance, what is in progress, whether a newer build is waiting, and the two next steps:
+  - `--update`: pull and build only; the running instance keeps the old program.
+  - `--force-restart`: `kodokuru restart`, optionally combined with `--update`.
+
+  Those two flags belong to the script and are consumed. Every other option goes to the binary unchanged; `--no-update` and `--no-doctor` are global flags of the binary that the script also honours.
+- **Activity report.** The server writes `run/activity.json` (0600), rewritten on every change and every 30 s:
+  - agents that are working, or waiting for an engine, approval or login, or paused, with the engine each uses;
+  - whether the vault is locked;
+  - eval runs, the VM check and Claude Code installs.
+
+  `start`, `status` and `restart` read it, so the command line can say what a restart would interrupt without logging in. Agents marked running while the vault is locked are reported as waiting for login, since nothing runs until then. A **newer build** is detected from `/proc/<pid>/exe`: the replaced program shows as deleted, or the file is newer than the process.
+- `kodokuru restart` lists what it interrupts, stops cleanly (SIGTERM: runs pause and VMs shut down, with SIGKILL after 4 minutes) and starts again on the same bind address, port and TLS setting (kept in `run/info.json`).
 - `kodokuru start` runs the update check, then the prerequisite check (interactive prompts need a terminal), then re-launches itself detached (`setsid`) and waits until the port answers. `--foreground` is for development and systemd.
 - **Signed updates.** Releases carry a `release-manifest.json` listing each archive's version, size and SHA-256, plus `release-manifest.sig.json` with an **Ed25519 and an ML-DSA-65 signature** (FIPS 204, via aws-lc-rs). An update is installed only if:
   - **both** signatures verify against a key built into the running binary (`assets/release-keys.json`), or one added by an earlier signed manifest;
   - the version is newer than both the running one and the newest ever accepted (rollback protection, kept in `home/update-state.json`);
   - the downloaded archive matches the manifest exactly.
 
-  GitHub is only the transport. Manifests can add and revoke keys (rotation). The binary is swapped atomically (previous kept as `kodokuru.prev`) and KodoKuru re-execs. Updates apply only at start, so a restart doesn't lose work.
+  GitHub is only the transport. Manifests can add and revoke keys (rotation). Installing is always deliberate: `kodokuru start` only checks, says that an update exists and asks "Update now? [y/N]", and never installs without a terminal; `kodokuru update` installs. The binary is swapped atomically (previous kept as `kodokuru.prev`) and KodoKuru re-execs.
 
   Until the first release key is configured, builds trust no keys and never self-update from downloads. Source checkouts update with `git pull` in `kodokuru.sh`, which trusts the git remote (see Intentional limits). Maintainer steps are in [RELEASING.md](RELEASING.md).
 - SIGTERM/SIGINT pause runs without marking them stopped, so they resume next start, then stop the workspace VMs cleanly.

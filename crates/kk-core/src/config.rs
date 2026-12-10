@@ -679,7 +679,7 @@ pub struct HomeSettings {
     pub port: u16,
     #[serde(default = "yes")]
     pub tls: bool,
-    /// Check GitHub releases for updates at startup.
+    /// Check for updates at startup and offer them (installing always asks).
     #[serde(default = "yes")]
     pub auto_update: bool,
     #[serde(default = "default_repo")]

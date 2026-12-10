@@ -71,8 +71,11 @@ enum Cmd {
     Start(StartOpts),
     /// Stop the running KodoKuru (agent runs resume on next start)
     Stop,
-    /// Stop, then start
+    /// Stop, then start (says what it interrupts first)
     Restart(StartOpts),
+    /// Internal: exit 0 if KodoKuru is running, 1 if not (for kodokuru.sh)
+    #[command(hide = true)]
+    Running,
     /// Show whether KodoKuru is running and where
     Status,
     /// Show the log
@@ -156,10 +159,8 @@ fn main() -> Result<()> {
     let loc = cli.loc.clone();
     match cli.cmd.unwrap_or(Cmd::Start(StartOpts::default())) {
         Cmd::Start(o) => daemon::start(&loc, o),
-        Cmd::Restart(o) => {
-            daemon::stop(&loc)?;
-            daemon::start(&loc, o)
-        }
+        Cmd::Restart(o) => daemon::restart(&loc, o),
+        Cmd::Running => std::process::exit(if daemon::is_running(&loc)? { 0 } else { 1 }),
         Cmd::Stop => daemon::stop(&loc),
         Cmd::Status => daemon::status(&loc),
         Cmd::Logs { follow, lines } => daemon::logs(&loc, follow, lines),
@@ -171,8 +172,9 @@ fn main() -> Result<()> {
         Cmd::Update => {
             let home = loc.open()?;
             let rt = tokio::runtime::Runtime::new()?;
-            match rt.block_on(update::check_and_install(&home.root, &home.settings.update_repo, true))? {
+            match rt.block_on(update::check_and_install(&home.root, &home.settings.update_repo, true, true))? {
                 update::Outcome::Updated(v) => println!("Updated to {v}. Restart KodoKuru to use it: kodokuru restart"),
+                update::Outcome::Available(v) => println!("KodoKuru {v} is available."),
                 update::Outcome::UpToDate => println!("KodoKuru {} is up to date.", kk_core::VERSION),
                 update::Outcome::Skipped(why) => println!("Update skipped: {why}"),
             }
