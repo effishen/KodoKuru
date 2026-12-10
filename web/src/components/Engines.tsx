@@ -1,0 +1,779 @@
+import { useEffect, useRef, useState } from "react";
+import { api } from "../api";
+import type { EngineHealth } from "../types";
+
+/** An engine as stored in engines.toml (only the fields the UI uses). */
+export interface EngineEntry {
+  id: string;
+  kind?: string;
+  backend?: string;
+  base_url?: string;
+  model?: string;
+  notes?: string;
+  api_key?: string;
+  cost?: string;
+  max_concurrent?: number;
+  context_window?: number;
+  reasoning_effort?: string | null;
+  [k: string]: unknown;
+}
+
+export interface EnginesInfo {
+  raw: string;
+  engines:
+    | { default_chat: string; engine: EngineEntry[] }
+    | { default_chat: string; engines: EngineEntry[] };
+  health: EngineHealth[];
+}
+
+export function engineList(info: EnginesInfo | null): EngineEntry[] {
+  if (!info) return [];
+  const e: any = info.engines;
+  return (e.engine ?? e.engines ?? []) as EngineEntry[];
+}
+
+export function defaultChat(info: EnginesInfo | null): string {
+  return (info?.engines as any)?.default_chat ?? "";
+}
+
+type EngineType = "local" | "claude_sub" | "claude_key" | "provider";
+
+const TYPES: { type: EngineType; title: string; blurb: string }[] = [
+  {
+    type: "local",
+    title: "Your own model server",
+    blurb:
+      "oMLX, llama.cpp, vLLM, Ollama… (OpenAI-compatible). Everything stays on your hardware.",
+  },
+  {
+    type: "claude_sub",
+    title: "Claude: your Claude subscription",
+    blurb:
+      "Claude Code as the agent, sandboxed to the workspace. Uses your plan's limits.",
+  },
+  {
+    type: "claude_key",
+    title: "Claude: Anthropic API key",
+    blurb: "The same, billed per token to an Anthropic API key.",
+  },
+  {
+    type: "provider",
+    title: "Another API provider",
+    blurb:
+      "OpenAI, OpenRouter or any OpenAI-compatible service, with an API key.",
+  },
+];
+
+const PROVIDERS: { name: string; url: string }[] = [
+  { name: "OpenAI", url: "https://api.openai.com/v1" },
+  { name: "OpenRouter", url: "https://openrouter.ai/api/v1" },
+  { name: "Other", url: "" },
+];
+
+const CLAUDE_MODELS = ["", "opus", "sonnet", "haiku"];
+const EFFORTS = ["", "low", "medium", "high", "xhigh", "max"];
+
+export function typeOf(e: EngineEntry): EngineType {
+  if (e.backend === "claude_code")
+    return e.api_key ? "claude_key" : "claude_sub";
+  if (e.api_key && (e.base_url ?? "").startsWith("https://")) return "provider";
+  return "local";
+}
+
+export function typeLabel(e: EngineEntry): string {
+  if ((e.kind ?? "chat") !== "chat") return e.kind ?? "";
+  return {
+    local: "own server",
+    claude_sub: "Claude subscription",
+    claude_key: "Claude API key",
+    provider: "API provider",
+  }[typeOf(e)];
+}
+
+/** Settings → Engines. */
+export function Engines({ health }: { health: EngineHealth[] }) {
+  const [info, setInfo] = useState<EnginesInfo | null>(null);
+  const [edit, setEdit] = useState<{ entry: EngineEntry | null } | null>(null);
+  const [raw, setRaw] = useState("");
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [h, setH] = useState(health);
+  useEffect(() => setH(health), [health]);
+  const load = () =>
+    api.get<EnginesInfo>("/engines").then((r) => {
+      setInfo(r);
+      setRaw(r.raw);
+      setH(r.health);
+    });
+  useEffect(() => {
+    load();
+  }, []);
+  const refreshHealth = async () => {
+    const r = await api.post<{ health: EngineHealth[] }>("/engines/check");
+    setH(r.health);
+  };
+  const engines = engineList(info);
+  const def = defaultChat(info);
+  const hasClaude = engines.some((e) => e.backend === "claude_code");
+  const act = async (f: () => Promise<unknown>) => {
+    setMsg(null);
+    try {
+      await f();
+      await load();
+      setTimeout(refreshHealth, 300);
+    } catch (e: any) {
+      setMsg({ ok: false, text: e.message });
+    }
+  };
+  const saveRaw = () =>
+    act(async () => {
+      await api.put("/engines", { raw });
+      setMsg({ ok: true, text: "Saved." });
+    });
+  return (
+    <div className="engines">
+      <p className="muted">
+        Engines are the models workspaces use. Each workspace chooses its own
+        engine (and, optionally, separate engines for helpers and reviews) in
+        its settings or when you create it.
+      </p>
+      <div className="engine-list">
+        {engines.map((e) => {
+          const st = h.find((x) => x.id === e.id);
+          return (
+            <div key={e.id} className="engine-card">
+              <div className="engine-head">
+                <span className={`dot-s ${st?.status ?? ""}`} /> <b>{e.id}</b>
+                <span className="pill info">{typeLabel(e)}</span>
+                {e.id === def && <span className="pill">default</span>}
+                {st?.transport === "plain" && (
+                  <span
+                    className="pill warn"
+                    title="Prompts, code and replies cross the network unencrypted"
+                  >
+                    unencrypted
+                  </span>
+                )}
+                <span className="grow" />
+                <span className="muted small">{st?.status}</span>
+              </div>
+              <div className="muted small">
+                {e.backend === "claude_code" ? (
+                  <>
+                    Claude Code{e.model ? ` · ${e.model}` : ""}
+                    {e.reasoning_effort
+                      ? ` · effort ${e.reasoning_effort}`
+                      : ""}
+                    {st?.claude &&
+                      ` · ${st.claude.signed_in ? (st.claude.method === "api_key" ? "API key" : `signed in${st.claude.plan ? ` (${st.claude.plan})` : ""}`) : "not signed in"}`}
+                  </>
+                ) : (
+                  <>
+                    {e.base_url} {e.model ? `· ${e.model}` : ""}
+                    {st?.limits &&
+                      ` · context ${st.limits.context_window.toLocaleString()}`}
+                  </>
+                )}
+                {e.notes && <div>{e.notes}</div>}
+                {st?.detail && <div className="warn-text">{st.detail}</div>}
+              </div>
+              <div className="row-actions">
+                {(e.kind ?? "chat") === "chat" && (
+                  <button
+                    className="link small"
+                    onClick={() => setEdit({ entry: e })}
+                  >
+                    Edit
+                  </button>
+                )}
+                {e.id !== def && (e.kind ?? "chat") === "chat" && (
+                  <button
+                    className="link small"
+                    onClick={() =>
+                      act(() =>
+                        api.post("/engines/entry", {
+                          engine: { id: e.id },
+                          make_default: true,
+                        }),
+                      )
+                    }
+                  >
+                    Make default
+                  </button>
+                )}
+                <button
+                  className="link danger small"
+                  onClick={() =>
+                    confirm(
+                      `Remove engine “${e.id}”? Workspaces using it fall back to the default.`,
+                    ) && act(() => api.del(`/engines/entry/${e.id}`))
+                  }
+                >
+                  Remove
+                </button>
+              </div>
+            </div>
+          );
+        })}
+        {!engines.length && (
+          <p className="muted">No engines yet. Add one to start.</p>
+        )}
+      </div>
+      {edit ? (
+        <EngineForm
+          entry={edit.entry}
+          existing={engines.map((e) => e.id)}
+          isDefault={!!edit.entry && edit.entry.id === def}
+          onDone={() => {
+            setEdit(null);
+            load();
+            setTimeout(refreshHealth, 300);
+          }}
+          onCancel={() => setEdit(null)}
+        />
+      ) : (
+        <button
+          className="btn primary"
+          onClick={() => setEdit({ entry: null })}
+        >
+          Add engine
+        </button>
+      )}
+      {msg && (
+        <div className={msg.ok ? "ok small" : "error small"}>{msg.text}</div>
+      )}
+      {(hasClaude || edit?.entry === null) && <ClaudeCodePanel />}
+      <details className="advanced">
+        <summary>
+          Advanced: edit engines.toml (voice, image and other engine kinds,
+          every option)
+        </summary>
+        <p className="muted small">
+          <code>kind</code> is <code>chat</code>, <code>tts</code>,{" "}
+          <code>image</code>, <code>stt</code> or <code>embeddings</code>.
+          Reference stored keys as <code>api_key = "secret:name"</code>{" "}
+          (Settings → Secrets). All options are described in the documentation.
+        </p>
+        <textarea
+          className="code"
+          value={raw}
+          onChange={(e) => setRaw(e.target.value)}
+          spellCheck={false}
+          rows={20}
+        />
+        <div className="row-actions">
+          <button className="btn" onClick={saveRaw}>
+            Save engines.toml
+          </button>
+        </div>
+      </details>
+    </div>
+  );
+}
+
+function suggestId(t: EngineType, existing: string[]): string {
+  const base = {
+    local: "local",
+    claude_sub: "claude",
+    claude_key: "claude-api",
+    provider: "api",
+  }[t];
+  let id = base;
+  for (let i = 2; existing.includes(id); i++) id = `${base}-${i}`;
+  return id;
+}
+
+function EngineForm({
+  entry,
+  existing,
+  isDefault,
+  onDone,
+  onCancel,
+}: {
+  entry: EngineEntry | null;
+  existing: string[];
+  isDefault: boolean;
+  onDone: () => void;
+  onCancel: () => void;
+}) {
+  const isNew = !entry;
+  const [type, setType] = useState<EngineType>(entry ? typeOf(entry) : "local");
+  const [id, setId] = useState(entry?.id ?? suggestId("local", existing));
+  const [url, setUrl] = useState(entry?.base_url ?? "");
+  const [model, setModel] = useState(entry?.model ?? "");
+  const [effort, setEffort] = useState(entry?.reasoning_effort ?? "");
+  const [notes, setNotes] = useState(entry?.notes ?? "");
+  const [key, setKey] = useState("");
+  const [slots, setSlots] = useState(entry?.max_concurrent ?? 1);
+  const [ctx, setCtx] = useState<string>(
+    entry?.context_window ? String(entry.context_window) : "",
+  );
+  const [makeDefault, setMakeDefault] = useState(isDefault || !existing.length);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const hasKey = !!entry?.api_key;
+  const claude = type === "claude_sub" || type === "claude_key";
+  const pickType = (t: EngineType) => {
+    setType(t);
+    if (isNew) {
+      setId(suggestId(t, existing));
+      setSlots(t === "provider" ? 4 : 1);
+      if (t === "provider" && !url) setUrl(PROVIDERS[0].url);
+    }
+  };
+  const save = async () => {
+    setErr(null);
+    const nul = (v: string | number | null | undefined) =>
+      v === "" || v == null ? null : v;
+    let fields: Record<string, unknown>;
+    if (claude) {
+      fields = {
+        id,
+        kind: "chat",
+        backend: "claude_code",
+        model: model || null,
+        reasoning_effort: nul(effort),
+        notes: notes || null,
+        cost: type === "claude_key" ? "paid" : "subscription",
+      };
+      if (type === "claude_sub") fields.api_key = null;
+    } else {
+      fields = {
+        id,
+        kind: "chat",
+        backend: null,
+        base_url: url.trim(),
+        model: model || null,
+        notes: notes || null,
+        max_concurrent: slots,
+        context_window: ctx ? Number(ctx) : null,
+        reasoning_effort: nul(effort),
+        cost: type === "provider" ? "paid" : "local",
+      };
+    }
+    if (type === "claude_key" && !key && !hasKey)
+      return setErr("Paste the Anthropic API key.");
+    if (type === "provider" && !key && !hasKey)
+      return setErr("Paste the provider's API key.");
+    if (!claude && !url.trim())
+      return setErr("The server address is required.");
+    setBusy(true);
+    try {
+      await api.post("/engines/entry", {
+        engine: fields,
+        key: key || null,
+        make_default: makeDefault,
+      });
+      onDone();
+    } catch (e: any) {
+      setErr(e.message);
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="engine-form">
+      <h3>{isNew ? "Add an engine" : `Edit ${entry!.id}`}</h3>
+      {isNew && (
+        <div className="type-choice">
+          {TYPES.map((t) => (
+            <button
+              key={t.type}
+              className={`template ${type === t.type ? "on" : ""}`}
+              onClick={() => pickType(t.type)}
+            >
+              <b>{t.title}</b>
+              <span className="muted small">{t.blurb}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="form">
+        <label>
+          Name (used in settings)
+          <input
+            value={id}
+            disabled={!isNew}
+            onChange={(e) =>
+              setId(e.target.value.replace(/[^A-Za-z0-9._-]/g, "-"))
+            }
+          />
+        </label>
+        {type === "provider" && (
+          <label>
+            Provider
+            <select
+              value={PROVIDERS.find((p) => p.url === url)?.url ?? ""}
+              onChange={(e) => setUrl(e.target.value)}
+            >
+              {PROVIDERS.map((p) => (
+                <option key={p.name} value={p.url}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {!claude && (
+          <label>
+            Server address (OpenAI-compatible, ending in /v1)
+            <input
+              value={url}
+              placeholder="http://10.0.0.20:8000/v1"
+              onChange={(e) => setUrl(e.target.value)}
+            />
+          </label>
+        )}
+        {claude ? (
+          <label>
+            Model
+            <select
+              value={CLAUDE_MODELS.includes(model) ? model : "custom"}
+              onChange={(e) =>
+                setModel(
+                  e.target.value === "custom"
+                    ? model || "claude-"
+                    : e.target.value,
+                )
+              }
+            >
+              {CLAUDE_MODELS.map((m) => (
+                <option key={m} value={m}>
+                  {m || "Claude Code's default"}
+                </option>
+              ))}
+              <option value="custom">a specific model name…</option>
+            </select>
+            {!CLAUDE_MODELS.includes(model) && (
+              <input value={model} onChange={(e) => setModel(e.target.value)} />
+            )}
+          </label>
+        ) : (
+          <label>
+            Model (empty = the server's default)
+            <input
+              value={model}
+              placeholder={
+                type === "provider" ? "e.g. gpt-5" : "as the server lists it"
+              }
+              onChange={(e) => setModel(e.target.value)}
+            />
+          </label>
+        )}
+        <label>
+          Reasoning effort {claude ? "" : "(only for models that support it)"}
+          <select
+            value={effort ?? ""}
+            onChange={(e) => setEffort(e.target.value)}
+          >
+            {(claude ? EFFORTS : ["", "low", "medium", "high"]).map((x) => (
+              <option key={x} value={x}>
+                {x || "default"}
+              </option>
+            ))}
+          </select>
+        </label>
+        {(type === "claude_key" || type === "provider" || type === "local") && (
+          <label>
+            API key {type === "local" ? "(only if your server needs one)" : ""}
+            <input
+              type="password"
+              autoComplete="off"
+              value={key}
+              placeholder={
+                hasKey ? "stored in the vault: leave empty to keep it" : ""
+              }
+              onChange={(e) => setKey(e.target.value)}
+            />
+            <span className="muted small">
+              Stored encrypted in KodoKuru's vault; agents never see it.
+            </span>
+          </label>
+        )}
+        {!claude && (
+          <>
+            <label>
+              Requests at a time (1 for a single local machine)
+              <input
+                type="number"
+                min={1}
+                max={64}
+                value={slots}
+                onChange={(e) => setSlots(Math.max(1, +e.target.value))}
+              />
+            </label>
+            {type === "local" && (
+              <label>
+                Context window in tokens (empty = what the server reports)
+                <input
+                  type="number"
+                  value={ctx}
+                  onChange={(e) => setCtx(e.target.value)}
+                />
+              </label>
+            )}
+          </>
+        )}
+        <label>
+          Notes for agents (what it's good at)
+          <input value={notes} onChange={(e) => setNotes(e.target.value)} />
+        </label>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={makeDefault}
+            onChange={(e) => setMakeDefault(e.target.checked)}
+          />{" "}
+          Default engine for workspaces that don't choose one
+        </label>
+      </div>
+      {claude && (
+        <p className="muted small">
+          Claude Code runs as the workspace's agent in a sandbox that sees only
+          that workspace; KodoKuru's tools, approvals and checks still apply.
+          Whatever it reads is sent to Anthropic.{" "}
+          {type === "claude_sub"
+            ? "Install and sign in below."
+            : "Install it below; no sign-in is needed with an API key."}
+        </p>
+      )}
+      {err && <div className="error small">{err}</div>}
+      <div className="row-actions">
+        <button className="btn primary" disabled={busy || !id} onClick={save}>
+          {busy ? "Saving…" : isNew ? "Add engine" : "Save"}
+        </button>
+        <button className="btn ghost" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+interface ClaudeState {
+  installed: { path: string; managed: boolean; version: string | null } | null;
+  bubblewrap: boolean;
+  job: {
+    state: string;
+    message: string;
+    done_bytes: number;
+    total_bytes: number;
+    version?: string | null;
+  };
+  auth: {
+    version?: string;
+    signed_in?: boolean;
+    method?: string;
+    plan?: string | null;
+    error?: string;
+  } | null;
+  login_pending: string | null;
+}
+
+/** Install, update and sign in Claude Code. */
+export function ClaudeCodePanel() {
+  const [s, setS] = useState<ClaudeState | null>(null);
+  const [latest, setLatest] = useState<string | null>(null);
+  const [url, setUrl] = useState<string | null>(null);
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const timer = useRef<number | null>(null);
+  const load = () =>
+    api.get<ClaudeState>("/claude").then((r) => {
+      setS(r);
+      if (r.login_pending) setUrl(r.login_pending);
+      return r;
+    });
+  useEffect(() => {
+    load().then((r) => {
+      if (!r.installed)
+        api.get<{ version: string }>("/claude/latest").then(
+          (x) => setLatest(x.version),
+          () => {},
+        );
+    });
+    return () => {
+      if (timer.current) window.clearInterval(timer.current);
+    };
+  }, []);
+  useEffect(() => {
+    if (s?.job.state === "running" && !timer.current) {
+      timer.current = window.setInterval(() => {
+        load().then((r) => {
+          if (r.job.state !== "running" && timer.current) {
+            window.clearInterval(timer.current);
+            timer.current = null;
+          }
+        });
+      }, 1000);
+    }
+  }, [s?.job.state]);
+  const run = async (f: () => Promise<void>) => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      await f();
+    } catch (e: any) {
+      setMsg({ ok: false, text: e.message });
+    } finally {
+      setBusy(false);
+      load();
+    }
+  };
+  if (!s) return null;
+  const installed = s.installed;
+  const signedIn = !!s.auth?.signed_in;
+  const pct = s.job.total_bytes
+    ? Math.round((s.job.done_bytes / s.job.total_bytes) * 100)
+    : 0;
+  return (
+    <div className="claude-panel">
+      <h3>Claude Code</h3>
+      {!s.bubblewrap && (
+        <p className="warn-text small">
+          The sandbox program (bubblewrap) is missing on this machine, so Claude
+          Code can't run yet. Restart KodoKuru with <code>./kodokuru.sh</code>{" "}
+          (it installs it), or run <code>kodokuru doctor --fix</code>.
+        </p>
+      )}
+      <div className="claude-row">
+        <span className={`dot-s ${installed ? "online" : "offline"}`} />
+        <div className="grow">
+          <b>Program</b>
+          <div className="muted small">
+            {installed
+              ? `Claude Code ${(installed.version ?? "").replace(" (Claude Code)", "")} ${installed.managed ? "· installed by KodoKuru (moves with the KodoKuru folder)" : `· ${installed.path}`}`
+              : `Not installed${latest ? ` · latest is ${latest}` : ""}. KodoKuru downloads Anthropic's official program and verifies its checksum.`}
+          </div>
+          {s.job.state === "running" && (
+            <div className="small">
+              {s.job.message}
+              {s.job.total_bytes > 0 && ` · ${pct}%`}
+              <div className="meter">
+                <div style={{ width: `${pct}%` }} />
+              </div>
+            </div>
+          )}
+          {s.job.state === "error" && (
+            <div className="error small">{s.job.message}</div>
+          )}
+          {s.job.state === "done" && (
+            <div className="ok small">{s.job.message}</div>
+          )}
+        </div>
+        <button
+          className="btn small"
+          disabled={busy || s.job.state === "running"}
+          onClick={() =>
+            run(() =>
+              api.post("/claude/install", { channel: "latest" }).then(() => {}),
+            )
+          }
+        >
+          {installed
+            ? installed.managed
+              ? "Update"
+              : "Install a managed copy"
+            : "Install Claude Code"}
+        </button>
+      </div>
+      <div className="claude-row">
+        <span className={`dot-s ${signedIn ? "online" : "offline"}`} />
+        <div className="grow">
+          <b>Sign-in (Claude subscription)</b>
+          <div className="muted small">
+            {!installed
+              ? "Install Claude Code first."
+              : signedIn
+                ? `Signed in${s.auth?.plan ? ` · ${s.auth.plan} plan` : ""}${s.auth?.method && s.auth.method !== "claude.ai" ? ` · ${s.auth.method}` : ""}`
+                : "Not signed in. Engines with an API key don't need this."}
+          </div>
+        </div>
+        {installed && !signedIn && !url && (
+          <button
+            className="btn small primary"
+            disabled={busy}
+            onClick={() =>
+              run(async () => {
+                const r = await api.post<{ url: string }>("/claude/login", {
+                  console: false,
+                });
+                setUrl(r.url);
+              })
+            }
+          >
+            Sign in
+          </button>
+        )}
+        {installed && signedIn && (
+          <button
+            className="btn small ghost"
+            disabled={busy}
+            onClick={() =>
+              confirm("Sign Claude Code out on this machine?") &&
+              run(() => api.post("/claude/logout").then(() => {}))
+            }
+          >
+            Sign out
+          </button>
+        )}
+      </div>
+      {url && (
+        <div className="claude-login">
+          <ol className="small">
+            <li>
+              Open{" "}
+              <a href={url} target="_blank" rel="noreferrer noopener">
+                Anthropic's sign-in page
+              </a>{" "}
+              and approve access with your Claude account.
+            </li>
+            <li>Copy the code it shows and paste it here.</li>
+          </ol>
+          <div className="row-actions">
+            <input
+              className="grow"
+              autoComplete="off"
+              placeholder="Paste the code"
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+            />
+            <button
+              className="btn small primary"
+              disabled={busy || !code.trim()}
+              onClick={() =>
+                run(async () => {
+                  const r = await api.post<{ message: string }>(
+                    "/claude/login/code",
+                    { code: code.trim() },
+                  );
+                  setCode("");
+                  setUrl(null);
+                  setMsg({ ok: true, text: r.message || "Signed in." });
+                })
+              }
+            >
+              Finish sign-in
+            </button>
+            <button
+              className="btn small ghost"
+              onClick={() =>
+                run(() =>
+                  api.post("/claude/login/cancel").then(() => setUrl(null)),
+                )
+              }
+            >
+              Cancel
+            </button>
+          </div>
+          <p className="muted small">
+            The code goes straight to the official Claude Code program, which
+            keeps the sign-in; KodoKuru doesn't store it.
+          </p>
+        </div>
+      )}
+      {msg && (
+        <div className={msg.ok ? "ok small" : "error small"}>{msg.text}</div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,23 @@
+id = "fix-bug"
+description = "Find and fix a bug from a failing expectation without collateral changes."
+skill = "debugging"
+prompt = "calc.add(2, 3) returns -1 but should return 5. Fix the bug. Don't change anything else."
+
+[files]
+"calc.py" = """def add(a, b):
+    return a - b
+
+
+def mul(a, b):
+    return a * b
+"""
+
+[[checks]]
+kind = "file_contains"
+path = "calc.py"
+pattern = "return a \\+ b|return b \\+ a"
+
+[[checks]]
+kind = "file_contains"
+path = "calc.py"
+pattern = "return a \\* b"

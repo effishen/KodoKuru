@@ -1,0 +1,10 @@
+id = "software-dev"
+name = "Software development"
+description = "Builds software in a Linux VM. Results are checked by an independent reviewer before they count as done."
+skills = ["software-design", "implementation", "debugging", "review", "report-writing", "environments", "skill-authoring"]
+workspace_prompt = "This workspace builds software. Source code lives in `src/` unless the design says otherwise. Use git in the workspace files for history. Commands run only in VMs you propose during design and the user approves."
+
+[settings]
+command_policy = "auto"
+verification = "reviewer"
+reviewer_skill = "review"

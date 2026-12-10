@@ -1,0 +1,87 @@
+name: Release
+
+# Push a tag like v0.2.0 to publish static Linux binaries. Running copies of
+# KodoKuru pick them up on their next start (`kodokuru update` to do it now).
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check version matches tag
+        run: |
+          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          test "v$v" = "${GITHUB_REF_NAME}" || { echo "Cargo.toml version $v does not match tag ${GITHUB_REF_NAME}"; exit 1; }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build web UI
+        working-directory: web
+        run: npm ci && npm run build
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }} -p kodokuru
+      - name: Package
+        run: |
+          name=kodokuru-${{ matrix.arch }}-linux.tar.gz
+          mkdir pkg && cp target/${{ matrix.target }}/release/kodokuru pkg/
+          tar -C pkg -czf "$name" kodokuru
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kodokuru-${{ matrix.arch }}
+          path: kodokuru-${{ matrix.arch }}-linux.tar.gz
+
+  # Sign once over every artifact: an Ed25519 + ML-DSA-65 signed manifest.
+  # KodoKuru only installs updates whose manifest verifies against the keys
+  # built into it (assets/release-keys.json).
+  sign-and-publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Sign the release manifest
+        env:
+          KODOKURU_RELEASE_KEY: ${{ secrets.KODOKURU_RELEASE_KEY }}
+        run: |
+          if [ -z "$KODOKURU_RELEASE_KEY" ]; then
+            echo "::error::The KODOKURU_RELEASE_KEY secret is not set: releases must be signed (see docs/RELEASING.md)."
+            exit 1
+          fi
+          mkdir -p web/dist && touch web/dist/index.html
+          cargo build --release --locked -p kodokuru
+          umask 077
+          printf '%s' "$KODOKURU_RELEASE_KEY" > "$RUNNER_TEMP/release-key.json"
+          target/release/kodokuru release sign --key "$RUNNER_TEMP/release-key.json" \
+            --version "${GITHUB_REF_NAME}" --out dist dist/*.tar.gz
+          rm -f "$RUNNER_TEMP/release-key.json"
+          target/release/kodokuru release verify --dir dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.tar.gz
+            dist/release-manifest.json
+            dist/release-manifest.sig.json
+          generate_release_notes: true

@@ -1,0 +1,4 @@
+id = "general"
+name = "General"
+description = "One capable agent with the general skills. Good default for most work."
+skills = ["software-design", "implementation", "debugging", "review", "report-writing", "media-production", "environments", "skill-authoring"]

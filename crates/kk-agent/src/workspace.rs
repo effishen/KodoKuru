@@ -1,0 +1,642 @@
+//! A live workspace: its main agent and helpers, runs, skills, environments
+//! and approvals.
+
+use anyhow::{Context, Result};
+use kk_core::*;
+use kk_env::{EnvContext, EnvStatus, Environment};
+use kk_store::{Store, WorkspaceDir};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
+
+use crate::runtime::Runtime;
+use crate::Live;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    None,
+    /// The user pressed stop.
+    User,
+    /// Vault locked: resume on unlock.
+    Lock,
+    /// Process shutting down: resume next start.
+    Shutdown,
+}
+
+#[derive(Clone)]
+pub struct RunCtl {
+    pub cancel: CancellationToken,
+    pub reason: Arc<Mutex<StopReason>>,
+    /// New input arrived while the run was active.
+    pub again: Arc<AtomicBool>,
+}
+
+impl RunCtl {
+    fn new() -> Self {
+        Self {
+            cancel: CancellationToken::new(),
+            reason: Arc::new(Mutex::new(StopReason::None)),
+            again: Arc::new(AtomicBool::new(false)),
+        }
+    }
+    /// A control block not tied to any run (for inspection).
+    pub fn detached() -> Self {
+        Self::new()
+    }
+    pub fn stop_reason(&self) -> StopReason {
+        *self.reason.lock().unwrap()
+    }
+}
+
+pub struct PendingApproval {
+    pub agent_id: String,
+    pub tool: String,
+    pub summary: String,
+    editable: bool,
+    tx: oneshot::Sender<Approval>,
+}
+
+/// The user's answer to an approval card.
+#[derive(Debug, Clone, Default)]
+pub struct Approval {
+    pub approved: bool,
+    pub note: String,
+    /// Arguments as edited on the card (editable tools only).
+    pub edited: Option<serde_json::Value>,
+}
+
+pub struct Workspace {
+    pub rt: Arc<Runtime>,
+    dir: WorkspaceDir,
+    manifest: RwLock<WorkspaceManifest>,
+    envs: tokio::sync::Mutex<HashMap<String, Arc<dyn Environment>>>,
+    runs: Mutex<HashMap<String, RunCtl>>,
+    approvals: Mutex<HashMap<String, PendingApproval>>,
+}
+
+impl Workspace {
+    pub fn new(rt: Arc<Runtime>, dir: WorkspaceDir) -> Arc<Workspace> {
+        let manifest = dir.manifest.clone();
+        Arc::new(Workspace {
+            rt,
+            dir,
+            manifest: RwLock::new(manifest),
+            envs: Default::default(),
+            runs: Default::default(),
+            approvals: Default::default(),
+        })
+    }
+
+    pub fn id(&self) -> &str {
+        &self.dir.manifest.id
+    }
+    pub fn manifest(&self) -> WorkspaceManifest {
+        self.manifest.read().unwrap().clone()
+    }
+    pub fn name(&self) -> String {
+        self.manifest.read().unwrap().name.clone()
+    }
+    pub fn created_at(&self) -> Timestamp {
+        self.dir.manifest.created_at
+    }
+    pub fn settings(&self) -> WorkspaceSettings {
+        self.manifest.read().unwrap().settings.clone()
+    }
+    pub fn root(&self) -> &std::path::Path {
+        &self.dir.root
+    }
+    pub fn inputs_dir(&self) -> PathBuf {
+        self.dir.inputs_dir()
+    }
+    pub fn outputs_dir(&self) -> PathBuf {
+        self.dir.outputs_dir()
+    }
+    pub fn prune_outputs(&self) {
+        self.dir.prune_outputs()
+    }
+    pub fn files_dir(&self) -> PathBuf {
+        self.dir.files_dir()
+    }
+    pub fn skills_dir(&self) -> PathBuf {
+        self.dir.skills_dir()
+    }
+    pub fn store(&self) -> &Store {
+        &self.dir.store
+    }
+    pub fn dir(&self) -> &WorkspaceDir {
+        &self.dir
+    }
+
+    pub fn update_manifest(&self, f: impl FnOnce(&mut WorkspaceManifest)) -> Result<()> {
+        let mut m = self.manifest.write().unwrap();
+        f(&mut m);
+        kk_home::fsutil::write_toml(&self.dir.root.join("workspace.toml"), &*m)
+    }
+
+    // ------------------------------------------------------------ events
+
+    fn visibility(&self, agent_id: Option<&str>, kind: &EventKind) -> Visibility {
+        let is_main = agent_id
+            .and_then(|a| self.store().agent(a).ok().flatten())
+            .map(|a| a.is_main())
+            .unwrap_or(false);
+        let public = match kind {
+            EventKind::Assistant { .. } | EventKind::ToolResult { .. } => is_main,
+            EventKind::Message { from: Sender::User, .. } => true,
+            EventKind::Message { kind: MessageKind::Harness, .. } => false,
+            EventKind::Message { .. } => is_main,
+            EventKind::Compaction { .. } | EventKind::SkillLoaded { .. } => is_main,
+            EventKind::Notice { level, .. } => level != "check",
+            EventKind::StateSet { .. } => false,
+            _ => true,
+        };
+        if public {
+            Visibility::Public
+        } else {
+            Visibility::Internal
+        }
+    }
+
+    /// Append an event and push it to connected UIs.
+    pub fn emit(&self, agent_id: Option<&str>, kind: EventKind) -> Result<Event> {
+        let visibility = self.visibility(agent_id, &kind);
+        let ev = self.store().append(NewEvent { agent_id: agent_id.map(str::to_string), visibility, kind })?;
+        self.rt.publish(Some(self.id()), Live::Event { event: Box::new(ev.clone()) });
+        Ok(ev)
+    }
+
+    pub fn notice(&self, agent_id: Option<&str>, level: &str, text: impl Into<String>) {
+        let _ = self.emit(agent_id, EventKind::Notice { level: level.into(), text: text.into(), link: None });
+    }
+
+    pub fn set_run_state(&self, agent_id: &str, state: RunState) {
+        if self.store().run_state(agent_id).ok().flatten().as_ref() == Some(&state) {
+            return;
+        }
+        let _ = self.emit(Some(agent_id), EventKind::RunState { state });
+    }
+
+    // ------------------------------------------------------------ agents
+
+    pub async fn initialize(self: &Arc<Self>, template: &Template) -> Result<()> {
+        self.emit(None, EventKind::WorkspaceCreated { name: self.name(), template: template.id.clone() })?;
+        let agent = AgentInfo {
+            id: short_id("a"),
+            name: self.manifest().agent_name,
+            kind: AgentKind::Main,
+            parent: None,
+            task: None,
+            skill: None,
+            engine: None,
+            created_by: Sender::User,
+            read_only: false,
+        };
+        self.emit(Some(&agent.id), EventKind::AgentCreated { agent: agent.clone() })?;
+        self.set_run_state(&agent.id, RunState::Idle);
+        Ok(())
+    }
+
+    pub fn agents(&self) -> Result<Vec<AgentInfo>> {
+        self.store().agents()
+    }
+
+    /// The workspace's agent (the one the user talks to).
+    pub fn main_agent(&self) -> Result<AgentInfo> {
+        self.agents()?.into_iter().find(|a| a.is_main()).context("workspace has no main agent")
+    }
+
+    /// Register a helper for a delegated task (its run is driven by the caller).
+    pub fn create_helper(&self, parent: &AgentInfo, title: &str, skill: Option<String>, engine: Option<String>) -> Result<AgentInfo> {
+        self.create_helper_with(parent, title, skill, engine, false)
+    }
+
+    pub fn create_helper_with(
+        &self,
+        parent: &AgentInfo,
+        title: &str,
+        skill: Option<String>,
+        engine: Option<String>,
+        read_only: bool,
+    ) -> Result<AgentInfo> {
+        let n = self.agents()?.iter().filter(|a| !a.is_main()).count() + 1;
+        let agent = AgentInfo {
+            id: short_id("h"),
+            name: format!("Helper {n}"),
+            kind: AgentKind::Helper,
+            parent: Some(parent.id.clone()),
+            task: Some(kk_llm::truncate(title.trim(), 120)),
+            skill,
+            engine,
+            created_by: Sender::agent(&parent.id),
+            // A read-only parent can only have read-only helpers.
+            read_only: read_only || parent.read_only,
+        };
+        self.emit(Some(&agent.id), EventKind::AgentCreated { agent: agent.clone() })?;
+        Ok(agent)
+    }
+
+    // ------------------------------------------------------- checkpoints
+
+    pub fn checkpoints(&self) -> kk_store::checkpoints::Checkpoints {
+        kk_store::checkpoints::Checkpoints::new(self.root())
+    }
+
+    /// Snapshot the files now (runs on a blocking thread).
+    pub async fn create_checkpoint(self: &Arc<Self>, label: &str, auto: bool) -> Result<kk_store::checkpoints::Checkpoint> {
+        let seq = self.store().last_seq()?;
+        self.create_checkpoint_at(label, auto, seq).await
+    }
+
+    /// Snapshot the files, recording `seq` as the conversation point a
+    /// rewind goes back to.
+    pub async fn create_checkpoint_at(self: &Arc<Self>, label: &str, auto: bool, seq: i64) -> Result<kk_store::checkpoints::Checkpoint> {
+        let me = self.clone();
+        let label = label.to_string();
+        let c = tokio::task::spawn_blocking(move || {
+            let cps = me.checkpoints();
+            let c = cps.create(&me.files_dir(), &label, seq, auto)?;
+            cps.prune(me.settings().keep_checkpoints.max(1) as usize)?;
+            anyhow::Ok(c)
+        })
+        .await??;
+        self.emit(
+            None,
+            EventKind::Checkpoint { id: c.id.clone(), label: c.label.clone(), auto, files: c.files.len() as u32, bytes: c.total_bytes() },
+        )?;
+        Ok(c)
+    }
+
+    /// Restore the files to checkpoint `id` (and, with `conversation`, take
+    /// the agent's conversation back to that point). The current state is
+    /// checkpointed first, so a rewind can itself be undone.
+    pub async fn rewind(self: &Arc<Self>, id: &str, conversation: bool) -> Result<String> {
+        let main = self.main_agent()?;
+        anyhow::ensure!(!self.is_running(&main.id), "stop the agent before rewinding");
+        let target = self.checkpoints().get(id)?;
+        let undo = self.create_checkpoint(&format!("Before rewinding to “{}”", target.label), false).await?;
+        let me = self.clone();
+        let tid = id.to_string();
+        tokio::task::spawn_blocking(move || me.checkpoints().restore(&tid, &me.files_dir())).await??;
+        self.emit(None, EventKind::Rewind { checkpoint: id.into(), to_seq: target.seq, conversation, undo: undo.id.clone() })?;
+        Ok(undo.id)
+    }
+
+    // ------------------------------------------------------- permissions
+
+    /// Why `agent` may not change anything right now, if it may not:
+    /// read-only agents (reviewers), or a plan-first workspace whose current
+    /// request has no approved plan yet. Checked by the tool layer.
+    pub fn restriction(&self, agent: &AgentInfo) -> Result<Option<String>> {
+        if agent.read_only {
+            return Ok(Some("for a read-only agent (an independent reviewer only looks and runs things)".into()));
+        }
+        if self.settings().approval_mode == ApprovalMode::PlanFirst && !self.plan_approved()? {
+            return Ok(Some("before the user approves your plan (this workspace is plan-first: investigate, then submit_plan)".into()));
+        }
+        Ok(None)
+    }
+
+    /// Whether the main agent's current request has an approved plan: a
+    /// PlanApproved after its last final reply.
+    pub fn plan_approved(&self) -> Result<bool> {
+        let Ok(main) = self.main_agent() else { return Ok(false) };
+        let events = self.store().agent_events(&main.id, 0)?;
+        let last_final = events
+            .iter()
+            .rev()
+            .find(|e| matches!(&e.kind, EventKind::Assistant { tool_calls, cut_off: None, .. } if tool_calls.is_empty()))
+            .map(|e| e.seq)
+            .unwrap_or(0);
+        Ok(events.iter().any(|e| e.seq > last_final && matches!(e.kind, EventKind::PlanApproved { .. })))
+    }
+
+    // ------------------------------------------------------------ skills
+
+    /// Skills available in this workspace.
+    pub fn skills(&self) -> Result<Vec<Skill>> {
+        self.dir.skills()
+    }
+
+    /// A workspace skill, or a library skill (copied into the workspace).
+    pub fn find_skill(&self, name: &str) -> Result<Option<Skill>> {
+        if let Some(s) = self.dir.skill(name)? {
+            return Ok(Some(s));
+        }
+        match self.rt.home.skill(name)? {
+            Some(s) => {
+                self.dir.save_skill(&s)?;
+                Ok(Some(s))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub fn save_skill(&self, skill: &Skill, by: Sender) -> Result<()> {
+        self.dir.save_skill(skill)?;
+        self.emit(None, EventKind::SkillSaved { skill: skill.name.clone(), by })?;
+        Ok(())
+    }
+
+    pub fn delete_skill(&self, name: &str) -> Result<bool> {
+        self.dir.delete_skill(name)
+    }
+
+    // ---------------------------------------------------------- messages
+
+    /// A message from the user to the main agent; wakes it.
+    pub fn send_user_message(self: &Arc<Self>, text: &str) -> Result<Event> {
+        let main = self.main_agent()?;
+        let ev = self.emit(
+            Some(&main.id),
+            EventKind::Message { to: main.id.clone(), from: Sender::User, text: text.to_string(), kind: MessageKind::Chat },
+        )?;
+        self.wake(&main.id);
+        Ok(ev)
+    }
+
+    // -------------------------------------------------------------- runs
+
+    pub fn is_running(&self, agent_id: &str) -> bool {
+        self.runs.lock().unwrap().contains_key(agent_id)
+    }
+
+    /// Start a run for the agent, or flag the active run to pick up new input.
+    pub fn wake(self: &Arc<Self>, agent_id: &str) {
+        let mut runs = self.runs.lock().unwrap();
+        if let Some(ctl) = runs.get(agent_id) {
+            ctl.again.store(true, Ordering::SeqCst);
+            return;
+        }
+        let ctl = RunCtl::new();
+        runs.insert(agent_id.to_string(), ctl.clone());
+        drop(runs);
+        let me = self.clone();
+        let id = agent_id.to_string();
+        tokio::spawn(async move {
+            crate::agent::run(me, id, ctl).await;
+        });
+    }
+
+    /// Called by a run when it would finish. Returns true if new input
+    /// arrived and the run should continue instead.
+    pub fn finish_or_continue(&self, agent_id: &str, ctl: &RunCtl) -> bool {
+        let mut runs = self.runs.lock().unwrap();
+        if ctl.again.swap(false, Ordering::SeqCst) && !ctl.cancel.is_cancelled() {
+            return true;
+        }
+        runs.remove(agent_id);
+        false
+    }
+
+    /// Remove this run's entry (only if it is still this run's).
+    pub fn end_run(&self, agent_id: &str, ctl: &RunCtl) {
+        let mut runs = self.runs.lock().unwrap();
+        if runs.get(agent_id).is_some_and(|c| Arc::ptr_eq(&c.again, &ctl.again)) {
+            runs.remove(agent_id);
+        }
+    }
+
+    pub fn stop(&self, agent_id: &str) {
+        if let Some(ctl) = self.runs.lock().unwrap().get(agent_id) {
+            *ctl.reason.lock().unwrap() = StopReason::User;
+            ctl.cancel.cancel();
+        } else {
+            self.set_run_state(agent_id, RunState::Stopped);
+        }
+        // Reject approvals this agent is waiting on.
+        let ids: Vec<String> = self
+            .approvals
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, p)| p.agent_id == agent_id)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for id in ids {
+            let _ = self.resolve_approval(&id, false, "agent stopped", None);
+        }
+    }
+
+    fn cancel_all(&self, reason: StopReason) {
+        for ctl in self.runs.lock().unwrap().values() {
+            *ctl.reason.lock().unwrap() = reason;
+            ctl.cancel.cancel();
+        }
+    }
+
+    pub async fn pause_all_for_lock(&self) {
+        self.cancel_all(StopReason::Lock);
+    }
+
+    pub async fn shutdown(&self) {
+        self.cancel_all(StopReason::Shutdown);
+        for _ in 0..50 {
+            if self.runs.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+
+    /// After a restart or unlock: continue agents that were mid-run or have
+    /// unprocessed input.
+    pub async fn resume(self: &Arc<Self>) {
+        let Ok(agents) = self.agents() else { return };
+        for a in agents {
+            if !a.is_main() {
+                // Helpers live inside their parent's tool call; an interrupted
+                // one shows up to the parent as an interrupted delegation.
+                if matches!(self.store().run_state(&a.id), Ok(Some(RunState::Running | RunState::WaitingEngine { .. }))) {
+                    self.set_run_state(&a.id, RunState::Stopped);
+                }
+                continue;
+            }
+            if self.is_running(&a.id) {
+                continue;
+            }
+            let state = self.store().run_state(&a.id).ok().flatten().unwrap_or(RunState::Idle);
+            let resume = match state {
+                RunState::Running | RunState::WaitingEngine { .. } | RunState::WaitingApproval | RunState::Locked => true,
+                RunState::Idle => crate::context::has_unprocessed_input(self.store(), &a.id).unwrap_or(false),
+                RunState::Stopped | RunState::Paused { .. } | RunState::Error { .. } => false,
+            };
+            if resume {
+                tracing::info!("resuming {} in {}", a.name, self.name());
+                self.wake(&a.id);
+            }
+        }
+    }
+
+    // --------------------------------------------------------- approvals
+
+    /// Ask the user to approve a tool call. Resolves to (approved, note).
+    pub async fn request_approval(
+        &self,
+        agent_id: &str,
+        call: &ToolCall,
+        summary: String,
+        editable: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Approval> {
+        let id = short_id("ap");
+        let (tx, rx) = oneshot::channel();
+        self.approvals.lock().unwrap().insert(
+            id.clone(),
+            PendingApproval { agent_id: agent_id.into(), tool: call.name.clone(), summary: summary.clone(), editable, tx },
+        );
+        self.emit(
+            Some(agent_id),
+            EventKind::ApprovalRequested {
+                approval_id: id.clone(),
+                call_id: call.id.clone(),
+                tool: call.name.clone(),
+                summary,
+                arguments: call.arguments.clone(),
+            },
+        )?;
+        self.set_run_state(agent_id, RunState::WaitingApproval);
+        let res = tokio::select! {
+            r = rx => r.unwrap_or(Approval { approved: false, note: "approval dropped".into(), edited: None }),
+            _ = cancel.cancelled() => {
+                self.approvals.lock().unwrap().remove(&id);
+                return Err(anyhow::anyhow!("cancelled while waiting for approval"));
+            }
+        };
+        self.set_run_state(agent_id, RunState::Running);
+        Ok(res)
+    }
+
+    /// Answer an approval card. `edited` replaces the call's arguments and
+    /// is only accepted for tools that allow editing.
+    pub fn resolve_approval(&self, id: &str, approved: bool, note: &str, edited: Option<serde_json::Value>) -> Result<()> {
+        {
+            let g = self.approvals.lock().unwrap();
+            let p = g.get(id).context("no such pending approval (already resolved?)")?;
+            anyhow::ensure!(edited.is_none() || p.editable, "the {} card cannot be edited", p.tool);
+            anyhow::ensure!(edited.as_ref().is_none_or(|v| v.is_object()), "edited arguments must be a JSON object");
+        }
+        let p = self.approvals.lock().unwrap().remove(id).context("no such pending approval (already resolved?)")?;
+        let edited = if approved { edited } else { None };
+        self.emit(
+            Some(&p.agent_id),
+            EventKind::ApprovalResolved {
+                approval_id: id.into(),
+                approved,
+                note: note.into(),
+                arguments: edited.as_ref().map(|v| v.to_string()),
+            },
+        )?;
+        let _ = p.tx.send(Approval { approved, note: note.to_string(), edited });
+        Ok(())
+    }
+
+    pub fn pending_approvals(&self) -> Vec<serde_json::Value> {
+        self.approvals
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, p)| serde_json::json!({"approval_id": id, "agent_id": p.agent_id, "tool": p.tool, "summary": p.summary}))
+            .collect()
+    }
+
+    // ------------------------------------------------------ environments
+
+    pub async fn env(&self, name: &str) -> Result<Arc<dyn Environment>> {
+        let mut envs = self.envs.lock().await;
+        if let Some(e) = envs.get(name) {
+            return Ok(e.clone());
+        }
+        let recipe = self
+            .dir
+            .env_recipes()?
+            .into_iter()
+            .find(|r| r.name == name)
+            .with_context(|| format!("no environment {name:?}"))?;
+        let ctx = EnvContext {
+            workspace_id: self.id().to_string(),
+            files_dir: self.files_dir(),
+            inputs_dir: self.dir.inputs_dir(),
+            env_dir: self.dir.envs_dir().join(name),
+            cache_dir: self.rt.home.cache.clone(),
+        };
+        let e = kk_env::build(recipe, ctx);
+        envs.insert(name.to_string(), e.clone());
+        Ok(e)
+    }
+
+    pub fn env_recipes(&self) -> Result<Vec<EnvRecipe>> {
+        self.dir.env_recipes()
+    }
+
+    pub async fn define_env(&self, recipe: EnvRecipe) -> Result<()> {
+        self.dir.save_env_recipe(&recipe)?;
+        self.envs.lock().await.remove(&recipe.name);
+        Ok(())
+    }
+
+    pub async fn env_statuses(&self) -> Vec<(EnvRecipe, EnvStatus)> {
+        let mut out = Vec::new();
+        for r in self.env_recipes().unwrap_or_default() {
+            let st = match self.env(&r.name).await {
+                Ok(e) => e.status().await,
+                Err(err) => EnvStatus::Broken { message: format!("{err:#}") },
+            };
+            out.push((r, st));
+        }
+        out
+    }
+
+    /// Start an environment, streaming progress to the UI.
+    pub async fn start_env(self: &Arc<Self>, name: &str) -> Result<()> {
+        let env = self.env(name).await?;
+        let _ = self.emit(None, EventKind::EnvState { name: name.into(), state: "starting".into(), detail: String::new() });
+        let rt = self.rt.clone();
+        let wid = self.id().to_string();
+        let n = name.to_string();
+        let progress = move |line: String| rt.publish(Some(&wid), Live::EnvLog { name: n.clone(), line });
+        match env.start(&progress).await {
+            Ok(()) => {
+                let _ = self.emit(None, EventKind::EnvState { name: name.into(), state: "running".into(), detail: String::new() });
+                Ok(())
+            }
+            Err(e) => {
+                let _ = self.emit(None, EventKind::EnvState { name: name.into(), state: "failed".into(), detail: format!("{e:#}") });
+                Err(e)
+            }
+        }
+    }
+
+    pub async fn stop_env(&self, name: &str) -> Result<()> {
+        self.env(name).await?.stop().await?;
+        let _ = self.emit(None, EventKind::EnvState { name: name.into(), state: "stopped".into(), detail: String::new() });
+        Ok(())
+    }
+
+    /// Stop every running VM of this workspace (in parallel), so its disks
+    /// are consistent and the folder can be copied. Returns problems.
+    pub async fn stop_vms(&self) -> Vec<String> {
+        let recipes: Vec<EnvRecipe> =
+            self.env_recipes().unwrap_or_default().into_iter().filter(|r| r.kind == EnvKind::Lima).collect();
+        let mut jobs = Vec::new();
+        for r in recipes {
+            let Ok(e) = self.env(&r.name).await else { continue };
+            jobs.push(async move {
+                match e.stop().await {
+                    Ok(()) => None,
+                    Err(err) => Some(format!("{}: {err:#}", r.name)),
+                }
+            });
+        }
+        futures::future::join_all(jobs).await.into_iter().flatten().collect()
+    }
+
+    /// Prepare for copying the folder elsewhere: stop VMs, flush the database.
+    pub async fn prepare_migration(&self) -> Result<()> {
+        let problems = self.stop_vms().await;
+        anyhow::ensure!(problems.is_empty(), "could not stop: {}", problems.join("; "));
+        self.store().checkpoint()
+    }
+}
