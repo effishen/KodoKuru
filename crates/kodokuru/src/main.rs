@@ -172,8 +172,9 @@ fn main() -> Result<()> {
         Cmd::Update => {
             let home = loc.open()?;
             let rt = tokio::runtime::Runtime::new()?;
-            match rt.block_on(update::check_and_install(&home.root, &home.settings.update_repo, true))? {
+            match rt.block_on(update::check_and_install(&home.root, &home.settings.update_repo, true, true))? {
                 update::Outcome::Updated(v) => println!("Updated to {v}. Restart KodoKuru to use it: kodokuru restart"),
+                update::Outcome::Available(v) => println!("KodoKuru {v} is available."),
                 update::Outcome::UpToDate => println!("KodoKuru {} is up to date.", kk_core::VERSION),
                 update::Outcome::Skipped(why) => println!("Update skipped: {why}"),
             }

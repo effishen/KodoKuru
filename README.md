@@ -29,7 +29,7 @@ cd KodoKuru
 
 `kodokuru.sh` is the only thing you run, the first time and every time after. When KodoKuru isn't running yet, it prepares everything and starts it. Before handing over to the `kodokuru` binary it:
 
-1. updates the checkout (`git pull --ff-only`, skipped if you have local changes) and restarts itself if the launcher changed;
+1. checks for an update (`git fetch`). If there is one, it lists the new commits and asks **Update now? [y/N]**. It never updates unasked: without a terminal to ask in, or when you answer no, it starts the version you have and tells you to run `./kodokuru.sh --update`;
 2. installs missing system packages through `sudo apt-get`: build tools, git and curl, bubblewrap (the sandbox for Claude engines), plus QEMU, `qemu-utils`, ssh and the SFTP server for VMs;
 3. adds you to the `kvm` group if needed and re-runs itself under that group, so you don't have to log out;
 4. installs Rust (rustup, your user only) and Node 22 (verified download into the cache) if they're missing or too old;

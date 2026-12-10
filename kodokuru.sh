@@ -254,6 +254,36 @@ update_checkout() {
   fi
 }
 
+# Updating is always deliberate: look for an update, say so, and (when
+# asking is possible and $1 is "ask") ask before pulling.
+offer_update() {
+  [ $NO_UPDATE -eq 1 ] && return 0
+  [ -d "$ROOT/.git" ] || return 0
+  cd "$ROOT"
+  git rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1 || return 0
+  if ! timeout 20 git fetch -q 2>/dev/null; then
+    say "couldn't check for updates (offline?)"
+    return 0
+  fi
+  local behind
+  behind="$(git rev-list --count 'HEAD..@{u}' 2>/dev/null || echo 0)"
+  [ "$behind" -gt 0 ] || return 0
+  say "an update is available: $behind new commit(s)"
+  git log --oneline --no-decorate -5 'HEAD..@{u}' | sed 's/^/      /' >&2
+  [ "$behind" -gt 5 ] && say "      …"
+  if [ "$1" = "ask" ] && [ -t 0 ] && [ -t 2 ]; then
+    printf '%skodokuru.sh:%s update now? [y/N] ' "$C_Y" "$C_0" >&2
+    local ans=""
+    read -r ans || ans=""
+    case "$ans" in
+      y | Y | yes | YES) update_checkout ;;
+      *) say "not updating; to update later: $0 --update" ;;
+    esac
+  else
+    say "to install it: $0 --update"
+  fi
+}
+
 # ------------------------------------------------------------------ build
 newer_than() { # newer_than TARGET PATH... → true if any file in PATHs is newer
   local target="$1"
@@ -359,8 +389,9 @@ fi
 # Plain start: if KodoKuru is already running, change nothing (no pull, no
 # build, no restart) and let it say what it is doing and what you can do.
 if is_running; then
+  offer_update tell
   with_cmd start
 fi
-update_checkout
+offer_update ask
 prepare
 with_cmd start

@@ -503,7 +503,7 @@ The base image stays cached for the first real VM. The result is stored per mach
 ## Process model and updates
 
 - `kodokuru.sh` (repo root) is the launcher for source checkouts. When KodoKuru isn't running, it:
-  1. does `git pull --ff-only`, re-execing itself if it changed;
+  1. checks for an update with `git fetch`, lists the new commits and asks before pulling. Without a terminal, or on "no", it starts the current version and says how to update. Updating is always deliberate: `--update`, or "yes" here. After a pull it re-execs itself if the launcher changed;
   2. installs system packages via sudo/apt (build tools, QEMU, ssh, SFTP server, bubblewrap);
   3. handles the `kvm` group, re-running under `sg kvm`;
   4. installs Rust via rustup and Node 22 into the cache (SHA-256 verified) when missing;
@@ -528,7 +528,7 @@ The base image stays cached for the first real VM. The result is stored per mach
   - the version is newer than both the running one and the newest ever accepted (rollback protection, kept in `home/update-state.json`);
   - the downloaded archive matches the manifest exactly.
 
-  GitHub is only the transport. Manifests can add and revoke keys (rotation). The binary is swapped atomically (previous kept as `kodokuru.prev`) and KodoKuru re-execs. Updates apply only at start, so a restart doesn't lose work.
+  GitHub is only the transport. Manifests can add and revoke keys (rotation). Installing is always deliberate: `kodokuru start` only checks, says that an update exists and asks "Update now? [y/N]", and never installs without a terminal; `kodokuru update` installs. The binary is swapped atomically (previous kept as `kodokuru.prev`) and KodoKuru re-execs.
 
   Until the first release key is configured, builds trust no keys and never self-update from downloads. Source checkouts update with `git pull` in `kodokuru.sh`, which trusts the git remote (see Intentional limits). Maintainer steps are in [RELEASING.md](RELEASING.md).
 - SIGTERM/SIGINT pause runs without marking them stopped, so they resume next start, then stop the workspace VMs cleanly.

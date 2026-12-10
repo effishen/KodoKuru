@@ -89,15 +89,28 @@ pub fn start(loc: &Locations, o: StartOpts) -> Result<()> {
     }
     if !o.detached_child {
         let rt = tokio::runtime::Runtime::new()?;
-        // 1. Update first, so the new version does the rest.
+        // 1. Check for an update and offer it; never install unasked.
         if !loc.no_update && home.settings.auto_update && std::env::var_os("KODOKURU_UPDATED").is_none() {
-            match rt.block_on(update::check_and_install(&home.root, &home.settings.update_repo, false)) {
-                Ok(update::Outcome::Updated(v)) => {
-                    println!("Updated KodoKuru to {v}; restarting…");
-                    update::reexec()?;
+            match rt.block_on(update::check_and_install(&home.root, &home.settings.update_repo, false, false)) {
+                Ok(update::Outcome::Available(v)) => {
+                    println!("An update is available: KodoKuru {v} (you have {}).", kk_core::VERSION);
+                    if ask_yes("Update now?") {
+                        match rt.block_on(update::check_and_install(&home.root, &home.settings.update_repo, false, true)) {
+                            Ok(update::Outcome::Updated(v)) => {
+                                println!("Updated KodoKuru to {v}; starting it…");
+                                update::reexec()?;
+                            }
+                            Ok(_) => println!("Nothing was installed; starting the current version."),
+                            Err(e) => println!("The update failed ({e:#}); starting the current version."),
+                        }
+                    } else {
+                        println!("Not updating. To update later: kodokuru update");
+                    }
                 }
+                // Through kodokuru.sh the script did the (git) check already.
+                Ok(update::Outcome::Skipped(_)) if std::env::var_os("KODOKURU_LAUNCHER").is_some() => {}
                 Ok(update::Outcome::Skipped(why)) => tracing_free_note(&format!("update check skipped: {why}")),
-                Ok(update::Outcome::UpToDate) => {}
+                Ok(update::Outcome::UpToDate | update::Outcome::Updated(_)) => {}
                 Err(e) => tracing_free_note(&format!("update check failed: {e:#}")),
             }
         }
@@ -112,6 +125,22 @@ pub fn start(loc: &Locations, o: StartOpts) -> Result<()> {
         return run_server(home, o);
     }
     spawn_detached(&home, &o)
+}
+
+/// Ask a yes/no question on the terminal; no terminal means no.
+fn ask_yes(question: &str) -> bool {
+    use std::io::Write;
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        println!("(no terminal to ask, so not updating)");
+        return false;
+    }
+    print!("{question} [y/N] ");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    if std::io::stdin().read_line(&mut line).is_err() {
+        return false;
+    }
+    matches!(line.trim().to_lowercase().as_str(), "y" | "yes")
 }
 
 fn tracing_free_note(s: &str) {
