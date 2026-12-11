@@ -37,10 +37,15 @@ cd KodoKuru
 
 The binary then installs Lima into the cache, runs the prerequisite check, and starts in the background.
 
-**When KodoKuru is already running**, `./kodokuru.sh` changes nothing: no pull, no build, no restart. It tells you:
+**When KodoKuru is already running**, `./kodokuru.sh` first tells you:
 - what is in progress: which workspace's agent is working, and on which engine; what is waiting for your approval, for an engine or for you to log in; and whether an eval run, the VM check or a Claude Code install is going;
-- whether a newer build is waiting;
-- how to go on:
+- whether a newer build is waiting.
+
+Then it asks two questions and does what you chose:
+1. **Restart KodoKuru now?**
+2. **Update?** Only asked when an update is available. With a restart, the update is pulled and built first, so the restart runs the new version. Without one, it is built and the running KodoKuru keeps going until you next restart.
+
+Both default to no; answering no to both changes nothing. Without a terminal to ask on (in a script, say), it changes nothing and prints the flags instead. The same choices as flags, without questions:
 
 ```sh
 ./kodokuru.sh --update          # pull and build the newest version; the running KodoKuru keeps running

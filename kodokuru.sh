@@ -3,7 +3,8 @@
 # to date, then runs the kodokuru binary with the arguments you gave.
 #
 #   ./kodokuru.sh                  start; if KodoKuru is already running, show
-#                                  what it is doing and how to restart/update
+#                                  what it is doing, then ask whether to
+#                                  restart and whether to update
 #   ./kodokuru.sh --update         pull and build the newest version (the
 #                                  running KodoKuru keeps running)
 #   ./kodokuru.sh --force-restart  stop everything cleanly and start again
@@ -254,31 +255,48 @@ update_checkout() {
   fi
 }
 
-# Updating is always deliberate: look for an update, say so, and (when
-# asking is possible and $1 is "ask") ask before pulling.
-offer_update() {
-  [ $NO_UPDATE -eq 1 ] && return 0
-  [ -d "$ROOT/.git" ] || return 0
+UPDATE_CHECKED=0
+
+# Is an update available? Says so (with the newest commits) and returns 0.
+update_available() {
+  [ $NO_UPDATE -eq 1 ] && return 1
+  [ -d "$ROOT/.git" ] || return 1
   cd "$ROOT"
-  git rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1 || return 0
+  git rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1 || return 1
   if ! timeout 20 git fetch -q 2>/dev/null; then
     say "couldn't check for updates (offline?)"
-    return 0
+    return 1
   fi
+  UPDATE_CHECKED=1
   local behind
   behind="$(git rev-list --count 'HEAD..@{u}' 2>/dev/null || echo 0)"
-  [ "$behind" -gt 0 ] || return 0
+  [ "$behind" -gt 0 ] || return 1
   say "an update is available: $behind new commit(s)"
   git log --oneline --no-decorate -5 'HEAD..@{u}' | sed 's/^/      /' >&2
   [ "$behind" -gt 5 ] && say "      …"
-  if [ "$1" = "ask" ] && [ -t 0 ] && [ -t 2 ]; then
-    printf '%skodokuru.sh:%s update now? [y/N] ' "$C_Y" "$C_0" >&2
-    local ans=""
-    read -r ans || ans=""
-    case "$ans" in
-      y | Y | yes | YES) update_checkout ;;
-      *) say "not updating; to update later: $0 --update" ;;
-    esac
+  return 0
+}
+
+can_ask() { [ -t 0 ] && [ -t 2 ]; }
+
+# ask "question" → true on y/yes. Only call when can_ask.
+ask() {
+  local ans=""
+  printf '%skodokuru.sh:%s %s [y/N] ' "$C_Y" "$C_0" "$1" >&2
+  read -r ans || ans=""
+  case "$ans" in y | Y | yes | YES | Yes) return 0 ;; *) return 1 ;; esac
+}
+
+# Updating is always deliberate: look for an update, say so, and (when
+# asking is possible and $1 is "ask") ask before pulling.
+offer_update() {
+  update_available || return 0
+  if [ "$1" = "ask" ] && can_ask; then
+    if ask "update now?"; then
+      update_checkout
+    else
+      say "not updating; to update later: $0 --update"
+    fi
   else
     say "to install it: $0 --update"
   fi
@@ -349,6 +367,7 @@ if [ $HEAVY -eq 0 ]; then
       cat <<USAGE
 kodokuru.sh options (besides the kodokuru commands below):
   $0                   start; if KodoKuru is already running, show what it is doing
+                       and ask whether to restart and whether to update
   $0 --update          pull and build the newest version (the running one keeps running)
   $0 --force-restart   stop everything cleanly and start again
   $0 --update --force-restart   both
@@ -386,11 +405,45 @@ if [ $WANT_UPDATE -eq 1 ]; then
   with_cmd start
 fi
 
-# Plain start: if KodoKuru is already running, change nothing (no pull, no
-# build, no restart) and let it say what it is doing and what you can do.
+# Plain start while KodoKuru is already running: say what it is doing, then
+# ask whether to restart and whether to update, and do what was chosen.
+# Without a terminal to ask on, change nothing and say what can be done.
 if is_running; then
-  offer_update tell
-  with_cmd start
+  if ! can_ask; then
+    offer_update tell
+    with_cmd start
+  fi
+  "$BIN" "${GLOBAL[@]}" status || true
+  echo >&2
+  if ask "restart KodoKuru now? (agent work and VMs stop cleanly and carry on after the restart)"; then
+    WANT_RESTART=1
+  fi
+  if update_available; then
+    if [ $WANT_RESTART -eq 1 ]; then
+      ask "update first, so the restart runs the new version?" && WANT_UPDATE=1
+    else
+      ask "update now? (pulls and builds; the running KodoKuru keeps going until you restart)" && WANT_UPDATE=1
+    fi
+  elif [ $UPDATE_CHECKED -eq 1 ]; then
+    say "no update available."
+  fi
+  if [ $WANT_UPDATE -eq 0 ] && [ $WANT_RESTART -eq 0 ]; then
+    say "nothing changed; KodoKuru keeps running."
+    exit 0
+  fi
+  # The answers survive the launcher restarting itself after an update.
+  ORIG_ARGS=("${PASS[@]}")
+  [ $WANT_UPDATE -eq 1 ] && ORIG_ARGS+=(--update)
+  [ $WANT_RESTART -eq 1 ] && ORIG_ARGS+=(--force-restart)
+  [ $WANT_UPDATE -eq 1 ] && update_checkout
+  prepare
+  [ $WANT_RESTART -eq 1 ] && with_cmd restart
+  if [ $PULLED -eq 1 ] || [ $REBUILT -eq 1 ]; then
+    say "the update is built; the running KodoKuru keeps the previous version until you restart ($0 --force-restart)."
+  else
+    say "already up to date; nothing to build."
+  fi
+  exit 0
 fi
 offer_update ask
 prepare
