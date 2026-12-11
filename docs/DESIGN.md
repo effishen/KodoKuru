@@ -131,6 +131,8 @@ Per-workspace encryption under the vault key is on the roadmap if a threat model
 - an **Add engine** form for your own server, Claude (subscription), Claude (API key) or another API provider;
 - edit, make default and remove on each engine.
 
+**Choosing a model.** Once a server address is filled in (and a key, if it needs one), the form asks the server for its models (`POST /engines/models`, admin only; `GET <address>/models` with the typed key or, when editing, the stored one) and offers them in a list with each one's context size where the server reports it. "Type a name instead" is always there; if the server can't be reached, the form says why and the field stays a text box.
+
 Form changes go through `toml_edit`, so comments and hand-written keys stay. Keys typed in the form go to the vault, never into the file. Each workspace picks its agent, helper and reviewer engines from dropdowns, and its agent engine already at creation. The raw file stays editable under *Advanced*, for every option and for voice and image engines.
 
  **Chat** engines are an agent's brain; other kinds (TTS, image) are capabilities the agent can use through the `media` tools once a skill unlocks them. Each engine has `max_concurrent`, and the scheduler holds one inference slot per request. With one slot (one Mac running oMLX), agents take turns, request by request.
@@ -498,7 +500,14 @@ Below that is a table of past model calls (`LlmCall` events) with:
 
 **Capture requests** (opt-in per workspace) saves the exact request bodies to the workspace's `debug/requests/`. API keys are never part of a body (they travel in headers KodoKuru adds), and the folder never leaves the workspace.
 
-**Download diagnostics** exports settings, effective limits and the call table, but no prompts, file contents, request bodies or secrets. KodoKuru sends no telemetry anywhere.
+**Export** (Settings → Export; the old per-workspace "Download diagnostics" is its *Diagnostics only* preset). One .zip, with what you choose:
+- always: versions, engines (without keys), engine health, `README.md` saying what's inside;
+- *Model-call record* (timings, engines, tokens, errors; no text);
+- *Conversations*: per workspace a readable `transcript.md` (every agent, rewound parts marked) and raw `events.jsonl`; optionally the models' *thinking* and *tool results* (cut at 20 kB each; they can quote file contents);
+- *Prompts* (profiles, each workspace's extra instructions), *Skills* (library and workspace), *Ledger, tasks and checklists*, *Evals*;
+- *Saved request bodies* (off by default).
+
+Workspaces: all you can see, or chosen ones. Members export only their own workspaces, and never the profiles, library or evals. Never included: workspace files, attachments (`inputs/`), command outputs, checkpoints, VM disks, the vault and API keys; every secret value in the vault is replaced by `«secret:NAME»` wherever it appears in the text. `GET /export?ws=…&inc=…` builds it in a temporary file and streams it. KodoKuru sends no telemetry anywhere.
 
 **Prompt profiles.** The working-style part of the system prompt is a profile:
 - `engineering` (default for software work);
@@ -518,6 +527,8 @@ The `Environment` trait has three implementations:
 - `lima`: a Lima VM (QEMU/KVM) driven through `limactl`;
 - `host`: commands on the KodoKuru machine; refused in VM-only workspaces, otherwise always needs approval;
 - `none`: file tools only.
+
+**Starting and stopping, in the UI.** Start, Stop and Rebuild each ask first, in a dialog that says what happens (the first start builds the VM; stopping cuts off running commands; rebuilding deletes the VM). While a VM starts, its card shows a progress bar with the current step (preparing, downloading the image, creating, booting, connecting with "check N of M", running setup, finishing), read from Lima's log lines; stopping shows a moving bar. The raw log is under a collapsed *Log* section.
 
 **Files are shared, never copied.**
 - `files/` is mounted read-write at `/workspace`, `inputs/` read-only at `/inputs` (Lima's default 9p mount on QEMU). Edits on either side are visible on the other at once.
@@ -589,10 +600,13 @@ UI conventions (every screen follows them):
 - **Workflow order.** When one action depends on another, the later one doesn't appear until the earlier one is done. Example: a new Claude engine shows "Install Claude Code" first; signing in appears once it is installed, and the name, model and **Add engine** appear once it is signed in, or after "sign in later". A numbered step strip shows where you are. The next action is the primary (filled) button.
 - **Spacing and sizing.** Buttons in a column keep their natural width (only `.btn.wide` spans it). Groups of buttons go in `.row-actions` or `.actions-row`. Text areas fill their container. Check-box labels are block-level.
 - **Narrow screens.** Below 860 px, the workspace list and the side panel open as overlays.
+- **No browser pop-ups.** Questions and confirmations use the app's own dialog (`confirmDialog` in `components/Dialog.tsx`), never `alert`, `confirm` or `prompt`. Destructive actions have a red button and say what is lost; Escape or a click outside cancels.
+
+**Attachments from the agent.** `attach_file` (main agent only) shows a file or folder of the workspace files as a card in the conversation: name, path, size, optional caption, an image preview for pictures, **Open** (the file window at that file) and **Download** (a folder as .zip). The card points at the live file, not a copy. The system prompt tells agents to attach the results the user asked for before the final report, not scratch files.
 
 ## Status
 
-Built and tested (118 automated tests, plus browser runs against a mock engine):
+Built and tested (120 automated tests, plus browser runs against a mock engine):
 - **File explorer** (the real HTTP API, `kk-server/tests/files.rs`): upload into new folders, no silent overwrite, stale saves refused, binary detection, mkdir/rename/delete, moving a folder into itself refused, the top folder and paths outside it refused, the inputs root, folder downloads as .zip, HTML forced to download, and members locked out of others' files.
 - **Users and roles** (the real HTTP API, `kk-server/tests/users.rs`): members can't reach secrets, users, evals, Claude Code, Codex or engine changes; see only shared engines, without configuration; see only their own workspaces, and every route into someone else's answers "not found"; can't pick unshared engines at creation or in settings; can't unlock after a restart (tested with a second server on the same home). Admins see everything and reassign workspaces. Password changes and resets end other sessions; removing a user ends theirs; admins can't remove or demote themselves. Vault tests cover version-1 migration, promotion and demotion, and the always-an-unlocking-admin rule.
 - **Inference** (mock OpenAI-compatible servers):
@@ -614,6 +628,8 @@ Built and tested (118 automated tests, plus browser runs against a mock engine):
   - files over 2 MiB and long outputs are fully reachable;
   - rewind restores files and conversation and can be undone;
   - editing a message rewinds files and conversation to just before it (only your own messages; no undo point);
+  - `attach_file` adds a card for a workspace file, and refuses `/inputs` and missing paths;
+  - the export has what was chosen and never workspace files or secret values (scrubbed), and a member's export holds only their own workspaces (`kk-server/tests/export.rs`);
   - the time-taken summary follows its setting and lands under the final reply; its phases (checklist, approvals not counted, model/tools/engine waits) have unit tests;
   - earlier features: checklist nudge, skills, parallel helpers, reviewer FAIL then PASS, resume after a crash, locked runtime, evals, VM proposals, the memory budget, read-only `/inputs`.
 - **Kernel-level:**
@@ -629,7 +645,8 @@ Built and tested (118 automated tests, plus browser runs against a mock engine):
   - a cut-off reply and its continuation;
   - the ledger, an independent review shown as *Verified*;
   - the Inference panel, and editing and removing a message (light, dark and narrow);
-  - two workspaces on a one-slot engine: the second shows *Queued* in the chat and the sidebar, then a time summary.
+  - two workspaces on a one-slot engine: the second shows *Queued* in the chat and the sidebar, then a time summary;
+  - attachment cards (file, image preview, folder) and opening one in the file window; the engine form's model list and its error; Settings → Export; a starting VM's progress bar, its collapsed log and the Stop confirmation (VM state and log injected into the page).
 
 Claude Code engine: see "Claude Code engine → Tested" above for what was run against the real CLI, and what was not.
 

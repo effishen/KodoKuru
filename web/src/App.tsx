@@ -196,8 +196,28 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
     true,
   );
   const [creating, setCreating] = useState(false);
-  const [explorer, setExplorer] = useState(false);
+  // The large file window; `initial` when opened from an attachment card.
+  const [explorer, setExplorer] = useState<
+    false | { initial?: { path: string; dir: boolean } }
+  >(false);
+  useEffect(() => {
+    const h = (e: Event) => setExplorer({ initial: (e as CustomEvent).detail });
+    window.addEventListener("kk-open-file", h);
+    return () => window.removeEventListener("kk-open-file", h);
+  }, []);
   const [settings, setSettings] = useState(false);
+  const [settingsAt, setSettingsAt] = useState<
+    { tab?: string; ws?: string } | undefined
+  >(undefined);
+  useEffect(() => {
+    // Other parts of the UI can open Settings on a tab (e.g. Export).
+    const h = (e: Event) => {
+      setSettingsAt((e as CustomEvent).detail);
+      setSettings(true);
+    };
+    window.addEventListener("kk-open-settings", h);
+    return () => window.removeEventListener("kk-open-settings", h);
+  }, []);
   // The sidebar's per-workspace menu, and the settings it opens.
   const [wsMenu, setWsMenu] = useState<{ at: MenuAt; id: string } | null>(null);
   const [wsSettings, setWsSettings] = useState<string | null>(null);
@@ -450,9 +470,11 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
       <main className="main">
         {settings ? (
           <Settings
+            key={JSON.stringify(settingsAt ?? {})}
             app={app}
             health={health}
-            onClose={() => setSettings(false)}
+            initial={settingsAt}
+            onClose={() => (setSettings(false), setSettingsAt(undefined))}
           />
         ) : !detail ? (
           <div className="empty-main">
@@ -574,7 +596,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
                 wsId={detail.manifest.id}
                 version={fileVersion}
                 mode="panel"
-                onExpand={() => setExplorer(true)}
+                onExpand={() => setExplorer({})}
               />
             )}
             {tab === "ledger" && (
@@ -592,6 +614,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           wsId={detail.manifest.id}
           version={fileVersion}
           onClose={() => setExplorer(false)}
+          initial={explorer.initial}
         />
       )}
       {creating && (

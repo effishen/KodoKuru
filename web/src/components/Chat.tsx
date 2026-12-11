@@ -16,6 +16,9 @@ import {
   Chevron,
   Close,
   Dots,
+  Download,
+  FileIcon,
+  Folder,
   Hourglass,
   Paperclip,
   Pencil,
@@ -27,6 +30,7 @@ import {
   Users,
 } from "./Icons";
 import { ContextMenu, menuAt, type MenuAt } from "./Menu";
+import { rawUrl } from "./Explorer";
 import {
   dragHasFiles,
   filesFromDrop,
@@ -998,6 +1002,9 @@ function Timeline({
           </Collapsible>,
         );
         break;
+      case "attachment":
+        items.push(<AttachmentCard key={e.seq} wsId={ws.manifest.id} e={e} />);
+        break;
       case "time_taken":
         items.push(<TimeTaken key={e.seq} e={e} />);
         break;
@@ -1103,6 +1110,68 @@ function Timeline({
       </div>,
     );
   return <>{items}</>;
+}
+
+const IMAGE = /\.(png|jpe?g|gif|webp|avif|bmp)$/i;
+
+/** A file or folder the agent attached: preview (images), open, download. */
+function AttachmentCard({
+  wsId,
+  e,
+}: {
+  wsId: string;
+  e: Extract<KEvent, { type: "attachment" }>;
+}) {
+  const [broken, setBroken] = useState(false);
+  const name = e.path.split("/").pop() || e.path;
+  const open = () =>
+    window.dispatchEvent(
+      new CustomEvent("kk-open-file", {
+        detail: { path: e.path, dir: e.is_dir },
+      }),
+    );
+  const image = !e.is_dir && IMAGE.test(e.path) && !broken;
+  return (
+    <div className="attach-card">
+      {image && (
+        <button className="attach-preview" onClick={open} title="Open">
+          <img
+            src={rawUrl(wsId, "files", e.path)}
+            alt={e.caption || name}
+            onError={() => setBroken(true)}
+          />
+        </button>
+      )}
+      <div className="attach-row">
+        <span className="attach-icon">
+          {e.is_dir ? <Folder size={20} /> : <FileIcon size={20} />}
+        </span>
+        <div className="attach-text">
+          <div className="attach-name" title={e.path}>
+            {name}
+          </div>
+          <div className="muted small">
+            {e.path !== name && <>{e.path} · </>}
+            {e.is_dir ? "folder · " : ""}
+            {fmtSize(e.size)}
+          </div>
+          {e.caption && <div className="attach-caption">{e.caption}</div>}
+        </div>
+        <div className="attach-actions">
+          <button className="btn small ghost" onClick={open}>
+            Open
+          </button>
+          <a
+            className="btn small ghost"
+            href={rawUrl(wsId, "files", e.path, true)}
+            title={e.is_dir ? "Download as .zip" : "Download"}
+          >
+            <Download size={14} /> {e.is_dir ? ".zip" : "Download"}
+          </a>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /** Short duration: "45 s", "12 min", "1 h 05 min". */

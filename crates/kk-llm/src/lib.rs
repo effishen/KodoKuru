@@ -421,23 +421,34 @@ fn parse_models(v: &Value, model: &str) -> HealthInfo {
         .iter()
         .find(|m| m["id"].as_str() == Some(model))
         .or(if list.len() == 1 { list.first() } else { None });
-    let context = entry.and_then(|m| {
-        [
-            "max_model_len",
-            "context_length",
-            "context_window",
-            "max_context_length",
-            "n_ctx",
-        ]
-        .iter()
-        .find_map(|k| m[*k].as_u64())
-        .or_else(|| m["meta"]["n_ctx"].as_u64())
-        .or_else(|| m["meta"]["n_ctx_train"].as_u64())
-    });
     HealthInfo {
         models,
-        context: context.map(|c| c.min(u32::MAX as u64) as u32),
+        context: entry.and_then(model_context),
     }
+}
+
+/// The context size a `/models` entry reports, if any.
+fn model_context(m: &Value) -> Option<u32> {
+    [
+        "max_model_len",
+        "context_length",
+        "context_window",
+        "max_context_length",
+        "n_ctx",
+    ]
+    .iter()
+    .find_map(|k| m[*k].as_u64())
+    .or_else(|| m["meta"]["n_ctx"].as_u64())
+    .or_else(|| m["meta"]["n_ctx_train"].as_u64())
+    .map(|c| c.min(u32::MAX as u64) as u32)
+}
+
+/// One model a server offers, from its `/models` list.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ModelInfo {
+    pub id: String,
+    /// Context size, when the server reports it.
+    pub context: Option<u32>,
 }
 
 impl Client {
@@ -490,6 +501,53 @@ impl Client {
         }
         let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
         Ok(parse_models(&v, &engine.model))
+    }
+
+    /// `GET /models` at a server address, for choosing a model while
+    /// setting up an engine.
+    pub async fn list_models(
+        &self,
+        base_url: &str,
+        key: Option<&str>,
+    ) -> Result<Vec<ModelInfo>, LlmError> {
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .build()
+            .map_err(|e| LlmError::Unreachable(e.to_string()))?;
+        let rb = http
+            .get(format!("{}/models", base_url.trim().trim_end_matches('/')))
+            .timeout(Duration::from_secs(10));
+        let resp = self.auth(rb, key).send().await.map_err(classify_reqwest)?;
+        let status = resp.status().as_u16();
+        let body = resp.text().await.map_err(classify_reqwest)?;
+        if status >= 400 {
+            return Err(classify_status(status, body));
+        }
+        let v: Value = serde_json::from_str(&body).map_err(|_| {
+            LlmError::Rejected(
+                status,
+                "the server's answer isn't a model list (is the address right, ending in /v1?)"
+                    .into(),
+            )
+        })?;
+        let mut out: Vec<ModelInfo> = v["data"]
+            .as_array()
+            .or_else(|| v["models"].as_array())
+            .map(|l| {
+                l.iter()
+                    .filter_map(|m| {
+                        let id = m["id"].as_str().or_else(|| m["name"].as_str())?;
+                        Some(ModelInfo {
+                            id: id.to_string(),
+                            context: model_context(m),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        out.dedup_by(|a, b| a.id == b.id);
+        Ok(out)
     }
 
     /// The JSON body of a chat request, exactly as sent. Engine settings

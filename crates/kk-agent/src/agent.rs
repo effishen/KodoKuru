@@ -1852,6 +1852,16 @@ fn parse_review(text: &str) -> Option<ReviewVerdict> {
     }))
 }
 
+/// Why a request is queued, for the run state the UI shows.
+fn queue_reason(engine: &EngineConfig, sem: &tokio::sync::Semaphore) -> String {
+    let max = engine.max_concurrent.max(1) as usize;
+    let busy = max.saturating_sub(sem.available_permits()).max(1);
+    format!(
+        "busy with {busy} other request{} (it takes {max} at a time)",
+        if busy == 1 { "" } else { "s" }
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1906,14 +1916,4 @@ mod tests {
         );
         assert_eq!(parse_review("VERDICT: probably fine"), None);
     }
-}
-
-/// Why a request is queued, for the run state the UI shows.
-fn queue_reason(engine: &EngineConfig, sem: &tokio::sync::Semaphore) -> String {
-    let max = engine.max_concurrent.max(1) as usize;
-    let busy = max.saturating_sub(sem.available_permits()).max(1);
-    format!(
-        "busy with {busy} other request{} (it takes {max} at a time)",
-        if busy == 1 { "" } else { "s" }
-    )
 }

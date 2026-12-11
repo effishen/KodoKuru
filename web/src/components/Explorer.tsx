@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import { confirmDialog } from "./Dialog";
 import {
   dragHasFiles,
   filesFromDrop,
@@ -41,7 +42,12 @@ interface OpenFile {
 
 const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
 const parentOf = (p: string) => p.split("/").slice(0, -1).join("/");
-const rawUrl = (wsId: string, root: Root, path: string, attachment = false) =>
+export const rawUrl = (
+  wsId: string,
+  root: Root,
+  path: string,
+  attachment = false,
+) =>
   `/api/workspaces/${wsId}/download?${new URLSearchParams({
     root,
     path,
@@ -67,12 +73,15 @@ export function Explorer({
   mode,
   onExpand,
   onClose,
+  initial,
 }: {
   wsId: string;
   version: number;
   mode: "panel" | "full";
   onExpand?: () => void;
   onClose?: () => void;
+  /** Open at this file or folder (of the workspace files). */
+  initial?: { path: string; dir: boolean };
 }) {
   const full = mode === "full";
   const [root, setRoot] = useState<Root>("files");
@@ -117,13 +126,38 @@ export function Explorer({
     setFile(null);
     setDraft(null);
   }, [wsId, root]);
+  useEffect(() => {
+    if (!initial) return;
+    setRoot("files");
+    if (initial.dir) setPath(initial.path);
+    else {
+      setPath(parentOf(initial.path));
+      api
+        .get<OpenFile>(
+          `/workspaces/${wsId}/files?${new URLSearchParams({ root: "files", path: initial.path })}`,
+        )
+        .then(
+          (r) => setFile({ ...r, path: initial.path }),
+          (e) => setMsg({ ok: false, text: `${initial.path}: ${e.message}` }),
+        );
+    }
+    // Only when asked to open something new.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initial?.path, initial?.dir]);
 
   const dirty = draft !== null && file !== null && draft !== file.content;
-  const leaveFile = () =>
-    !dirty || confirm(`Discard your changes to ${file?.path}?`);
+  const leaveFile = async () =>
+    !dirty ||
+    (await confirmDialog({
+      title: "Discard your changes?",
+      message: `Your edits to ${file?.path} aren't saved.`,
+      ok: "Discard",
+      cancel: "Keep editing",
+      danger: true,
+    }));
 
   const openFile = async (p: string) => {
-    if (!leaveFile()) return;
+    if (!(await leaveFile())) return;
     const r = await api.get<OpenFile>(
       `/workspaces/${wsId}/files?${new URLSearchParams({ root, path: p })}`,
     );
@@ -188,7 +222,16 @@ export function Explorer({
     for (const it of items) {
       const item = { ...it, path: join(path, it.path) };
       let r = await uploadOne(wsId, root, item, false, set);
-      if (r.state === "exists" && confirm(`Replace ${item.path}?`))
+      if (
+        r.state === "exists" &&
+        (await confirmDialog({
+          title: `Replace ${item.path}?`,
+          message: "A file with this name is already here.",
+          ok: "Replace",
+          cancel: "Skip",
+          danger: true,
+        }))
+      )
         r = await uploadOne(wsId, root, item, true, set);
       if (r.state === "done") done++;
     }
@@ -242,9 +285,12 @@ export function Explorer({
     if (!names.length) return;
     const what = names.length === 1 ? names[0] : `${names.length} items`;
     if (
-      !confirm(
-        `Delete ${what}? This can't be undone here (History can roll back to a checkpoint).`,
-      )
+      !(await confirmDialog({
+        title: `Delete ${what}?`,
+        message: "This can't be undone.",
+        ok: "Delete",
+        danger: true,
+      }))
     )
       return;
     for (const n of names) {
@@ -478,9 +524,7 @@ export function Explorer({
             </button>
             <button
               className="btn small ghost"
-              onClick={() =>
-                (!dirty || confirm("Discard your changes?")) && setDraft(null)
-              }
+              onClick={async () => (await leaveFile()) && setDraft(null)}
             >
               Cancel
             </button>
@@ -495,7 +539,9 @@ export function Explorer({
         <button
           className="icon-btn small"
           title="Close"
-          onClick={() => leaveFile() && (setFile(null), setDraft(null))}
+          onClick={async () =>
+            (await leaveFile()) && (setFile(null), setDraft(null))
+          }
         >
           <Close size={14} />
         </button>
@@ -536,7 +582,7 @@ export function Explorer({
             <button
               key={r}
               className={root === r ? "on" : ""}
-              onClick={() => leaveFile() && setRoot(r)}
+              onClick={async () => (await leaveFile()) && setRoot(r)}
             >
               {r === "files" ? "Files" : "Attachments"}
             </button>
@@ -584,7 +630,7 @@ export function Explorer({
           <button
             className="icon-btn"
             title="Close"
-            onClick={() => leaveFile() && onClose()}
+            onClick={async () => (await leaveFile()) && onClose()}
           >
             <Close />
           </button>
@@ -651,10 +697,12 @@ export function ExplorerWindow({
   wsId,
   version,
   onClose,
+  initial,
 }: {
   wsId: string;
   version: number;
   onClose: () => void;
+  initial?: { path: string; dir: boolean };
 }) {
   useEffect(() => {
     // Escape closes, unless it's for an input (cancel a rename, leave the
@@ -674,7 +722,13 @@ export function ExplorerWindow({
   return (
     <div className="modal-bg explorer-back" onClick={onClose}>
       <div className="explorer-window" onClick={(e) => e.stopPropagation()}>
-        <Explorer wsId={wsId} version={version} mode="full" onClose={onClose} />
+        <Explorer
+          wsId={wsId}
+          version={version}
+          mode="full"
+          onClose={onClose}
+          initial={initial}
+        />
       </div>
     </div>
   );

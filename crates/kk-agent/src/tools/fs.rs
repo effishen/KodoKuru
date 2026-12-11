@@ -28,7 +28,100 @@ pub fn tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(SearchText),
         Arc::new(MovePath),
         Arc::new(DeletePath),
+        Arc::new(AttachFile),
     ]
+}
+
+/// Total size of the files under a folder (bounded walk).
+fn dir_size(p: &std::path::Path) -> u64 {
+    let mut total = 0;
+    let mut stack = vec![p.to_path_buf()];
+    let mut seen = 0;
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            seen += 1;
+            if seen > 100_000 {
+                return total;
+            }
+            match e.file_type() {
+                Ok(t) if t.is_dir() => stack.push(e.path()),
+                Ok(t) if t.is_file() => total += e.metadata().map(|m| m.len()).unwrap_or(0),
+                _ => {}
+            }
+        }
+    }
+    total
+}
+
+/// Put a result file in front of the user, as a card in the conversation.
+struct AttachFile;
+#[async_trait]
+impl Tool for AttachFile {
+    fn name(&self) -> &'static str {
+        "attach_file"
+    }
+    fn changes_things(&self) -> bool {
+        false
+    }
+    fn group(&self) -> &'static str {
+        "fs"
+    }
+    fn description(&self) -> String {
+        "Show a file (or folder) to the user as a card in the conversation, which they can open, preview or download. Use it for the results they asked for — a report, a document, an image, a build, a dataset — usually once the work is done and checked, just before your final report; not for scratch or intermediate files. A folder is offered as a .zip. Give a one-line caption when it helps (what it is, or what to look at first).".into()
+    }
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "required": ["path"], "properties": {
+            "path": {"type": "string", "description": "File or folder in the workspace files"},
+            "caption": {"type": "string", "description": "Optional one-line note shown with it"}
+        }})
+    }
+    async fn available(&self, ctx: &ToolCtx) -> bool {
+        ctx.agent.is_main()
+    }
+    async fn run(&self, ctx: &ToolCtx, a: Value) -> Result<String> {
+        let raw = s(&a, "path")?;
+        if let Some((name, ..)) = readonly_root(ctx, raw) {
+            bail!("{name} can't be attached; copy what the user should get into the workspace files and attach that");
+        }
+        let (root, base, rest) = ("files", ctx.ws.files_dir(), raw.to_string());
+        let p = kk_store::resolve_in(&base, &rest)?;
+        let meta =
+            std::fs::metadata(&p).with_context(|| format!("no such file or folder: {raw}"))?;
+        let base = base.canonicalize().unwrap_or(base);
+        let rel = p
+            .canonicalize()
+            .unwrap_or(p.clone())
+            .strip_prefix(&base)
+            .map(|r| r.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        anyhow::ensure!(
+            !rel.is_empty(),
+            "attach a file or a folder inside the workspace, not the whole workspace"
+        );
+        let caption = opt_s(&a, "caption").unwrap_or_default();
+        let size = if meta.is_dir() {
+            dir_size(&p)
+        } else {
+            meta.len()
+        };
+        ctx.ws.emit(
+            Some(&ctx.agent.id),
+            kk_core::EventKind::Attachment {
+                root: root.into(),
+                path: rel.clone(),
+                caption: kk_llm::truncate(caption.trim(), 300),
+                is_dir: meta.is_dir(),
+                size,
+            },
+        )?;
+        Ok(format!(
+            "Attached {rel} ({}) to the conversation; the user sees it as a card they can open or download.",
+            human(size)
+        ))
+    }
 }
 
 /// Read-only roots: `/inputs` (the user's material) and `/outputs` (full

@@ -148,6 +148,14 @@ type EventBody =
       bytes: number;
     }
   | {
+      type: "attachment";
+      root: string;
+      path: string;
+      caption: string;
+      is_dir: boolean;
+      size: number;
+    }
+  | {
       type: "time_taken";
       started: string;
       ended: string;

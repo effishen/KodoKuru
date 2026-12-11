@@ -309,6 +309,19 @@ pub enum EventKind {
         /// Checkpoint of the state before the rewind (to undo it).
         undo: String,
     },
+    /// A file or folder the agent put in the conversation for the user (its
+    /// result), shown as a card to open or download. Points at the live
+    /// file in the workspace, not a copy.
+    Attachment {
+        /// `files` (the workspace files).
+        root: String,
+        path: String,
+        #[serde(default)]
+        caption: String,
+        is_dir: bool,
+        /// Size in bytes when attached (a folder: its files' total).
+        size: u64,
+    },
     /// How long a run took, added under its final reply (see
     /// `WorkspaceSettings::time_summary`). Times are measured by KodoKuru,
     /// not by the model. `phases` follow the agent's checklist when it kept
