@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { ChecklistItem, SkillReport, Task, TaskStatus, WorkspaceDetail } from "../types";
-import { Check, FileIcon, Folder } from "./Icons";
+import { Check } from "./Icons";
 import { Markdown } from "./Markdown";
 
 export function ChecklistView({ items }: { items: ChecklistItem[] }) {
@@ -136,82 +136,6 @@ export function Envs({ ws, logs }: { ws: WorkspaceDetail; logs: Record<string, s
   );
 }
 
-interface Entry {
-  name: string;
-  dir: boolean;
-  size: number;
-}
-
-export function Files({ wsId, version }: { wsId: string; version: number }) {
-  const [path, setPath] = useState("");
-  const [entries, setEntries] = useState<Entry[]>([]);
-  const [file, setFile] = useState<{ path: string; content: string | null; size: number; binary: boolean } | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  useEffect(() => {
-    api
-      .get<{ entries: Entry[] }>(`/workspaces/${wsId}/files?path=${encodeURIComponent(path)}`)
-      .then((r) => {
-        setEntries(r.entries);
-        setErr(null);
-      })
-      .catch((e) => setErr(e.message));
-  }, [wsId, path, version]);
-  const open = async (e: Entry) => {
-    const p = path ? `${path}/${e.name}` : e.name;
-    if (e.dir) {
-      setPath(p);
-      setFile(null);
-      return;
-    }
-    const r = await api.get<any>(`/workspaces/${wsId}/files?path=${encodeURIComponent(p)}`);
-    setFile({ path: p, content: r.content, size: r.size, binary: r.binary });
-  };
-  const crumbs = path ? path.split("/") : [];
-  return (
-    <div className="files">
-      <div className="crumbs">
-        <button className="link" onClick={() => (setPath(""), setFile(null))}>
-          files
-        </button>
-        {crumbs.map((c, i) => (
-          <span key={i}>
-            {" / "}
-            <button className="link" onClick={() => (setPath(crumbs.slice(0, i + 1).join("/")), setFile(null))}>
-              {c}
-            </button>
-          </span>
-        ))}
-      </div>
-      {err && <div className="error small">{err}</div>}
-      <ul className="file-list">
-        {entries.map((e) => (
-          <li key={e.name} onClick={() => open(e)} className={file?.path.endsWith("/" + e.name) || file?.path === e.name ? "sel" : ""}>
-            {e.dir ? <Folder size={14} /> : <FileIcon size={14} />} <span>{e.name}</span>
-            {!e.dir && <span className="muted small">{fmtSize(e.size)}</span>}
-          </li>
-        ))}
-        {!entries.length && <li className="muted small">empty</li>}
-      </ul>
-      {file && (
-        <div className="file-view">
-          <div className="file-view-head">
-            <span>{file.path}</span>
-            <a className="link" href={`/api/workspaces/${wsId}/download?path=${encodeURIComponent(file.path)}`} target="_blank" rel="noreferrer">
-              Open raw
-            </a>
-          </div>
-          {file.binary ? <p className="muted small">Binary file ({fmtSize(file.size)}).</p> : <pre>{file.content}</pre>}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function fmtSize(n: number) {
-  if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MB`;
-  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${n} B`;
-}
 
 export function SkillsPanel({
   wsId,

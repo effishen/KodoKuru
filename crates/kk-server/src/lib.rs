@@ -3,6 +3,7 @@
 
 mod api;
 pub mod auth;
+mod files;
 pub mod activity;
 pub mod tls;
 
@@ -93,8 +94,14 @@ pub fn router(state: AppState) -> Router {
         .route("/workspaces/{id}/skills", get(workspace_skills))
         .route("/workspaces/{id}/skills/{name}/{action}", post(workspace_skill_action))
         .route("/workspaces/{id}/approvals/{apid}", post(resolve_approval))
-        .route("/workspaces/{id}/files", get(get_files))
-        .route("/workspaces/{id}/download", get(download))
+        .route("/workspaces/{id}/files", get(files::get_files))
+        .route("/workspaces/{id}/files/op", post(files::file_op))
+        .route(
+            "/workspaces/{id}/files/content",
+            // Uploads can be large; they stream to disk.
+            put(files::put_content).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route("/workspaces/{id}/download", get(files::download))
         .route("/workspaces/{id}/state", get(get_world_state))
         .route("/workspaces/{id}/envs/{name}/{action}", post(env_action))
         .route("/workspaces/{id}/prepare-migration", post(prepare_migration))

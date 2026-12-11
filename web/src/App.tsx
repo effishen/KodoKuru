@@ -18,10 +18,10 @@ import {
   Board,
   ChecklistView,
   Envs,
-  Files,
   SkillsPanel,
 } from "./components/SidePanel";
 import { EngineSelect, Settings } from "./components/Settings";
+import { Explorer, ExplorerWindow } from "./components/Explorer";
 import { defaultChat, type EnginesInfo } from "./components/Engines";
 
 function NewWorkspace({
@@ -155,6 +155,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
     true,
   );
   const [creating, setCreating] = useState(false);
+  const [explorer, setExplorer] = useState(false);
   const [settings, setSettings] = useState(false);
 
   const loadWs = useCallback(
@@ -494,7 +495,12 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
             )}
             {tab === "envs" && <Envs ws={detail} logs={envLogs} />}
             {tab === "files" && (
-              <Files wsId={detail.manifest.id} version={fileVersion} />
+              <Explorer
+                wsId={detail.manifest.id}
+                version={fileVersion}
+                mode="panel"
+                onExpand={() => setExplorer(true)}
+              />
             )}
             {tab === "ledger" && (
               <Ledger wsId={detail.manifest.id} version={ledgerVersion} />
@@ -513,6 +519,13 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
         </aside>
       )}
 
+      {explorer && detail && (
+        <ExplorerWindow
+          wsId={detail.manifest.id}
+          version={fileVersion}
+          onClose={() => setExplorer(false)}
+        />
+      )}
       {creating && (
         <NewWorkspace
           onClose={() => setCreating(false)}
