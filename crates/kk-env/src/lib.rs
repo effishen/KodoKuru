@@ -2,9 +2,9 @@
 //! environments; recipes (`env.toml`) live in the workspace so a VM can be
 //! rebuilt anywhere, and Lima VM disks can live inside the workspace too.
 
+pub mod confine;
 pub mod doctor;
 pub mod host;
-pub mod confine;
 pub mod lima;
 pub mod vmcheck;
 
@@ -29,7 +29,9 @@ pub enum EnvStatus {
     Stopped,
     Starting,
     Running,
-    Broken { message: String },
+    Broken {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -66,7 +68,12 @@ pub struct OutputOpts {
 
 impl Default for OutputOpts {
     fn default() -> Self {
-        Self { max_stdout: 48 * 1024, max_stderr: 24 * 1024, save_to: None, read_only: false }
+        Self {
+            max_stdout: 48 * 1024,
+            max_stderr: 24 * 1024,
+            save_to: None,
+            read_only: false,
+        }
     }
 }
 
@@ -91,7 +98,13 @@ impl Capture {
             }
             std::fs::File::create(&p).ok().map(|f| (p, f))
         });
-        Self { max: max.max(64), head: Vec::new(), tail: Default::default(), total: 0, file }
+        Self {
+            max: max.max(64),
+            head: Vec::new(),
+            tail: Default::default(),
+            total: 0,
+            file,
+        }
     }
 
     pub fn push(&mut self, chunk: &[u8]) {
@@ -175,11 +188,25 @@ pub trait Environment: Send + Sync {
     /// Delete the VM so the next start rebuilds it from the recipe.
     async fn destroy(&self) -> Result<()>;
     /// Run a shell command. `cwd` is relative to the workspace files.
-    async fn exec(&self, command: &str, cwd: &str, timeout: Duration, cancel: &CancellationToken) -> Result<ExecOutput> {
-        self.exec_with(command, cwd, timeout, cancel, &OutputOpts::default()).await
+    async fn exec(
+        &self,
+        command: &str,
+        cwd: &str,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<ExecOutput> {
+        self.exec_with(command, cwd, timeout, cancel, &OutputOpts::default())
+            .await
     }
     /// [`exec`](Self::exec) with explicit output limits and saving.
-    async fn exec_with(&self, command: &str, cwd: &str, timeout: Duration, cancel: &CancellationToken, out: &OutputOpts) -> Result<ExecOutput>;
+    async fn exec_with(
+        &self,
+        command: &str,
+        cwd: &str,
+        timeout: Duration,
+        cancel: &CancellationToken,
+        out: &OutputOpts,
+    ) -> Result<ExecOutput>;
 }
 
 pub struct NoneEnv {
@@ -209,7 +236,14 @@ impl Environment for NoneEnv {
     async fn destroy(&self) -> Result<()> {
         Ok(())
     }
-    async fn exec_with(&self, _: &str, _: &str, _: Duration, _: &CancellationToken, _: &OutputOpts) -> Result<ExecOutput> {
+    async fn exec_with(
+        &self,
+        _: &str,
+        _: &str,
+        _: Duration,
+        _: &CancellationToken,
+        _: &OutputOpts,
+    ) -> Result<ExecOutput> {
         anyhow::bail!(
             "environment {:?} has no command execution (kind = none); use file tools, or ask for a VM environment",
             self.recipe.name
@@ -263,12 +297,16 @@ pub fn cap_output(bytes: &[u8], max: usize) -> String {
 
 pub(crate) fn which(bin: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|d| d.join(bin)).find(|p| is_executable(p))
+    std::env::split_paths(&path)
+        .map(|d| d.join(bin))
+        .find(|p| is_executable(p))
 }
 
 pub(crate) fn is_executable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    p.metadata().map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    p.metadata()
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
 }
 
 /// Total memory of this machine in GiB (0 if unknown).
@@ -286,7 +324,9 @@ pub fn host_memory_gib() -> f64 {
 /// Parse sizes like `8GiB`, `512MiB`, `4G` into GiB (float) for limactl.
 pub fn parse_gib(s: &str) -> Option<f64> {
     let s = s.trim();
-    let idx = s.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(s.len());
+    let idx = s
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(s.len());
     let n: f64 = s[..idx].parse().ok()?;
     let unit = s[idx..].trim().to_ascii_lowercase();
     Some(match unit.as_str() {

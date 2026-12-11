@@ -1,12 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import type {
-  CheckpointInfo,
-  KEvent,
-  LedgerItem,
-  LedgerKind,
-  LlmCall,
-} from "../types";
+import type { KEvent, LedgerItem, LedgerKind, LlmCall } from "../types";
 
 const KINDS: { kind: LedgerKind; label: string }[] = [
   { kind: "requirement", label: "Requirements" },
@@ -168,118 +162,6 @@ export function Ledger({ wsId, version }: { wsId: string; version: number }) {
   );
 }
 
-function size(n: number) {
-  return n > 1 << 20
-    ? `${(n / (1 << 20)).toFixed(1)} MB`
-    : `${Math.max(1, Math.round(n / 1024))} KB`;
-}
-
-/** Checkpoints of the workspace files, and rewind. */
-export function History({
-  wsId,
-  version,
-  running,
-}: {
-  wsId: string;
-  version: number;
-  running: boolean;
-}) {
-  const [list, setList] = useState<CheckpointInfo[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const [conversation, setConversation] = useState(true);
-  const load = () =>
-    api
-      .get<{ checkpoints: CheckpointInfo[] }>(`/workspaces/${wsId}/checkpoints`)
-      .then((r) => setList(r.checkpoints));
-  useEffect(() => {
-    load();
-  }, [wsId, version]);
-  const act = async (f: () => Promise<unknown>) => {
-    setBusy(true);
-    setErr(null);
-    try {
-      await f();
-      await load();
-    } catch (e: any) {
-      setErr(e.message);
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="history">
-      <p className="muted small">
-        A checkpoint of the workspace files is taken before every agent run.
-        Rewinding restores the files exactly; it checkpoints the current state
-        first, so it can be undone. VM state is not included.
-      </p>
-      <div className="row-actions">
-        <button
-          className="btn ghost small"
-          disabled={busy}
-          onClick={() =>
-            act(() =>
-              api.post(`/workspaces/${wsId}/checkpoints`, { label: "" }),
-            )
-          }
-        >
-          Checkpoint now
-        </button>
-        <label className="check small">
-          <input
-            type="checkbox"
-            checked={conversation}
-            onChange={(e) => setConversation(e.target.checked)}
-          />{" "}
-          also rewind the conversation
-        </label>
-      </div>
-      {running && <p className="small warn-text">Stop the agent to rewind.</p>}
-      {err && <div className="error small">{err}</div>}
-      {list.map((c) => (
-        <div key={c.id} className="checkpoint">
-          <div>
-            <b>{c.label}</b>{" "}
-            {!c.auto && (
-              <span className="pill info">
-                {c.label.startsWith("Before rewinding")
-                  ? "undo point"
-                  : "manual"}
-              </span>
-            )}
-          </div>
-          <div className="muted small">
-            {new Date(c.created).toLocaleString()} · {c.files} file
-            {c.files === 1 ? "" : "s"} · {size(c.bytes)}
-            {c.skipped.length > 0 &&
-              ` · ${c.skipped.length} large file(s) not included`}
-          </div>
-          <button
-            className="link small"
-            disabled={busy || running}
-            onClick={() => {
-              if (
-                confirm(
-                  `Restore the files to “${c.label}”${conversation ? " and take the conversation back to that point" : ""}? The current state is checkpointed first.`,
-                )
-              )
-                act(() =>
-                  api.post(`/workspaces/${wsId}/checkpoints/${c.id}/rewind`, {
-                    conversation,
-                  }),
-                );
-            }}
-          >
-            Rewind here
-          </button>
-        </div>
-      ))}
-      {!list.length && <p className="muted small">No checkpoints yet.</p>}
-    </div>
-  );
-}
-
 interface Inspection {
   agent: string;
   engine: any;
@@ -323,10 +205,7 @@ export function Inspector({
   }, [wsId, calls]);
   if (err) return <div className="error small">{err}</div>;
   if (!d) return <div className="muted small">Loading…</div>;
-  if (
-    (d as any).backend === "claude_code" ||
-    (d as any).backend === "codex"
-  )
+  if ((d as any).backend === "claude_code" || (d as any).backend === "codex")
     return <ClaudeInspector d={d as any} wsId={wsId} />;
   const e = d.engine;
   const pct = Math.min(

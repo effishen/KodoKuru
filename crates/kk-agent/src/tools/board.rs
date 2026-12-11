@@ -9,7 +9,12 @@ use std::sync::Arc;
 use super::{opt_s, s, Tool, ToolCtx};
 
 pub fn tools() -> Vec<Arc<dyn Tool>> {
-    vec![Arc::new(UpdateChecklist), Arc::new(BoardList), Arc::new(BoardCreate), Arc::new(BoardUpdate)]
+    vec![
+        Arc::new(UpdateChecklist),
+        Arc::new(BoardList),
+        Arc::new(BoardCreate),
+        Arc::new(BoardUpdate),
+    ]
 }
 
 pub fn render_checklist(items: &[ChecklistItem]) -> String {
@@ -34,14 +39,26 @@ pub fn render_task(t: &Task, agents: &[AgentInfo]) -> String {
     let who = t
         .assignee
         .as_ref()
-        .map(|a| agents.iter().find(|x| &x.id == a).map(|x| x.name.clone()).unwrap_or(a.clone()))
+        .map(|a| {
+            agents
+                .iter()
+                .find(|x| &x.id == a)
+                .map(|x| x.name.clone())
+                .unwrap_or(a.clone())
+        })
         .unwrap_or_else(|| "unassigned".into());
     let mut s = format!("{} [{:?}] {} — {who}", t.id, t.status, t.title);
     if !t.acceptance.is_empty() {
-        s.push_str(&format!("\n  acceptance: {}", t.acceptance.replace('\n', "\n    ")));
+        s.push_str(&format!(
+            "\n  acceptance: {}",
+            t.acceptance.replace('\n', "\n    ")
+        ));
     }
     if let Some(n) = t.notes.last() {
-        s.push_str(&format!("\n  latest note: {}", kk_llm::truncate(&n.text, 300)));
+        s.push_str(&format!(
+            "\n  latest note: {}",
+            kk_llm::truncate(&n.text, 300)
+        ));
     }
     s
 }
@@ -70,12 +87,21 @@ impl Tool for UpdateChecklist {
         }})
     }
     async fn run(&self, ctx: &ToolCtx, a: Value) -> Result<String> {
-        let items: Vec<ChecklistItem> = serde_json::from_value(a.get("items").cloned().context("missing `items`")?)
-            .context("items must be [{content, status: pending|in_progress|completed}]")?;
+        let items: Vec<ChecklistItem> =
+            serde_json::from_value(a.get("items").cloned().context("missing `items`")?)
+                .context("items must be [{content, status: pending|in_progress|completed}]")?;
         validate_checklist(&items).map_err(|e| anyhow::anyhow!(e))?;
-        ctx.ws.emit(Some(&ctx.agent.id), EventKind::Checklist { items: items.clone() })?;
+        ctx.ws.emit(
+            Some(&ctx.agent.id),
+            EventKind::Checklist {
+                items: items.clone(),
+            },
+        )?;
         let open = open_items(&items).len();
-        Ok(format!("Checklist updated ({open} open):\n{}", render_checklist(&items)))
+        Ok(format!(
+            "Checklist updated ({open} open):\n{}",
+            render_checklist(&items)
+        ))
     }
 }
 
@@ -103,14 +129,22 @@ impl Tool for BoardList {
     async fn run(&self, ctx: &ToolCtx, a: Value) -> Result<String> {
         let agents = ctx.ws.agents()?;
         if let Some(id) = opt_s(&a, "task_id") {
-            let t = ctx.ws.store().task(id)?.with_context(|| format!("no task {id}"))?;
+            let t = ctx
+                .ws
+                .store()
+                .task(id)?
+                .with_context(|| format!("no task {id}"))?;
             let mut s = render_task(&t, &agents);
             if !t.description.is_empty() {
                 s.push_str(&format!("\n  description: {}", t.description));
             }
             for n in &t.notes {
                 let by = match &n.by {
-                    Sender::Agent { id } => agents.iter().find(|x| &x.id == id).map(|x| x.name.clone()).unwrap_or(id.clone()),
+                    Sender::Agent { id } => agents
+                        .iter()
+                        .find(|x| &x.id == id)
+                        .map(|x| x.name.clone())
+                        .unwrap_or(id.clone()),
                     Sender::User => "user".into(),
                     Sender::Harness => "KodoKuru".into(),
                 };
@@ -129,11 +163,21 @@ impl Tool for BoardList {
         if tasks.is_empty() {
             return Ok("No matching tasks.".into());
         }
-        Ok(tasks.iter().map(|t| render_task(t, &agents)).collect::<Vec<_>>().join("\n"))
+        Ok(tasks
+            .iter()
+            .map(|t| render_task(t, &agents))
+            .collect::<Vec<_>>()
+            .join("\n"))
     }
 }
 
-pub(crate) fn create_task(ctx: &ToolCtx, title: &str, description: &str, acceptance: &str, assignee: Option<String>) -> Result<Task> {
+pub(crate) fn create_task(
+    ctx: &ToolCtx,
+    title: &str,
+    description: &str,
+    acceptance: &str,
+    assignee: Option<String>,
+) -> Result<Task> {
     let t = Task {
         id: ctx.ws.store().next_task_id()?,
         title: title.trim().to_string(),
@@ -149,7 +193,8 @@ pub(crate) fn create_task(ctx: &ToolCtx, title: &str, description: &str, accepta
     if t.title.is_empty() {
         bail!("task needs a title");
     }
-    ctx.ws.emit(None, EventKind::TaskUpsert { task: t.clone() })?;
+    ctx.ws
+        .emit(None, EventKind::TaskUpsert { task: t.clone() })?;
     Ok(t)
 }
 
@@ -163,7 +208,8 @@ impl Tool for BoardCreate {
         "tasks"
     }
     fn description(&self) -> String {
-        "Add a task to the workspace task list, for work that spans more than this conversation.".into()
+        "Add a task to the workspace task list, for work that spans more than this conversation."
+            .into()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "required": ["title"], "properties": {
@@ -205,15 +251,24 @@ impl Tool for BoardUpdate {
     }
     async fn run(&self, ctx: &ToolCtx, a: Value) -> Result<String> {
         let id = s(&a, "task_id")?;
-        let mut t = ctx.ws.store().task(id)?.with_context(|| format!("no task {id}"))?;
+        let mut t = ctx
+            .ws
+            .store()
+            .task(id)?
+            .with_context(|| format!("no task {id}"))?;
         if let Some(st) = opt_s(&a, "status") {
             t.status = TaskStatus::parse(st).with_context(|| format!("unknown status {st:?}"))?;
         }
         if let Some(n) = opt_s(&a, "note") {
-            t.notes.push(TaskNote { by: Sender::agent(&ctx.agent.id), text: n.to_string(), at: now() });
+            t.notes.push(TaskNote {
+                by: Sender::agent(&ctx.agent.id),
+                text: n.to_string(),
+                at: now(),
+            });
         }
         t.updated_at = now();
-        ctx.ws.emit(None, EventKind::TaskUpsert { task: t.clone() })?;
+        ctx.ws
+            .emit(None, EventKind::TaskUpsert { task: t.clone() })?;
         Ok(format!("{} is now {:?}", t.id, t.status))
     }
 }

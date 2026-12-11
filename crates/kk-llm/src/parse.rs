@@ -63,7 +63,11 @@ impl ThinkSplitter {
             out.push(Piece::Reasoning(s));
         } else {
             // Drop leading whitespace right after a think block.
-            let s = if !self.seen_any { s.trim_start().to_string() } else { s };
+            let s = if !self.seen_any {
+                s.trim_start().to_string()
+            } else {
+                s
+            };
             if !s.is_empty() {
                 self.seen_any = true;
                 out.push(Piece::Text(s));
@@ -87,20 +91,34 @@ fn partial_suffix(buf: &str, tag: &str) -> usize {
 /// Returns the remaining text and the calls.
 pub fn extract_text_tool_calls(content: &str) -> (String, Vec<ToolCall>) {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| regex::Regex::new(r"(?s)<tool_call>\s*(.*?)\s*(?:</tool_call>|$)").unwrap());
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r"(?s)<tool_call>\s*(.*?)\s*(?:</tool_call>|$)").unwrap()
+    });
     let mut calls = Vec::new();
     for (i, cap) in re.captures_iter(content).enumerate() {
         let body = strip_fences(cap.get(1).unwrap().as_str());
-        let Some(v) = repair_json(body).and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) else {
+        let Some(v) =
+            repair_json(body).and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        else {
             continue;
         };
-        let Some(name) = v.get("name").and_then(|n| n.as_str()) else { continue };
-        let args = v.get("arguments").or_else(|| v.get("parameters")).cloned().unwrap_or(serde_json::json!({}));
+        let Some(name) = v.get("name").and_then(|n| n.as_str()) else {
+            continue;
+        };
+        let args = v
+            .get("arguments")
+            .or_else(|| v.get("parameters"))
+            .cloned()
+            .unwrap_or(serde_json::json!({}));
         let args = match args {
             serde_json::Value::String(s) => s,
             other => other.to_string(),
         };
-        calls.push(ToolCall { id: format!("call_text_{i}"), name: name.to_string(), arguments: args });
+        calls.push(ToolCall {
+            id: format!("call_text_{i}"),
+            name: name.to_string(),
+            arguments: args,
+        });
     }
     if calls.is_empty() {
         return (content.to_string(), calls);
@@ -110,7 +128,10 @@ pub fn extract_text_tool_calls(content: &str) -> (String, Vec<ToolCall>) {
 
 fn strip_fences(s: &str) -> &str {
     let s = s.trim();
-    let s = s.strip_prefix("```json").or_else(|| s.strip_prefix("```")).unwrap_or(s);
+    let s = s
+        .strip_prefix("```json")
+        .or_else(|| s.strip_prefix("```"))
+        .unwrap_or(s);
     s.strip_suffix("```").unwrap_or(s).trim()
 }
 
@@ -173,7 +194,9 @@ pub fn repair_json(input: &str) -> Option<String> {
     while let Some(c) = stack.pop() {
         out.push(c);
     }
-    serde_json::from_str::<serde_json::Value>(&out).ok().map(|_| out)
+    serde_json::from_str::<serde_json::Value>(&out)
+        .ok()
+        .map(|_| out)
 }
 
 #[cfg(test)]

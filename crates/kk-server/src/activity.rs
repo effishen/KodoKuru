@@ -39,20 +39,49 @@ pub async fn snapshot(rt: &Arc<Runtime>, evals_running: bool) -> Activity {
         let Ok(list) = ws.agents() else { continue };
         let settings = ws.settings();
         for a in list {
-            let state = ws.store().run_state(&a.id).ok().flatten().unwrap_or(RunState::Idle);
+            let state = ws
+                .store()
+                .run_state(&a.id)
+                .ok()
+                .flatten()
+                .unwrap_or(RunState::Idle);
             let (state, detail) = match state {
                 // Nothing runs while locked: it continues after login.
-                RunState::Running | RunState::WaitingEngine { .. } if locked => ("locked", String::new()),
+                RunState::Running | RunState::WaitingEngine { .. } if locked => {
+                    ("locked", String::new())
+                }
                 RunState::Running => ("working", String::new()),
                 RunState::WaitingEngine { reason, .. } => ("waiting_engine", reason),
-                RunState::WaitingApproval => ("waiting_approval", ws.pending_approvals().first().and_then(|p| p["summary"].as_str().map(str::to_string)).unwrap_or_default()),
+                RunState::WaitingApproval => (
+                    "waiting_approval",
+                    ws.pending_approvals()
+                        .first()
+                        .and_then(|p| p["summary"].as_str().map(str::to_string))
+                        .unwrap_or_default(),
+                ),
                 RunState::Locked => ("locked", String::new()),
                 RunState::Paused { reason } => ("paused", reason),
                 RunState::Idle | RunState::Stopped | RunState::Error { .. } => continue,
             };
-            let choice = a.engine.clone().or_else(|| if a.is_main() { None } else { settings.helper_engine.clone() });
-            let engine = rt.chat_engine(&settings, choice.as_deref()).await.map(|e| e.id).unwrap_or_else(|_| "?".into());
-            agents.push(AgentActivity { workspace: ws.name(), agent: a.name.clone(), state: state.into(), engine, detail });
+            let choice = a.engine.clone().or_else(|| {
+                if a.is_main() {
+                    None
+                } else {
+                    settings.helper_engine.clone()
+                }
+            });
+            let engine = rt
+                .chat_engine(&settings, choice.as_deref())
+                .await
+                .map(|e| e.id)
+                .unwrap_or_else(|_| "?".into());
+            agents.push(AgentActivity {
+                workspace: ws.name(),
+                agent: a.name.clone(),
+                state: state.into(),
+                engine,
+                detail,
+            });
         }
     }
     Activity {
@@ -66,7 +95,10 @@ pub async fn snapshot(rt: &Arc<Runtime>, evals_running: bool) -> Activity {
 }
 
 /// Keep `run/activity.json` current until the process ends.
-pub fn spawn_writer(rt: Arc<Runtime>, evals: Arc<std::sync::Mutex<Option<tokio_util::sync::CancellationToken>>>) {
+pub fn spawn_writer(
+    rt: Arc<Runtime>,
+    evals: Arc<std::sync::Mutex<Option<tokio_util::sync::CancellationToken>>>,
+) {
     tokio::spawn(async move {
         let path = rt.home.run_dir().join("activity.json");
         let mut last: Option<Activity> = None;
@@ -74,7 +106,15 @@ pub fn spawn_writer(rt: Arc<Runtime>, evals: Arc<std::sync::Mutex<Option<tokio_u
         loop {
             let running = evals.lock().unwrap().is_some();
             let mut a = snapshot(&rt, running).await;
-            let same = last.as_ref().is_some_and(|l| Activity { updated: None, ..l.clone() } == Activity { updated: None, ..a.clone() });
+            let same = last.as_ref().is_some_and(|l| {
+                Activity {
+                    updated: None,
+                    ..l.clone()
+                } == Activity {
+                    updated: None,
+                    ..a.clone()
+                }
+            });
             // Rewrite on change, and every 30 s so readers can tell it's live.
             if !same || written.elapsed() > Duration::from_secs(30) {
                 a.updated = Some(chrono::Utc::now());

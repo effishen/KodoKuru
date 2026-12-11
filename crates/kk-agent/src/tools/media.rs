@@ -16,8 +16,16 @@ pub fn tools() -> Vec<Arc<dyn Tool>> {
 async fn pick(ctx: &ToolCtx, kind: EngineKind, wanted: Option<&str>) -> Result<EngineConfig> {
     let engines = engines_of_kind(ctx, kind).await;
     match wanted {
-        Some(w) => engines.into_iter().find(|e| e.id == w).with_context(|| format!("engine {w:?} is not available in this workspace")),
-        None => engines.into_iter().next().with_context(|| format!("no {} engine is configured or allowed in this workspace", kind.as_str())),
+        Some(w) => engines
+            .into_iter()
+            .find(|e| e.id == w)
+            .with_context(|| format!("engine {w:?} is not available in this workspace")),
+        None => engines.into_iter().next().with_context(|| {
+            format!(
+                "no {} engine is configured or allowed in this workspace",
+                kind.as_str()
+            )
+        }),
     }
 }
 
@@ -61,7 +69,11 @@ impl Tool for TextToSpeech {
     }
     async fn approval(&self, ctx: &ToolCtx, a: &Value) -> Option<String> {
         let e = pick(ctx, EngineKind::Tts, opt_s(a, "engine")).await.ok()?;
-        let chars = a.get("text").and_then(|t| t.as_str()).map(|t| t.chars().count()).unwrap_or(0);
+        let chars = a
+            .get("text")
+            .and_then(|t| t.as_str())
+            .map(|t| t.chars().count())
+            .unwrap_or(0);
         paid_approval(ctx, &e, format!("{chars} characters of speech"))
     }
     async fn run(&self, ctx: &ToolCtx, a: Value) -> Result<String> {
@@ -70,10 +82,19 @@ impl Tool for TextToSpeech {
         if text.trim().is_empty() {
             bail!("text is empty");
         }
-        let voice = opt_s(&a, "voice").map(str::to_string).or(e.voice.clone()).unwrap_or_else(|| "alloy".into());
+        let voice = opt_s(&a, "voice")
+            .map(str::to_string)
+            .or(e.voice.clone())
+            .unwrap_or_else(|| "alloy".into());
         let format = opt_s(&a, "format").unwrap_or("mp3");
         let key = ctx.ws.rt.resolve_key(&e.api_key).await?;
-        let bytes = ctx.ws.rt.client.tts(&e, key.as_deref(), text, &voice, format).await.map_err(|err| anyhow::anyhow!("{err}"))?;
+        let bytes = ctx
+            .ws
+            .rt
+            .client
+            .tts(&e, key.as_deref(), text, &voice, format)
+            .await
+            .map_err(|err| anyhow::anyhow!("{err}"))?;
         write_output(ctx, s(&a, "output_path")?, &bytes)
     }
 }
@@ -102,7 +123,9 @@ impl Tool for GenerateImage {
         !engines_of_kind(ctx, EngineKind::Image).await.is_empty()
     }
     async fn approval(&self, ctx: &ToolCtx, a: &Value) -> Option<String> {
-        let e = pick(ctx, EngineKind::Image, opt_s(a, "engine")).await.ok()?;
+        let e = pick(ctx, EngineKind::Image, opt_s(a, "engine"))
+            .await
+            .ok()?;
         paid_approval(ctx, &e, "1 image".into())
     }
     async fn run(&self, ctx: &ToolCtx, a: Value) -> Result<String> {
@@ -112,7 +135,12 @@ impl Tool for GenerateImage {
             .ws
             .rt
             .client
-            .image(&e, key.as_deref(), s(&a, "prompt")?, opt_s(&a, "size").unwrap_or("1024x1024"))
+            .image(
+                &e,
+                key.as_deref(),
+                s(&a, "prompt")?,
+                opt_s(&a, "size").unwrap_or("1024x1024"),
+            )
             .await
             .map_err(|err| anyhow::anyhow!("{err}"))?;
         write_output(ctx, s(&a, "output_path")?, &bytes)

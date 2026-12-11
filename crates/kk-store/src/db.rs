@@ -30,18 +30,31 @@ CREATE TABLE IF NOT EXISTS world_state (key TEXT PRIMARY KEY, value TEXT NOT NUL
 CREATE TABLE IF NOT EXISTS run_states (agent_id TEXT PRIMARY KEY, data TEXT NOT NULL);
 "#;
 
-fn row_to_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, String, Option<String>, String, String)> {
-    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+fn row_to_event(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<(i64, String, Option<String>, String, String)> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+    ))
 }
 
 fn decode(raw: (i64, String, Option<String>, String, String)) -> Result<Event> {
     let (seq, ts, agent_id, vis, data) = raw;
-    let kind: EventKind = serde_json::from_str(&data).with_context(|| format!("decode event {seq}"))?;
+    let kind: EventKind =
+        serde_json::from_str(&data).with_context(|| format!("decode event {seq}"))?;
     Ok(Event {
         seq,
         ts: chrono::DateTime::parse_from_rfc3339(&ts)?.with_timezone(&chrono::Utc),
         agent_id,
-        visibility: if vis == "internal" { Visibility::Internal } else { Visibility::Public },
+        visibility: if vis == "internal" {
+            Visibility::Internal
+        } else {
+            Visibility::Public
+        },
         kind,
     })
 }
@@ -60,8 +73,11 @@ impl Store {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA)?;
-        let version: Option<String> =
-            conn.query_row("SELECT value FROM meta WHERE key='schema'", [], |r| r.get(0)).optional()?;
+        let version: Option<String> = conn
+            .query_row("SELECT value FROM meta WHERE key='schema'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
         match version.as_deref().map(str::parse::<u32>) {
             None => {
                 conn.execute(
@@ -75,7 +91,9 @@ impl Store {
             Some(Ok(_)) => {}
             Some(Err(e)) => anyhow::bail!("bad schema version: {e}"),
         }
-        Ok(Store { conn: Mutex::new(conn) })
+        Ok(Store {
+            conn: Mutex::new(conn),
+        })
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -140,11 +158,19 @@ impl Store {
             _ => {}
         }
         tx.commit()?;
-        Ok(Event { seq, ts, agent_id: ev.agent_id, visibility: ev.visibility, kind: ev.kind })
+        Ok(Event {
+            seq,
+            ts,
+            agent_id: ev.agent_id,
+            visibility: ev.visibility,
+            kind: ev.kind,
+        })
     }
 
     pub fn last_seq(&self) -> Result<i64> {
-        Ok(self.conn().query_row("SELECT COALESCE(MAX(seq),0) FROM events", [], |r| r.get(0))?)
+        Ok(self
+            .conn()
+            .query_row("SELECT COALESCE(MAX(seq),0) FROM events", [], |r| r.get(0))?)
     }
 
     /// Events after `seq`, oldest first, at most `limit`.
@@ -174,7 +200,10 @@ impl Store {
                 by_id.insert(entry.id.clone(), entry);
             }
         }
-        Ok(order.into_iter().filter_map(|id| by_id.remove(&id)).collect())
+        Ok(order
+            .into_iter()
+            .filter_map(|id| by_id.remove(&id))
+            .collect())
     }
 
     /// Ranges (exclusive) hidden from agents by conversation rewinds.
@@ -185,7 +214,12 @@ impl Store {
         let mut out = Vec::new();
         for r in rows {
             let e = decode(r?)?;
-            if let EventKind::Rewind { to_seq, conversation: true, .. } = e.kind {
+            if let EventKind::Rewind {
+                to_seq,
+                conversation: true,
+                ..
+            } = e.kind
+            {
                 out.push((to_seq, e.seq));
             }
         }
@@ -195,7 +229,8 @@ impl Store {
     /// One event by its sequence number.
     pub fn event(&self, seq: i64) -> Result<Option<Event>> {
         let conn = self.conn();
-        let mut st = conn.prepare("SELECT seq, ts, agent_id, visibility, data FROM events WHERE seq = ?1")?;
+        let mut st =
+            conn.prepare("SELECT seq, ts, agent_id, visibility, data FROM events WHERE seq = ?1")?;
         let mut rows = st.query_map(params![seq], row_to_event)?;
         rows.next().map(|r| decode(r?)).transpose()
     }
@@ -232,7 +267,9 @@ impl Store {
     pub fn agent(&self, id: &str) -> Result<Option<AgentInfo>> {
         let s: Option<String> = self
             .conn()
-            .query_row("SELECT data FROM agents WHERE id=?1", params![id], |r| r.get(0))
+            .query_row("SELECT data FROM agents WHERE id=?1", params![id], |r| {
+                r.get(0)
+            })
             .optional()?;
         s.map(|s| Ok(serde_json::from_str(&s)?)).transpose()
     }
@@ -247,28 +284,42 @@ impl Store {
     pub fn task(&self, id: &str) -> Result<Option<Task>> {
         let s: Option<String> = self
             .conn()
-            .query_row("SELECT data FROM tasks WHERE id=?1", params![id], |r| r.get(0))
+            .query_row("SELECT data FROM tasks WHERE id=?1", params![id], |r| {
+                r.get(0)
+            })
             .optional()?;
         s.map(|s| Ok(serde_json::from_str(&s)?)).transpose()
     }
 
     pub fn next_task_id(&self) -> Result<String> {
-        let n: i64 = self.conn().query_row("SELECT COALESCE(MAX(num),0)+1 FROM tasks", [], |r| r.get(0))?;
+        let n: i64 =
+            self.conn()
+                .query_row("SELECT COALESCE(MAX(num),0)+1 FROM tasks", [], |r| r.get(0))?;
         Ok(format!("T-{n}"))
     }
 
     pub fn checklist(&self, agent_id: &str) -> Result<Vec<ChecklistItem>> {
         let s: Option<String> = self
             .conn()
-            .query_row("SELECT data FROM checklists WHERE agent_id=?1", params![agent_id], |r| r.get(0))
+            .query_row(
+                "SELECT data FROM checklists WHERE agent_id=?1",
+                params![agent_id],
+                |r| r.get(0),
+            )
             .optional()?;
-        Ok(s.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default())
+        Ok(s.map(|s| serde_json::from_str(&s))
+            .transpose()?
+            .unwrap_or_default())
     }
 
     pub fn run_state(&self, agent_id: &str) -> Result<Option<RunState>> {
         let s: Option<String> = self
             .conn()
-            .query_row("SELECT data FROM run_states WHERE agent_id=?1", params![agent_id], |r| r.get(0))
+            .query_row(
+                "SELECT data FROM run_states WHERE agent_id=?1",
+                params![agent_id],
+                |r| r.get(0),
+            )
             .optional()?;
         s.map(|s| Ok(serde_json::from_str(&s)?)).transpose()
     }
@@ -276,9 +327,19 @@ impl Store {
     /// World-state entries whose key starts with `prefix` (empty = all).
     pub fn state(&self, prefix: &str) -> Result<Vec<(String, serde_json::Value)>> {
         let conn = self.conn();
-        let mut st = conn.prepare("SELECT key, value FROM world_state WHERE key LIKE ?1 ESCAPE '\\' ORDER BY key")?;
-        let pat = format!("{}%", prefix.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-        let rows = st.query_map(params![pat], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut st = conn.prepare(
+            "SELECT key, value FROM world_state WHERE key LIKE ?1 ESCAPE '\\' ORDER BY key",
+        )?;
+        let pat = format!(
+            "{}%",
+            prefix
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        );
+        let rows = st.query_map(params![pat], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
         rows.map(|r| {
             let (k, v) = r?;
             Ok((k, serde_json::from_str(&v)?))
@@ -293,26 +354,37 @@ impl Store {
             "SELECT json_extract(data, '$.skill') AS s, COUNT(*), MAX(ts) FROM events \
              WHERE type = 'skill_loaded' GROUP BY s",
         )?;
-        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64, r.get::<_, String>(2)?)))?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)? as u64,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn meta_get(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn()
-            .query_row("SELECT value FROM meta WHERE key=?1", params![key], |r| r.get(0))
+            .query_row("SELECT value FROM meta WHERE key=?1", params![key], |r| {
+                r.get(0)
+            })
             .optional()?)
     }
 
     pub fn meta_set(&self, key: &str, value: &str) -> Result<()> {
-        self.conn()
-            .execute("INSERT OR REPLACE INTO meta(key,value) VALUES (?1,?2)", params![key, value])?;
+        self.conn().execute(
+            "INSERT OR REPLACE INTO meta(key,value) VALUES (?1,?2)",
+            params![key, value],
+        )?;
         Ok(())
     }
 
     /// Flush the WAL into the main database file (used before migration copies).
     pub fn checkpoint(&self) -> Result<()> {
-        self.conn().execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        self.conn()
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(())
     }
 }
@@ -336,28 +408,69 @@ mod tests {
             created_by: Sender::User,
             read_only: false,
         };
-        s.append(NewEvent::new(Some("a-1"), EventKind::AgentCreated { agent: agent.clone() })).unwrap();
         s.append(NewEvent::new(
             Some("a-1"),
-            EventKind::Checklist { items: vec![ChecklistItem { content: "x".into(), status: ChecklistStatus::Pending }] },
+            EventKind::AgentCreated {
+                agent: agent.clone(),
+            },
         ))
         .unwrap();
-        s.append(NewEvent::new(None, EventKind::StateSet { key: "hero.hp".into(), value: serde_json::json!(10) }))
-            .unwrap();
-        s.append(NewEvent::new(None, EventKind::StateSet { key: "hero_x".into(), value: serde_json::json!(1) }))
-            .unwrap();
+        s.append(NewEvent::new(
+            Some("a-1"),
+            EventKind::Checklist {
+                items: vec![ChecklistItem {
+                    content: "x".into(),
+                    status: ChecklistStatus::Pending,
+                }],
+            },
+        ))
+        .unwrap();
+        s.append(NewEvent::new(
+            None,
+            EventKind::StateSet {
+                key: "hero.hp".into(),
+                value: serde_json::json!(10),
+            },
+        ))
+        .unwrap();
+        s.append(NewEvent::new(
+            None,
+            EventKind::StateSet {
+                key: "hero_x".into(),
+                value: serde_json::json!(1),
+            },
+        ))
+        .unwrap();
         assert_eq!(s.agents().unwrap(), vec![agent]);
         assert_eq!(s.checklist("a-1").unwrap().len(), 1);
         // `_` in the prefix must not act as a wildcard.
         assert_eq!(s.state("hero.").unwrap().len(), 1);
-        s.append(NewEvent::new(None, EventKind::StateSet { key: "hero.hp".into(), value: serde_json::Value::Null }))
-            .unwrap();
+        s.append(NewEvent::new(
+            None,
+            EventKind::StateSet {
+                key: "hero.hp".into(),
+                value: serde_json::Value::Null,
+            },
+        ))
+        .unwrap();
         assert_eq!(s.state("hero.").unwrap().len(), 0);
         assert_eq!(s.events_after(0, 100).unwrap().len(), 5);
         assert_eq!(s.agent_events("a-1", 0).unwrap().len(), 2);
         assert_eq!(s.next_task_id().unwrap(), "T-1");
-        s.append(NewEvent::new(Some("a-1"), EventKind::SkillLoaded { skill: "debugging".into() })).unwrap();
-        s.append(NewEvent::new(Some("a-1"), EventKind::SkillLoaded { skill: "debugging".into() })).unwrap();
+        s.append(NewEvent::new(
+            Some("a-1"),
+            EventKind::SkillLoaded {
+                skill: "debugging".into(),
+            },
+        ))
+        .unwrap();
+        s.append(NewEvent::new(
+            Some("a-1"),
+            EventKind::SkillLoaded {
+                skill: "debugging".into(),
+            },
+        ))
+        .unwrap();
         let u = s.skill_usage().unwrap();
         assert_eq!((u[0].0.as_str(), u[0].1), ("debugging", 2));
     }

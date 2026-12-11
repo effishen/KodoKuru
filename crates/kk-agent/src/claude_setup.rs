@@ -44,9 +44,20 @@ pub fn platform_package() -> Result<String> {
         "aarch64" => "arm64",
         a => bail!("Claude Code is not published for {a}"),
     };
-    anyhow::ensure!(std::env::consts::OS == "linux", "KodoKuru installs Claude Code on Linux only");
-    let musl = std::fs::read_dir("/lib").map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("ld-musl"))).unwrap_or(false);
-    Ok(format!("@anthropic-ai/claude-code-linux-{arch}{}", if musl { "-musl" } else { "" }))
+    anyhow::ensure!(
+        std::env::consts::OS == "linux",
+        "KodoKuru installs Claude Code on Linux only"
+    );
+    let musl = std::fs::read_dir("/lib")
+        .map(|d| {
+            d.flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with("ld-musl"))
+        })
+        .unwrap_or(false);
+    Ok(format!(
+        "@anthropic-ai/claude-code-linux-{arch}{}",
+        if musl { "-musl" } else { "" }
+    ))
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -75,29 +86,62 @@ pub struct Setup {
 
 /// The latest published version and its download (`channel`: latest or stable).
 pub async fn latest(http: &reqwest::Client, channel: &str) -> Result<(String, String, String)> {
-    anyhow::ensure!(matches!(channel, "latest" | "stable"), "channel must be latest or stable");
+    anyhow::ensure!(
+        matches!(channel, "latest" | "stable"),
+        "channel must be latest or stable"
+    );
     let pkg = platform_package()?;
     let url = format!("{REGISTRY}/{}/{channel}", pkg.replacen('/', "%2f", 1));
-    let meta: serde_json::Value = http.get(&url).send().await?.error_for_status()?.json().await.context("registry answer")?;
-    let version = meta["version"].as_str().context("no version in the registry answer")?.to_string();
-    let tarball = meta["dist"]["tarball"].as_str().context("no tarball")?.to_string();
-    let integrity = meta["dist"]["integrity"].as_str().context("no integrity hash")?.to_string();
-    anyhow::ensure!(tarball.starts_with(&format!("{REGISTRY}/")), "unexpected download location {tarball}");
-    anyhow::ensure!(integrity.starts_with("sha512-"), "unexpected integrity format");
+    let meta: serde_json::Value = http
+        .get(&url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await
+        .context("registry answer")?;
+    let version = meta["version"]
+        .as_str()
+        .context("no version in the registry answer")?
+        .to_string();
+    let tarball = meta["dist"]["tarball"]
+        .as_str()
+        .context("no tarball")?
+        .to_string();
+    let integrity = meta["dist"]["integrity"]
+        .as_str()
+        .context("no integrity hash")?
+        .to_string();
+    anyhow::ensure!(
+        tarball.starts_with(&format!("{REGISTRY}/")),
+        "unexpected download location {tarball}"
+    );
+    anyhow::ensure!(
+        integrity.starts_with("sha512-"),
+        "unexpected integrity format"
+    );
     Ok((version, tarball, integrity))
 }
 
 /// The latest published version (for "update available").
 pub async fn latest_version(channel: &str) -> Result<String> {
     kk_core::crypto::install();
-    let http = reqwest::Client::builder().timeout(Duration::from_secs(20)).build()?;
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()?;
     Ok(latest(&http, channel).await?.0)
 }
 
 /// Sign Claude Code out (`claude auth logout`).
 pub fn logout(home_root: &Path, engine: &EngineConfig) -> Result<()> {
-    let out = crate::claude::plain_command(home_root, engine)?.args(["auth", "logout"]).output()?;
-    anyhow::ensure!(out.status.success(), "sign-out failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+    let out = crate::claude::plain_command(home_root, engine)?
+        .args(["auth", "logout"])
+        .output()?;
+    anyhow::ensure!(
+        out.status.success(),
+        "sign-out failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
     Ok(())
 }
 
@@ -105,7 +149,10 @@ impl Setup {
     pub fn job(&self) -> InstallJob {
         let j = self.job.lock().unwrap().clone();
         if j.state.is_empty() {
-            InstallJob { state: "idle".into(), ..j }
+            InstallJob {
+                state: "idle".into(),
+                ..j
+            }
         } else {
             j
         }
@@ -120,7 +167,11 @@ impl Setup {
         {
             let mut j = self.job.lock().unwrap();
             anyhow::ensure!(j.state != "running", "an install is already running");
-            *j = InstallJob { state: "running".into(), message: "looking up the latest version".into(), ..Default::default() };
+            *j = InstallJob {
+                state: "running".into(),
+                message: "looking up the latest version".into(),
+                ..Default::default()
+            };
         }
         let me = self.clone();
         tokio::spawn(async move {
@@ -144,13 +195,20 @@ impl Setup {
         use futures::StreamExt;
         use sha2::{Digest, Sha512};
         kk_core::crypto::install();
-        let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(20)).timeout(Duration::from_secs(1800)).build()?;
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(1800))
+            .build()?;
         let (version, tarball, integrity) = latest(&http, channel).await?;
         anyhow::ensure!(valid_ident(&version), "unexpected version {version}");
-        let expected = base64::engine::general_purpose::STANDARD.decode(&integrity["sha512-".len()..]).context("integrity hash")?;
+        let expected = base64::engine::general_purpose::STANDARD
+            .decode(&integrity["sha512-".len()..])
+            .context("integrity hash")?;
         let dir = tools_dir(home_root);
         std::fs::create_dir_all(&dir)?;
-        if managed_program(home_root).is_some_and(|_| installed_version(home_root).as_deref() == Some(version.as_str())) {
+        if managed_program(home_root)
+            .is_some_and(|_| installed_version(home_root).as_deref() == Some(version.as_str()))
+        {
             return Ok(version);
         }
         self.set(|j| j.message = format!("downloading Claude Code {version}"));
@@ -205,9 +263,18 @@ impl Setup {
         .await??;
         let _ = std::fs::remove_file(&tmp);
         // It must run and report the version it claims to be.
-        let out = tokio::process::Command::new(staging.join("claude")).arg("--version").env_clear().env("PATH", "/usr/bin:/bin").output().await?;
+        let out = tokio::process::Command::new(staging.join("claude"))
+            .arg("--version")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .await?;
         let reported = String::from_utf8_lossy(&out.stdout);
-        anyhow::ensure!(reported.contains(&version), "the installed program reports {:?}, expected {version}", reported.trim());
+        anyhow::ensure!(
+            reported.contains(&version),
+            "the installed program reports {:?}, expected {version}",
+            reported.trim()
+        );
         let _ = std::fs::remove_dir_all(&dest);
         std::fs::rename(&staging, &dest)?;
         // Switch `current` atomically, keep the previous version for now.
@@ -219,7 +286,11 @@ impl Setup {
         std::fs::rename(&tmp_link, &link)?;
         for e in std::fs::read_dir(&dir)?.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            let keep = name == version || name == "current" || previous.as_ref().is_some_and(|p| p.as_os_str() == name.as_str());
+            let keep = name == version
+                || name == "current"
+                || previous
+                    .as_ref()
+                    .is_some_and(|p| p.as_os_str() == name.as_str());
             if !keep && e.path().is_dir() {
                 let _ = std::fs::remove_dir_all(e.path());
             }
@@ -228,22 +299,36 @@ impl Setup {
     }
 
     /// Start `claude auth login` and return Anthropic's sign-in link.
-    pub async fn start_login(&self, home_root: &Path, engine: &EngineConfig, console: bool) -> Result<String> {
+    pub async fn start_login(
+        &self,
+        home_root: &Path,
+        engine: &EngineConfig,
+        console: bool,
+    ) -> Result<String> {
         let mut slot = self.login.lock().await;
         if let Some(mut old) = slot.take() {
             let _ = old.child.kill().await;
         }
-        let mut cmd: tokio::process::Command = crate::claude::plain_command(home_root, engine)?.into();
-        cmd.args(["auth", "login", if console { "--console" } else { "--claudeai" }])
-            .env("BROWSER", "true") // no browser on this machine: just print the link
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+        let mut cmd: tokio::process::Command =
+            crate::claude::plain_command(home_root, engine)?.into();
+        cmd.args([
+            "auth",
+            "login",
+            if console { "--console" } else { "--claudeai" },
+        ])
+        .env("BROWSER", "true") // no browser on this machine: just print the link
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
         let mut child = cmd.spawn().context("starting `claude auth login`")?;
         let stdin = child.stdin.take().context("stdin")?;
         let output = Arc::new(Mutex::new(String::new()));
-        for mut r in [Box::new(child.stdout.take().context("stdout")?) as Box<dyn tokio::io::AsyncRead + Unpin + Send>, Box::new(child.stderr.take().context("stderr")?)] {
+        for mut r in [
+            Box::new(child.stdout.take().context("stdout")?)
+                as Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+            Box::new(child.stderr.take().context("stderr")?),
+        ] {
             let out = output.clone();
             tokio::spawn(async move {
                 let mut buf = [0u8; 4096];
@@ -251,7 +336,9 @@ impl Setup {
                     if n == 0 {
                         break;
                     }
-                    out.lock().unwrap().push_str(&String::from_utf8_lossy(&buf[..n]));
+                    out.lock()
+                        .unwrap()
+                        .push_str(&String::from_utf8_lossy(&buf[..n]));
                 }
             });
         }
@@ -262,15 +349,26 @@ impl Setup {
                 break;
             }
             if let Ok(Some(status)) = child.try_wait() {
-                bail!("`claude auth login` ended ({status}): {}", clean(&output.lock().unwrap()));
+                bail!(
+                    "`claude auth login` ended ({status}): {}",
+                    clean(&output.lock().unwrap())
+                );
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let Some(url) = url else {
             let _ = child.kill().await;
-            bail!("Claude Code did not show a sign-in link: {}", clean(&output.lock().unwrap()));
+            bail!(
+                "Claude Code did not show a sign-in link: {}",
+                clean(&output.lock().unwrap())
+            );
         };
-        *slot = Some(Login { child, stdin, output, url: url.clone() });
+        *slot = Some(Login {
+            child,
+            stdin,
+            output,
+            url: url.clone(),
+        });
         Ok(url)
     }
 
@@ -282,8 +380,16 @@ impl Setup {
     /// Pass the code to `claude auth login` and report how it ended.
     pub async fn finish_login(&self, code: &str) -> Result<String> {
         let code = code.trim();
-        anyhow::ensure!(!code.is_empty() && code.len() < 4096 && !code.contains(['\n', '\r']), "paste the code from the sign-in page (one line)");
-        let mut login = self.login.lock().await.take().context("no sign-in is in progress; start again")?;
+        anyhow::ensure!(
+            !code.is_empty() && code.len() < 4096 && !code.contains(['\n', '\r']),
+            "paste the code from the sign-in page (one line)"
+        );
+        let mut login = self
+            .login
+            .lock()
+            .await
+            .take()
+            .context("no sign-in is in progress; start again")?;
         let before = login.output.lock().unwrap().len();
         login.stdin.write_all(code.as_bytes()).await?;
         login.stdin.write_all(b"\n").await?;
@@ -298,7 +404,10 @@ impl Setup {
             Ok(Err(e)) => bail!("sign-in failed: {e}"),
             Err(_) => {
                 let _ = login.child.kill().await;
-                bail!("sign-in did not finish within 90 seconds: {}", clean(&after))
+                bail!(
+                    "sign-in did not finish within 90 seconds: {}",
+                    clean(&after)
+                )
             }
         }
     }
@@ -317,14 +426,23 @@ pub fn installed_version(home_root: &Path) -> Option<String> {
 }
 
 fn find_url(text: &str) -> Option<String> {
-    text.split_whitespace().find(|w| w.starts_with("https://") && w.contains("oauth")).map(|w| w.trim_end_matches(['.', ',', ')']).to_string())
+    text.split_whitespace()
+        .find(|w| w.starts_with("https://") && w.contains("oauth"))
+        .map(|w| w.trim_end_matches(['.', ',', ')']).to_string())
 }
 
 /// Output for the UI: printable text only, without links (the code is
 /// never echoed by `claude`, and nothing here is logged).
 fn clean(s: &str) -> String {
-    let t: String = s.chars().filter(|c| !c.is_control() || *c == '\n').collect();
-    let lines: Vec<&str> = t.lines().map(str::trim).filter(|l| !l.is_empty() && !l.contains("https://") && !l.starts_with("Paste code")).collect();
+    let t: String = s
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .collect();
+    let lines: Vec<&str> = t
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.contains("https://") && !l.starts_with("Paste code"))
+        .collect();
     kk_llm::truncate(&lines.join(" "), 400)
 }
 
@@ -335,10 +453,19 @@ mod tests {
     #[test]
     fn sign_in_link_and_messages() {
         let out = "Opening browser to sign in…\nIf the browser didn't open, visit:\nhttps://claude.ai/oauth/authorize?code=true&client_id=x\nPaste code here if prompted > ";
-        assert_eq!(find_url(out).as_deref(), Some("https://claude.ai/oauth/authorize?code=true&client_id=x"));
+        assert_eq!(
+            find_url(out).as_deref(),
+            Some("https://claude.ai/oauth/authorize?code=true&client_id=x")
+        );
         assert_eq!(find_url("Opening browser"), None);
-        assert_eq!(clean("Paste code here if prompted > \nLogin successful.\n"), "Login successful.");
-        assert_eq!(clean("Couldn't log in: getaddrinfo ENOTFOUND platform.claude.com\n"), "Couldn't log in: getaddrinfo ENOTFOUND platform.claude.com");
+        assert_eq!(
+            clean("Paste code here if prompted > \nLogin successful.\n"),
+            "Login successful."
+        );
+        assert_eq!(
+            clean("Couldn't log in: getaddrinfo ENOTFOUND platform.claude.com\n"),
+            "Couldn't log in: getaddrinfo ENOTFOUND platform.claude.com"
+        );
     }
 
     /// Downloads ~100 MB from the npm registry: run with `--ignored`.
@@ -347,8 +474,13 @@ mod tests {
     async fn installs_the_real_package_verified() {
         let d = tempfile::tempdir().unwrap();
         let s = Arc::new(Setup::default());
-        s.start_install(d.path().to_path_buf(), "latest".into()).unwrap();
-        assert!(s.start_install(d.path().to_path_buf(), "latest".into()).is_err(), "one install at a time");
+        s.start_install(d.path().to_path_buf(), "latest".into())
+            .unwrap();
+        assert!(
+            s.start_install(d.path().to_path_buf(), "latest".into())
+                .is_err(),
+            "one install at a time"
+        );
         for _ in 0..1800 {
             if s.job().state != "running" {
                 break;
@@ -360,10 +492,14 @@ mod tests {
         assert!(j.total_bytes > 0 && j.done_bytes == j.total_bytes);
         let p = managed_program(d.path()).expect("installed");
         assert_eq!(installed_version(d.path()), j.version);
-        let out = std::process::Command::new(&p).arg("--version").output().unwrap();
+        let out = std::process::Command::new(&p)
+            .arg("--version")
+            .output()
+            .unwrap();
         assert!(String::from_utf8_lossy(&out.stdout).contains(j.version.as_deref().unwrap()));
         // A second install of the same version is a no-op.
-        s.start_install(d.path().to_path_buf(), "latest".into()).unwrap();
+        s.start_install(d.path().to_path_buf(), "latest".into())
+            .unwrap();
         for _ in 0..100 {
             if s.job().state != "running" {
                 break;
@@ -378,26 +514,49 @@ mod tests {
     /// reported without echoing the code. (Nothing can actually sign in.)
     #[tokio::test]
     async fn browser_sign_in_relays_link_and_code() {
-        let Some(_) = std::env::var_os("PATH").filter(|p| std::env::split_paths(p).any(|d| d.join("claude").is_file())) else {
+        let Some(_) = std::env::var_os("PATH")
+            .filter(|p| std::env::split_paths(p).any(|d| d.join("claude").is_file()))
+        else {
             eprintln!("skipped: no claude on PATH");
             return;
         };
         let d = tempfile::tempdir().unwrap();
-        let engine: EngineConfig = toml::from_str("id = \"claude\"\nbackend = \"claude_code\"").unwrap();
+        let engine: EngineConfig =
+            toml::from_str("id = \"claude\"\nbackend = \"claude_code\"").unwrap();
         let s = Setup::default();
         let url = s.start_login(d.path(), &engine, false).await.unwrap();
-        assert!(url.starts_with("https://") && url.contains("oauth"), "{url}");
+        assert!(
+            url.starts_with("https://") && url.contains("oauth"),
+            "{url}"
+        );
         assert_eq!(s.pending_login().await.as_deref(), Some(url.as_str()));
-        assert!(s.finish_login("two\nlines").await.is_err(), "codes are one line");
+        assert!(
+            s.finish_login("two\nlines").await.is_err(),
+            "codes are one line"
+        );
         // The bad input didn't consume the session.
         let s2 = Setup::default();
         let url2 = s2.start_login(d.path(), &engine, false).await.unwrap();
-        let err = s2.finish_login("MADE-UP-CODE-42").await.unwrap_err().to_string();
-        assert!(err.starts_with("sign-in failed") || err.contains("did not finish"), "{err}");
-        assert!(!err.contains("MADE-UP-CODE-42"), "the code is not echoed: {err}");
+        let err = s2
+            .finish_login("MADE-UP-CODE-42")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with("sign-in failed") || err.contains("did not finish"),
+            "{err}"
+        );
+        assert!(
+            !err.contains("MADE-UP-CODE-42"),
+            "the code is not echoed: {err}"
+        );
         assert!(!err.contains(&url2), "no link in messages");
         assert!(s2.pending_login().await.is_none());
-        assert!(!d.path().join("claude-code").join(".credentials.json").exists());
+        assert!(!d
+            .path()
+            .join("claude-code")
+            .join(".credentials.json")
+            .exists());
     }
 
     #[test]

@@ -28,14 +28,22 @@ pub struct WorkspaceDir {
 
 impl std::fmt::Debug for WorkspaceDir {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WorkspaceDir").field("root", &self.root).field("id", &self.manifest.id).finish()
+        f.debug_struct("WorkspaceDir")
+            .field("root", &self.root)
+            .field("id", &self.manifest.id)
+            .finish()
     }
 }
 
 impl WorkspaceDir {
     /// Create a new workspace folder from a template. Skills named by the
     /// template are copied in so the workspace works without the library.
-    pub fn create(parent: &Path, name: &str, template: &Template, skills: &[Skill]) -> Result<WorkspaceDir> {
+    pub fn create(
+        parent: &Path,
+        name: &str,
+        template: &Template,
+        skills: &[Skill],
+    ) -> Result<WorkspaceDir> {
         let mut slug = slugify(name);
         let mut root = parent.join(&slug);
         let mut n = 2;
@@ -44,7 +52,14 @@ impl WorkspaceDir {
             root = parent.join(&slug);
             n += 1;
         }
-        for d in ["files", "inputs", "outputs", "skills", "envs", "attachments"] {
+        for d in [
+            "files",
+            "inputs",
+            "outputs",
+            "skills",
+            "envs",
+            "attachments",
+        ] {
             std::fs::create_dir_all(root.join(d))?;
         }
         let manifest = WorkspaceManifest {
@@ -61,7 +76,10 @@ impl WorkspaceDir {
         };
         fsutil::write_toml(&root.join("workspace.toml"), &manifest)?;
         for name in &template.skills {
-            let s = skills.iter().find(|s| &s.name == name).with_context(|| format!("template needs unknown skill {name:?}"))?;
+            let s = skills
+                .iter()
+                .find(|s| &s.name == name)
+                .with_context(|| format!("template needs unknown skill {name:?}"))?;
             kk_home::save_skill_to(&root.join("skills"), s)?;
         }
         for env in &template.environments {
@@ -72,19 +90,39 @@ impl WorkspaceDir {
     }
 
     pub fn open(root: &Path) -> Result<WorkspaceDir> {
-        let root = root.canonicalize().with_context(|| format!("workspace {}", root.display()))?;
+        let root = root
+            .canonicalize()
+            .with_context(|| format!("workspace {}", root.display()))?;
         let lock = kk_home::try_lock(&root.join(".lock"))?.with_context(|| {
-            format!("workspace {} is already open (by this or another KodoKuru)", root.display())
+            format!(
+                "workspace {} is already open (by this or another KodoKuru)",
+                root.display()
+            )
         })?;
         let manifest: WorkspaceManifest = fsutil::read_toml(&root.join("workspace.toml"))?;
         if manifest.schema_version > WORKSPACE_SCHEMA_VERSION {
-            bail!("workspace {} was written by a newer KodoKuru", manifest.name);
+            bail!(
+                "workspace {} was written by a newer KodoKuru",
+                manifest.name
+            );
         }
-        for d in ["files", "inputs", "outputs", "skills", "envs", "attachments"] {
+        for d in [
+            "files",
+            "inputs",
+            "outputs",
+            "skills",
+            "envs",
+            "attachments",
+        ] {
             std::fs::create_dir_all(root.join(d))?;
         }
         let store = Store::open(&root.join("kodokuru.db"))?;
-        Ok(WorkspaceDir { root, manifest, store, _lock: lock })
+        Ok(WorkspaceDir {
+            root,
+            manifest,
+            store,
+            _lock: lock,
+        })
     }
 
     pub fn is_workspace(path: &Path) -> bool {
@@ -106,12 +144,20 @@ impl WorkspaceDir {
     }
     /// Keep `outputs/` bounded: the newest 300 files and at most 2 GiB.
     pub fn prune_outputs(&self) {
-        let Ok(rd) = std::fs::read_dir(self.outputs_dir()) else { return };
+        let Ok(rd) = std::fs::read_dir(self.outputs_dir()) else {
+            return;
+        };
         let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = rd
             .flatten()
             .filter_map(|e| {
                 let m = e.metadata().ok()?;
-                m.is_file().then(|| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len(), e.path()))
+                m.is_file().then(|| {
+                    (
+                        m.modified().unwrap_or(std::time::UNIX_EPOCH),
+                        m.len(),
+                        e.path(),
+                    )
+                })
             })
             .collect();
         files.sort_by_key(|f| std::cmp::Reverse(f.0));
@@ -237,7 +283,9 @@ mod tests {
         let root = d.path();
         std::fs::create_dir_all(root.join("a")).unwrap();
         assert!(resolve_in(root, "a/b.txt").unwrap().ends_with("a/b.txt"));
-        assert!(resolve_in(root, "/workspace/a/b.txt").unwrap().ends_with("a/b.txt"));
+        assert!(resolve_in(root, "/workspace/a/b.txt")
+            .unwrap()
+            .ends_with("a/b.txt"));
         assert!(resolve_in(root, "a/../b").is_ok());
         assert!(resolve_in(root, "../etc/passwd").is_err());
         assert!(resolve_in(root, "/etc/passwd").is_err());
@@ -251,7 +299,10 @@ mod tests {
     #[test]
     fn create_from_template() {
         let d = tempfile::tempdir().unwrap();
-        let t = kk_core::builtin::templates().into_iter().find(|t| t.id == "software-dev").unwrap();
+        let t = kk_core::builtin::templates()
+            .into_iter()
+            .find(|t| t.id == "software-dev")
+            .unwrap();
         let roles = kk_core::builtin::skills();
         let ws = WorkspaceDir::create(d.path(), "My App", &t, &roles).unwrap();
         assert!(ws.root.ends_with("my-app"));

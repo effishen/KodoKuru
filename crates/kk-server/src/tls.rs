@@ -28,7 +28,11 @@ pub fn primary_ip() -> Option<IpAddr> {
 }
 
 fn names() -> Vec<String> {
-    let mut v = vec!["localhost".to_string(), "127.0.0.1".to_string(), "::1".to_string()];
+    let mut v = vec![
+        "localhost".to_string(),
+        "127.0.0.1".to_string(),
+        "::1".to_string(),
+    ];
     let h = kk_home::hostname();
     if !h.is_empty() && h != "unknown" {
         v.push(h.clone());
@@ -50,9 +54,12 @@ pub fn ensure(dir: &Path) -> Result<CertFiles> {
     let want = names().join("\n");
     let current = std::fs::read_to_string(&names_file).unwrap_or_default();
     if !cert.exists() || !key.exists() || current != want {
-        let mut params = rcgen::CertificateParams::new(want.lines().map(str::to_string).collect::<Vec<_>>())
-            .context("certificate parameters")?;
-        params.distinguished_name.push(rcgen::DnType::CommonName, "KodoKuru");
+        let mut params =
+            rcgen::CertificateParams::new(want.lines().map(str::to_string).collect::<Vec<_>>())
+                .context("certificate parameters")?;
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "KodoKuru");
         params.not_before = rcgen::date_time_ymd(2024, 1, 1);
         params.not_after = rcgen::date_time_ymd(2036, 1, 1);
         let kp = rcgen::KeyPair::generate().context("generate key")?;
@@ -65,8 +72,16 @@ pub fn ensure(dir: &Path) -> Result<CertFiles> {
     let pem = std::fs::read_to_string(&cert)?;
     let der = pem_to_der(&pem).context("read certificate")?;
     let fp = Sha256::digest(&der);
-    let fingerprint = fp.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":");
-    Ok(CertFiles { cert, key, fingerprint })
+    let fingerprint = fp
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    Ok(CertFiles {
+        cert,
+        key,
+        fingerprint,
+    })
 }
 
 fn pem_to_der(pem: &str) -> Option<Vec<u8>> {
@@ -79,8 +94,10 @@ fn pem_to_der(pem: &str) -> Option<Vec<u8>> {
 pub fn server_config(files: &CertFiles) -> Result<std::sync::Arc<rustls::ServerConfig>> {
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-    let certs: Vec<CertificateDer<'static>> =
-        CertificateDer::pem_file_iter(&files.cert).context("read certificate")?.collect::<Result<_, _>>().context("parse certificate")?;
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&files.cert)
+        .context("read certificate")?
+        .collect::<Result<_, _>>()
+        .context("parse certificate")?;
     let key = PrivateKeyDer::from_pem_file(&files.key).context("read private key")?;
     let mut cfg = rustls::ServerConfig::builder_with_provider(kk_core::crypto::provider())
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -116,7 +133,8 @@ where
 {
     type Stream = tokio_rustls::server::TlsStream<St>;
     type Service = axum::middleware::AddExtension<A::Service, TlsInfo>;
-    type Future = futures::future::BoxFuture<'static, std::io::Result<(Self::Stream, Self::Service)>>;
+    type Future =
+        futures::future::BoxFuture<'static, std::io::Result<(Self::Stream, Self::Service)>>;
 
     fn accept(&self, stream: I, service: S) -> Self::Future {
         use tower_layer::Layer;
@@ -130,9 +148,19 @@ where
 }
 
 pub fn info_of(conn: &rustls::ServerConnection) -> TlsInfo {
-    let key_exchange = conn.negotiated_key_exchange_group().map(|g| format!("{:?}", g.name())).unwrap_or_default();
-    let version = conn.protocol_version().map(|v| format!("{v:?}")).unwrap_or_default();
-    TlsInfo { post_quantum: kk_core::crypto::is_post_quantum(&key_exchange), key_exchange, version }
+    let key_exchange = conn
+        .negotiated_key_exchange_group()
+        .map(|g| format!("{:?}", g.name()))
+        .unwrap_or_default();
+    let version = conn
+        .protocol_version()
+        .map(|v| format!("{v:?}"))
+        .unwrap_or_default();
+    TlsInfo {
+        post_quantum: kk_core::crypto::is_post_quantum(&key_exchange),
+        key_exchange,
+        version,
+    }
 }
 
 #[cfg(test)]
@@ -143,7 +171,9 @@ mod tests {
 
     /// Handshake a client (with the given key-exchange groups) against the
     /// real server config over an in-memory pipe; return what the server saw.
-    async fn handshake(groups: Option<&[&'static dyn rustls::crypto::SupportedKxGroup]>) -> TlsInfo {
+    async fn handshake(
+        groups: Option<&[&'static dyn rustls::crypto::SupportedKxGroup]>,
+    ) -> TlsInfo {
         let dir = tempfile::tempdir().unwrap();
         let files = ensure(dir.path()).unwrap();
         let server = tokio_rustls::TlsAcceptor::from(server_config(&files).unwrap());

@@ -6,9 +6,9 @@ pub mod claude;
 pub mod claude_setup;
 pub mod codex;
 pub mod codex_setup;
-pub mod mcp;
 pub mod context;
 pub mod evals;
+pub mod mcp;
 pub mod prompt;
 pub mod runtime;
 pub mod skills;
@@ -26,7 +26,9 @@ use serde::Serialize;
 #[serde(tag = "live", rename_all = "snake_case")]
 pub enum Live {
     /// A persisted event.
-    Event { event: Box<Event> },
+    Event {
+        event: Box<Event>,
+    },
     /// A streamed fragment of an assistant turn (not persisted).
     /// `waiting` (request sent, prompt being processed) or `generating`.
     Phase {
@@ -41,11 +43,20 @@ pub enum Live {
         reasoning: Option<String>,
     },
     /// Progress output from an environment (VM creation, provisioning…).
-    EnvLog { name: String, line: String },
-    EngineHealth { health: Vec<EngineHealth> },
+    EnvLog {
+        name: String,
+        line: String,
+    },
+    EngineHealth {
+        health: Vec<EngineHealth>,
+    },
     /// Progress of an eval run.
-    Eval { report: Box<kk_core::eval::EvalReport> },
-    Lock { locked: bool },
+    Eval {
+        report: Box<kk_core::eval::EvalReport>,
+    },
+    Lock {
+        locked: bool,
+    },
     WorkspacesChanged,
     /// VM check progress (`line`) or its outcome (`result`).
     VmCheck {
@@ -67,7 +78,10 @@ pub struct LiveMsg {
 
 /// Prompt profile names: lowercase letters, digits and dashes.
 pub fn valid_profile_name(n: &str) -> bool {
-    !n.is_empty() && n.len() <= 40 && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    !n.is_empty()
+        && n.len() <= 40
+        && n.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 /// Ledger helpers for the server (the tool module is private).
@@ -75,6 +89,9 @@ pub fn tools_ledger_kind(s: &str) -> anyhow::Result<kk_core::LedgerKind> {
     tools::ledger::kind_of(s)
 }
 
-pub fn ledger_upsert(ws: &Workspace, e: kk_core::LedgerItem) -> anyhow::Result<kk_core::LedgerItem> {
+pub fn ledger_upsert(
+    ws: &Workspace,
+    e: kk_core::LedgerItem,
+) -> anyhow::Result<kk_core::LedgerItem> {
     tools::ledger::upsert(ws, e)
 }

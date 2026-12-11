@@ -5,9 +5,9 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use kk_agent::Workspace;
+use kk_core::Skill;
 use kk_core::*;
 use kk_home::vault::{KdfParams, UnlockError, UnlockedVault};
-use kk_core::Skill;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -47,7 +47,10 @@ pub(crate) async fn ws(st: &AppState, a: &Authed, id: &str) -> Result<Arc<Worksp
 
 fn logged_in(st: &AppState, token: String, extra: Value) -> Response {
     let mut res = Json(extra).into_response();
-    res.headers_mut().insert(header::SET_COOKIE, set_cookie(&token, st.tls).parse().unwrap());
+    res.headers_mut().insert(
+        header::SET_COOKIE,
+        set_cookie(&token, st.tls).parse().unwrap(),
+    );
     let _ = st;
     res
 }
@@ -59,7 +62,10 @@ pub async fn get_state(
     headers: HeaderMap,
     tls: Option<axum::Extension<crate::tls::TlsInfo>>,
 ) -> Json<Value> {
-    let user = st.sessions.check(&headers).and_then(|(_, uid)| st.rt.user(&uid));
+    let user = st
+        .sessions
+        .check(&headers)
+        .and_then(|(_, uid)| st.rt.user(&uid));
     Json(json!({
         "version": VERSION,
         "setup_required": !st.rt.vault_exists(),
@@ -86,20 +92,27 @@ pub struct SetupReq {
     password: String,
 }
 
-pub async fn setup(State(st): State<AppState>, Json(r): Json<SetupReq>) -> Result<Response, ApiError> {
+pub async fn setup(
+    State(st): State<AppState>,
+    Json(r): Json<SetupReq>,
+) -> Result<Response, ApiError> {
     if st.rt.vault_exists() {
         return Err(err(StatusCode::CONFLICT, "already set up"));
     }
     kk_home::vault::validate_user_name(&r.name)?;
     kk_home::vault::validate_password(&r.password)?;
     if !st.sessions.take_setup_code(&r.code) {
-        return Err(err(StatusCode::FORBIDDEN, "wrong setup code (see the terminal where KodoKuru was started)"));
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "wrong setup code (see the terminal where KodoKuru was started)",
+        ));
     }
     let path = st.rt.home.vault_path();
-    let (v, recovery) =
-        tokio::task::spawn_blocking(move || UnlockedVault::create(&path, &r.name, &r.password, KdfParams::DEFAULT))
-            .await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    let (v, recovery) = tokio::task::spawn_blocking(move || {
+        UnlockedVault::create(&path, &r.name, &r.password, KdfParams::DEFAULT)
+    })
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
     let admin = v.users()[0].id.clone();
     st.rt.unlock(v).await;
     // Workspaces made before accounts existed belong to the first admin.
@@ -125,7 +138,10 @@ pub struct LoginReq {
     password: String,
 }
 
-pub async fn login(State(st): State<AppState>, Json(r): Json<LoginReq>) -> Result<Response, ApiError> {
+pub async fn login(
+    State(st): State<AppState>,
+    Json(r): Json<LoginReq>,
+) -> Result<Response, ApiError> {
     if !st.rt.vault_exists() {
         return Err(err(StatusCode::CONFLICT, "not set up yet"));
     }
@@ -133,7 +149,9 @@ pub async fn login(State(st): State<AppState>, Json(r): Json<LoginReq>) -> Resul
     let user = if st.rt.is_locked().await {
         let path = st.rt.home.vault_path();
         let (name, pw) = (r.name.clone(), r.password.clone());
-        match tokio::task::spawn_blocking(move || UnlockedVault::unlock_login(&path, &name, &pw)).await {
+        match tokio::task::spawn_blocking(move || UnlockedVault::unlock_login(&path, &name, &pw))
+            .await
+        {
             Ok(Ok((v, who))) => {
                 st.rt.unlock(v).await;
                 // An upgraded single-user vault: its workspaces are the admin's.
@@ -145,7 +163,10 @@ pub async fn login(State(st): State<AppState>, Json(r): Json<LoginReq>) -> Resul
             Ok(Err(UnlockError::WrongCredentials)) => None,
             Ok(Err(UnlockError::CannotUnlock)) => {
                 st.sessions.record(true);
-                return Err(err(StatusCode::LOCKED, UnlockError::CannotUnlock.to_string()));
+                return Err(err(
+                    StatusCode::LOCKED,
+                    UnlockError::CannotUnlock.to_string(),
+                ));
             }
             Ok(Err(UnlockError::Other(e))) => return Err(e.into()),
             Err(e) => return Err(err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
@@ -155,7 +176,9 @@ pub async fn login(State(st): State<AppState>, Json(r): Json<LoginReq>) -> Resul
         st.rt.with_users(|v| v.login(&name, &pw)).await?
     };
     st.sessions.record(user.is_some());
-    let Some(user) = user else { return Err(err(StatusCode::UNAUTHORIZED, "wrong name or password")) };
+    let Some(user) = user else {
+        return Err(err(StatusCode::UNAUTHORIZED, "wrong name or password"));
+    };
     let token = st.sessions.create(&user.id);
     Ok(logged_in(&st, token, json!({"ok": true, "user": user})))
 }
@@ -169,7 +192,10 @@ pub struct RecoverReq {
 }
 
 /// The recovery key sets a new password for an admin.
-pub async fn recover(State(st): State<AppState>, Json(r): Json<RecoverReq>) -> Result<Response, ApiError> {
+pub async fn recover(
+    State(st): State<AppState>,
+    Json(r): Json<RecoverReq>,
+) -> Result<Response, ApiError> {
     kk_home::vault::validate_password(&r.new_password)?;
     tokio::time::sleep(st.sessions.backoff()).await;
     let path = st.rt.home.vault_path();
@@ -201,7 +227,10 @@ pub async fn recover(State(st): State<AppState>, Json(r): Json<RecoverReq>) -> R
             st.sessions.record(false);
             Err(err(StatusCode::UNAUTHORIZED, "wrong recovery key"))
         }
-        Err(UnlockError::CannotUnlock) => Err(err(StatusCode::LOCKED, UnlockError::CannotUnlock.to_string())),
+        Err(UnlockError::CannotUnlock) => Err(err(
+            StatusCode::LOCKED,
+            UnlockError::CannotUnlock.to_string(),
+        )),
         Err(UnlockError::Other(e)) => Err(e.into()),
     }
 }
@@ -209,7 +238,8 @@ pub async fn recover(State(st): State<AppState>, Json(r): Json<RecoverReq>) -> R
 pub async fn logout(State(st): State<AppState>, a: Authed) -> Response {
     st.sessions.remove(&a.token);
     let mut res = Json(json!({"ok": true})).into_response();
-    res.headers_mut().insert(header::SET_COOKIE, clear_cookie(st.tls).parse().unwrap());
+    res.headers_mut()
+        .insert(header::SET_COOKIE, clear_cookie(st.tls).parse().unwrap());
     res
 }
 
@@ -220,7 +250,11 @@ pub struct PasswordReq {
 }
 
 /// Change your own password. Your other sessions end.
-pub async fn change_password(State(st): State<AppState>, a: Authed, Json(r): Json<PasswordReq>) -> R {
+pub async fn change_password(
+    State(st): State<AppState>,
+    a: Authed,
+    Json(r): Json<PasswordReq>,
+) -> R {
     let id = a.user.id.clone();
     st.rt
         .with_users(|v| {
@@ -239,7 +273,11 @@ pub struct PasswordCheck {
     password: String,
 }
 
-pub async fn rotate_recovery(State(st): State<AppState>, Admin(a): Admin, Json(r): Json<PasswordCheck>) -> R {
+pub async fn rotate_recovery(
+    State(st): State<AppState>,
+    Admin(a): Admin,
+    Json(r): Json<PasswordCheck>,
+) -> R {
     let id = a.user.id.clone();
     let key = st
         .rt
@@ -255,7 +293,10 @@ pub async fn rotate_recovery(State(st): State<AppState>, Admin(a): Admin, Json(r
 
 // ------------------------------------------------------------------ users
 
-fn user_view(st_users: &[kk_home::vault::UserInfo], counts: &std::collections::HashMap<String, usize>) -> Vec<Value> {
+fn user_view(
+    st_users: &[kk_home::vault::UserInfo],
+    counts: &std::collections::HashMap<String, usize>,
+) -> Vec<Value> {
     st_users
         .iter()
         .map(|u| {
@@ -282,7 +323,10 @@ pub struct NewUser {
 }
 
 pub async fn add_user(State(st): State<AppState>, _a: Admin, Json(r): Json<NewUser>) -> R {
-    let u = st.rt.with_users(|v| v.add_user(&r.name, r.role, &r.password)).await?;
+    let u = st
+        .rt
+        .with_users(|v| v.add_user(&r.name, r.role, &r.password))
+        .await?;
     st.rt.publish(None, kk_agent::Live::WorkspacesChanged);
     Ok(Json(json!({"user": u})))
 }
@@ -298,9 +342,17 @@ pub struct UserChange {
     password: Option<String>,
 }
 
-pub async fn update_user(State(st): State<AppState>, Admin(a): Admin, Path(id): Path<String>, Json(r): Json<UserChange>) -> R {
+pub async fn update_user(
+    State(st): State<AppState>,
+    Admin(a): Admin,
+    Path(id): Path<String>,
+    Json(r): Json<UserChange>,
+) -> R {
     if id == a.user.id && r.role == Some(kk_home::vault::Role::Member) {
-        return Err(err(StatusCode::BAD_REQUEST, "you can't take away your own admin role; another admin can"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "you can't take away your own admin role; another admin can",
+        ));
     }
     let u = st
         .rt
@@ -322,7 +374,10 @@ pub async fn update_user(State(st): State<AppState>, Admin(a): Admin, Path(id): 
 /// give them to someone else.
 pub async fn delete_user(State(st): State<AppState>, Admin(a): Admin, Path(id): Path<String>) -> R {
     if id == a.user.id {
-        return Err(err(StatusCode::BAD_REQUEST, "you can't remove your own account; another admin can"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "you can't remove your own account; another admin can",
+        ));
     }
     st.rt.with_users(|v| v.remove_user(&id)).await?;
     st.sessions.clear_user(&id, None);
@@ -336,7 +391,12 @@ pub struct OwnerReq {
 }
 
 /// Give a workspace to another user (admins).
-pub async fn set_owner(State(st): State<AppState>, Admin(a): Admin, Path(id): Path<String>, Json(r): Json<OwnerReq>) -> R {
+pub async fn set_owner(
+    State(st): State<AppState>,
+    Admin(a): Admin,
+    Path(id): Path<String>,
+    Json(r): Json<OwnerReq>,
+) -> R {
     let w = ws(&st, &a, &id).await?;
     if st.rt.user(&r.owner).is_none() {
         return Err(err(StatusCode::BAD_REQUEST, "no such user"));
@@ -367,8 +427,18 @@ pub async fn get_engines(State(st): State<AppState>, a: Authed) -> R {
         .iter()
         .map(|e| json!({"id": e.id, "kind": e.kind, "backend": e.backend, "model": e.model, "notes": e.notes, "cost": e.cost, "shared": true}))
         .collect();
-    let default_chat = if ids.contains(f.default_chat.as_str()) { f.default_chat.clone() } else { String::new() };
-    let health: Vec<_> = st.rt.health().await.into_iter().filter(|h| ids.contains(h.id.as_str())).collect();
+    let default_chat = if ids.contains(f.default_chat.as_str()) {
+        f.default_chat.clone()
+    } else {
+        String::new()
+    };
+    let health: Vec<_> = st
+        .rt
+        .health()
+        .await
+        .into_iter()
+        .filter(|h| ids.contains(h.id.as_str()))
+        .collect();
     Ok(Json(json!({
         "raw": null,
         "engines": {"engines": engines, "default_chat": default_chat},
@@ -402,14 +472,22 @@ pub struct EngineEntryReq {
     make_default: bool,
 }
 
-pub async fn upsert_engine(State(st): State<AppState>, _a: Admin, Json(r): Json<EngineEntryReq>) -> R {
+pub async fn upsert_engine(
+    State(st): State<AppState>,
+    _a: Admin,
+    Json(r): Json<EngineEntryReq>,
+) -> R {
     st.rt.upsert_engine(r.engine, r.key, r.make_default).await?;
-    Ok(Json(json!({"engines": st.rt.engines().await, "raw": st.rt.home.engines_raw()?})))
+    Ok(Json(
+        json!({"engines": st.rt.engines().await, "raw": st.rt.home.engines_raw()?}),
+    ))
 }
 
 pub async fn delete_engine(State(st): State<AppState>, _a: Admin, Path(id): Path<String>) -> R {
     st.rt.remove_engine(&id).await?;
-    Ok(Json(json!({"engines": st.rt.engines().await, "raw": st.rt.home.engines_raw()?})))
+    Ok(Json(
+        json!({"engines": st.rt.engines().await, "raw": st.rt.home.engines_raw()?}),
+    ))
 }
 
 /// Claude Code on this machine: installed version, install job, sign-in.
@@ -418,7 +496,9 @@ pub async fn claude_status(State(st): State<AppState>, _a: Admin) -> R {
     let engine = st.rt.claude_engine().await;
     let program = kk_agent::claude::program(&engine, root).ok();
     let auth = match &program {
-        Some(_) => kk_agent::claude::auth_status(root, &engine, false).await.unwrap_or_else(|e| json!({"error": format!("{e:#}")})),
+        Some(_) => kk_agent::claude::auth_status(root, &engine, false)
+            .await
+            .unwrap_or_else(|e| json!({"error": format!("{e:#}")})),
         None => Value::Null,
     };
     Ok(Json(json!({
@@ -441,12 +521,16 @@ pub struct ChannelQ {
 }
 
 pub async fn claude_latest(_st: State<AppState>, _a: Admin, Query(q): Query<ChannelQ>) -> R {
-    let version = kk_agent::claude_setup::latest_version(q.channel.as_deref().unwrap_or("latest")).await?;
+    let version =
+        kk_agent::claude_setup::latest_version(q.channel.as_deref().unwrap_or("latest")).await?;
     Ok(Json(json!({"version": version})))
 }
 
 pub async fn claude_install(State(st): State<AppState>, _a: Admin, Json(q): Json<ChannelQ>) -> R {
-    st.rt.claude.start_install(st.rt.home.root.clone(), q.channel.unwrap_or_else(|| "latest".into()))?;
+    st.rt.claude.start_install(
+        st.rt.home.root.clone(),
+        q.channel.unwrap_or_else(|| "latest".into()),
+    )?;
     Ok(Json(json!({"job": st.rt.claude.job()})))
 }
 
@@ -456,9 +540,17 @@ pub struct ClaudeLoginReq {
     console: bool,
 }
 
-pub async fn claude_login(State(st): State<AppState>, _a: Admin, Json(r): Json<ClaudeLoginReq>) -> R {
+pub async fn claude_login(
+    State(st): State<AppState>,
+    _a: Admin,
+    Json(r): Json<ClaudeLoginReq>,
+) -> R {
     let engine = st.rt.claude_engine().await;
-    let url = st.rt.claude.start_login(&st.rt.home.root, &engine, r.console).await?;
+    let url = st
+        .rt
+        .claude
+        .start_login(&st.rt.home.root, &engine, r.console)
+        .await?;
     Ok(Json(json!({"url": url})))
 }
 
@@ -467,7 +559,11 @@ pub struct ClaudeCodeReq {
     code: String,
 }
 
-pub async fn claude_login_code(State(st): State<AppState>, _a: Admin, Json(r): Json<ClaudeCodeReq>) -> R {
+pub async fn claude_login_code(
+    State(st): State<AppState>,
+    _a: Admin,
+    Json(r): Json<ClaudeCodeReq>,
+) -> R {
     let message = st.rt.claude.finish_login(&r.code).await?;
     let rt = st.rt.clone();
     tokio::spawn(async move { rt.check_health().await });
@@ -493,7 +589,9 @@ pub async fn codex_status(State(st): State<AppState>, _a: Admin) -> R {
     let engine = st.rt.codex_engine().await;
     let program = kk_agent::codex::program(&engine, root).ok();
     let auth = match &program {
-        Some(_) => kk_agent::codex::auth_status(root, &engine, false).await.unwrap_or_else(|e| json!({"error": format!("{e:#}")})),
+        Some(_) => kk_agent::codex::auth_status(root, &engine, false)
+            .await
+            .unwrap_or_else(|e| json!({"error": format!("{e:#}")})),
         None => Value::Null,
     };
     Ok(Json(json!({
@@ -510,7 +608,9 @@ pub async fn codex_status(State(st): State<AppState>, _a: Admin) -> R {
 }
 
 pub async fn codex_latest(_st: State<AppState>, _a: Admin) -> R {
-    Ok(Json(json!({"version": kk_agent::codex_setup::latest_version().await?})))
+    Ok(Json(
+        json!({"version": kk_agent::codex_setup::latest_version().await?}),
+    ))
 }
 
 pub async fn codex_install(State(st): State<AppState>, _a: Admin) -> R {
@@ -559,7 +659,12 @@ pub struct SecretReq {
     value: String,
 }
 
-pub async fn put_secret(State(st): State<AppState>, _a: Admin, Path(name): Path<String>, Json(r): Json<SecretReq>) -> R {
+pub async fn put_secret(
+    State(st): State<AppState>,
+    _a: Admin,
+    Path(name): Path<String>,
+    Json(r): Json<SecretReq>,
+) -> R {
     st.rt.with_vault(|v| v.set(&name, &r.value)).await?;
     let rt = st.rt.clone();
     tokio::spawn(async move { rt.check_health().await });
@@ -575,7 +680,9 @@ pub async fn delete_secret(State(st): State<AppState>, _a: Admin, Path(name): Pa
 
 pub async fn list_skills(State(st): State<AppState>, _a: Authed) -> R {
     let report = kk_agent::skills::library_report(&st.rt).await?;
-    Ok(Json(json!({"skills": report, "groups": kk_agent::tools::GROUPS})))
+    Ok(Json(
+        json!({"skills": report, "groups": kk_agent::tools::GROUPS}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -586,8 +693,18 @@ pub struct SkillReq {
     tools: Vec<String>,
 }
 
-pub async fn put_skill(State(st): State<AppState>, _a: Admin, Path(name): Path<String>, Json(r): Json<SkillReq>) -> R {
-    let skill = Skill { name, description: r.description, tools: r.tools, body: r.body };
+pub async fn put_skill(
+    State(st): State<AppState>,
+    _a: Admin,
+    Path(name): Path<String>,
+    Json(r): Json<SkillReq>,
+) -> R {
+    let skill = Skill {
+        name,
+        description: r.description,
+        tools: r.tools,
+        body: r.body,
+    };
     st.rt.home.save_skill(&skill)?;
     Ok(Json(json!({"skill": skill})))
 }
@@ -620,32 +737,48 @@ pub async fn workspace_skill_action(
     let w = ws(&st, &a, &id).await?;
     // The skill library is shared by everyone.
     if action.contains("promote") && !a.user.is_admin() {
-        return Err(err(StatusCode::FORBIDDEN, "only admins can add skills to the shared library"));
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "only admins can add skills to the shared library",
+        ));
     }
     match action.as_str() {
         "add" => {
-            let s = st.rt.home.skill(&name)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such skill in the library"))?;
+            let s = st
+                .rt
+                .home
+                .skill(&name)?
+                .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such skill in the library"))?;
             w.save_skill(&s, Sender::User)?;
         }
         "remove" => {
             w.delete_skill(&name)?;
         }
         "promote" => {
-            let s = w.dir().skill(&name)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such skill in this workspace"))?;
+            let s = w
+                .dir()
+                .skill(&name)?
+                .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such skill in this workspace"))?;
             st.rt.home.save_skill(&s)?;
         }
         // Measure first: run the skill's evals with the library version
         // (baseline) and this workspace's version (candidate); promote only
         // if the candidate does at least as well.
         "evaluate-promote" => {
-            let s = w.dir().skill(&name)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such skill in this workspace"))?;
+            let s = w
+                .dir()
+                .skill(&name)?
+                .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such skill in this workspace"))?;
             if st.rt.is_locked().await {
                 return Err(err(StatusCode::CONFLICT, "KodoKuru is locked"));
             }
             let token = {
                 let mut g = st.evals.lock().unwrap();
                 if g.is_some() {
-                    return Err(err(StatusCode::CONFLICT, "an eval run is already in progress"));
+                    return Err(err(
+                        StatusCode::CONFLICT,
+                        "an eval run is already in progress",
+                    ));
                 }
                 let t = tokio_util::sync::CancellationToken::new();
                 *g = Some(t.clone());
@@ -656,11 +789,32 @@ pub async fn workspace_skill_action(
             let w2 = w.clone();
             tokio::spawn(async move {
                 let rt2 = rt.clone();
-                let progress = move |rep: &kk_core::eval::EvalReport| rt2.publish(None, kk_agent::Live::Eval { report: Box::new(rep.clone()) });
-                let msg = match kk_agent::evals::compare_skill(rt.clone(), s.clone(), 0, token, progress).await {
+                let progress = move |rep: &kk_core::eval::EvalReport| {
+                    rt2.publish(
+                        None,
+                        kk_agent::Live::Eval {
+                            report: Box::new(rep.clone()),
+                        },
+                    )
+                };
+                let msg = match kk_agent::evals::compare_skill(
+                    rt.clone(),
+                    s.clone(),
+                    0,
+                    token,
+                    progress,
+                )
+                .await
+                {
                     Ok((base, cand)) => {
-                        let (b, c) = (kk_agent::evals::overall_pass_rate(&base), kk_agent::evals::overall_pass_rate(&cand));
-                        let pct = |x: Option<f32>| x.map(|v| format!("{:.0}%", v * 100.0)).unwrap_or_else(|| "n/a".into());
+                        let (b, c) = (
+                            kk_agent::evals::overall_pass_rate(&base),
+                            kk_agent::evals::overall_pass_rate(&cand),
+                        );
+                        let pct = |x: Option<f32>| {
+                            x.map(|v| format!("{:.0}%", v * 100.0))
+                                .unwrap_or_else(|| "n/a".into())
+                        };
                         match (b, c) {
                             (Some(b), Some(c)) if c >= b => match rt.home.save_skill(&s) {
                                 Ok(()) => (format!("Promoted skill `{}` to the library: candidate {} vs baseline {} on its evals (reports {} / {}).", s.name, pct(Some(c)), pct(Some(b)), cand.id, base.id), "info"),
@@ -669,7 +823,10 @@ pub async fn workspace_skill_action(
                             _ => (format!("Not promoted: skill `{}` scored {} against the library version's {} (reports {} / {}). Promote anyway from the skills panel if you're sure.", s.name, pct(c), pct(b), cand.id, base.id), "warn"),
                         }
                     }
-                    Err(e) => (format!("Could not evaluate skill `{}`: {e:#}", s.name), "warn"),
+                    Err(e) => (
+                        format!("Could not evaluate skill `{}`: {e:#}", s.name),
+                        "warn",
+                    ),
                 };
                 if let Ok(main) = w2.main_agent() {
                     w2.notice(Some(&main.id), msg.1, msg.0);
@@ -678,7 +835,12 @@ pub async fn workspace_skill_action(
             });
             return Ok(Json(json!({"ok": true, "started": true})));
         }
-        _ => return Err(err(StatusCode::BAD_REQUEST, "action must be add, remove, promote or evaluate-promote")),
+        _ => {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "action must be add, remove, promote or evaluate-promote",
+            ))
+        }
     }
     Ok(Json(json!({"ok": true})))
 }
@@ -686,20 +848,35 @@ pub async fn workspace_skill_action(
 // ----------------------------------------------------------------- evals
 
 pub async fn list_evals(State(st): State<AppState>, _a: Admin) -> R {
-    let cases: Vec<Value> = st.rt.home.evals()?.into_iter().map(|(c, s)| json!({"case": c, "source": s})).collect();
+    let cases: Vec<Value> = st
+        .rt
+        .home
+        .evals()?
+        .into_iter()
+        .map(|(c, s)| json!({"case": c, "source": s}))
+        .collect();
     let reports = kk_agent::evals::list_reports(&st.rt)?;
     let running = st.evals.lock().unwrap().is_some();
-    Ok(Json(json!({"cases": cases, "reports": reports, "running": running})))
+    Ok(Json(
+        json!({"cases": cases, "reports": reports, "running": running}),
+    ))
 }
 
-pub async fn run_evals(State(st): State<AppState>, _a: Admin, Json(opts): Json<kk_core::eval::EvalOptions>) -> R {
+pub async fn run_evals(
+    State(st): State<AppState>,
+    _a: Admin,
+    Json(opts): Json<kk_core::eval::EvalOptions>,
+) -> R {
     if st.rt.is_locked().await {
         return Err(err(StatusCode::CONFLICT, "KodoKuru is locked"));
     }
     let token = {
         let mut g = st.evals.lock().unwrap();
         if g.is_some() {
-            return Err(err(StatusCode::CONFLICT, "an eval run is already in progress"));
+            return Err(err(
+                StatusCode::CONFLICT,
+                "an eval run is already in progress",
+            ));
         }
         let t = tokio_util::sync::CancellationToken::new();
         *g = Some(t.clone());
@@ -710,7 +887,12 @@ pub async fn run_evals(State(st): State<AppState>, _a: Admin, Json(opts): Json<k
     tokio::spawn(async move {
         let rt2 = rt.clone();
         let r = kk_agent::evals::run_suite(rt.clone(), opts, token, move |rep| {
-            rt2.publish(None, kk_agent::Live::Eval { report: Box::new(rep.clone()) });
+            rt2.publish(
+                None,
+                kk_agent::Live::Eval {
+                    report: Box::new(rep.clone()),
+                },
+            );
         })
         .await;
         if let Err(e) = r {
@@ -729,13 +911,21 @@ pub async fn cancel_evals(State(st): State<AppState>, _a: Admin) -> R {
 }
 
 pub async fn list_templates(State(st): State<AppState>, _a: Authed) -> R {
-    let t: Vec<Value> = st.rt.home.templates()?.into_iter().map(|(t, s)| json!({"template": t, "source": s})).collect();
+    let t: Vec<Value> = st
+        .rt
+        .home
+        .templates()?
+        .into_iter()
+        .map(|(t, s)| json!({"template": t, "source": s}))
+        .collect();
     Ok(Json(json!({"templates": t})))
 }
 
 pub async fn doctor(State(st): State<AppState>, _a: Authed) -> R {
     let report = kk_env::doctor::check(&st.rt.home.cache);
-    Ok(Json(json!({"report": report, "vm_ready": report.vm_ready()})))
+    Ok(Json(
+        json!({"report": report, "vm_ready": report.vm_ready()}),
+    ))
 }
 
 pub async fn get_vm_check(State(st): State<AppState>, _a: Authed) -> R {
@@ -812,10 +1002,14 @@ pub struct CreateWs {
 
 pub async fn create_workspace(State(st): State<AppState>, a: Authed, Json(r): Json<CreateWs>) -> R {
     if let Some(e) = r.engine.as_deref().filter(|e| !e.is_empty()) {
-        let cfg = anyhow::Context::with_context(st.rt.engine(e).await, || format!("unknown engine {e}"))?;
+        let cfg =
+            anyhow::Context::with_context(st.rt.engine(e).await, || format!("unknown engine {e}"))?;
         check_engine_for(&a, &cfg)?;
     }
-    let w = st.rt.create_workspace(&r.name, &r.template, &a.user.id).await?;
+    let w = st
+        .rt
+        .create_workspace(&r.name, &r.template, &a.user.id)
+        .await?;
     if let Some(e) = r.engine.filter(|e| !e.is_empty()) {
         w.update_manifest(|m| m.settings.default_engine = e)?;
     }
@@ -825,7 +1019,10 @@ pub async fn create_workspace(State(st): State<AppState>, a: Authed, Json(r): Js
 /// Members may only pick engines shared with them.
 fn check_engine_for(a: &Authed, e: &EngineConfig) -> Result<(), ApiError> {
     if !a.user.is_admin() && !e.shared {
-        return Err(err(StatusCode::FORBIDDEN, format!("engine {} isn't shared with members", e.id)));
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            format!("engine {} isn't shared with members", e.id),
+        ));
     }
     Ok(())
 }
@@ -852,9 +1049,21 @@ pub async fn get_workspace(State(st): State<AppState>, a: Authed, Path(id): Path
     })))
 }
 
-pub async fn put_settings(State(st): State<AppState>, a: Authed, Path(id): Path<String>, Json(s): Json<WorkspaceSettings>) -> R {
+pub async fn put_settings(
+    State(st): State<AppState>,
+    a: Authed,
+    Path(id): Path<String>,
+    Json(s): Json<WorkspaceSettings>,
+) -> R {
     let w = ws(&st, &a, &id).await?;
-    for e in [Some(&s.default_engine), s.helper_engine.as_ref(), s.reviewer_engine.as_ref()].into_iter().flatten() {
+    for e in [
+        Some(&s.default_engine),
+        s.helper_engine.as_ref(),
+        s.reviewer_engine.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
         if e.is_empty() {
             continue;
         }
@@ -876,11 +1085,18 @@ pub struct EventsQ {
     agent: Option<String>,
 }
 
-pub async fn get_events(State(st): State<AppState>, a: Authed, Path(id): Path<String>, Query(q): Query<EventsQ>) -> R {
+pub async fn get_events(
+    State(st): State<AppState>,
+    a: Authed,
+    Path(id): Path<String>,
+    Query(q): Query<EventsQ>,
+) -> R {
     let w = ws(&st, &a, &id).await?;
     let events = match q.agent {
         Some(a) => w.store().agent_events(&a, q.after)?,
-        None => w.store().events_after(q.after, q.limit.unwrap_or(5000).min(20000))?,
+        None => w
+            .store()
+            .events_after(q.after, q.limit.unwrap_or(5000).min(20000))?,
     };
     Ok(Json(json!({"events": events})))
 }
@@ -890,7 +1106,12 @@ pub struct MessageReq {
     text: String,
 }
 
-pub async fn post_message(State(st): State<AppState>, a: Authed, Path(id): Path<String>, Json(r): Json<MessageReq>) -> R {
+pub async fn post_message(
+    State(st): State<AppState>,
+    a: Authed,
+    Path(id): Path<String>,
+    Json(r): Json<MessageReq>,
+) -> R {
     let w = ws(&st, &a, &id).await?;
     if r.text.trim().is_empty() {
         return Err(err(StatusCode::BAD_REQUEST, "empty message"));
@@ -955,7 +1176,12 @@ pub async fn env_action(
             env.stop().await?;
             env.destroy().await?;
         }
-        _ => return Err(err(StatusCode::BAD_REQUEST, "action must be start, stop or rebuild")),
+        _ => {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "action must be start, stop or rebuild",
+            ))
+        }
     }
     Ok(Json(json!({"ok": true})))
 }
@@ -977,7 +1203,12 @@ pub struct PromptBody {
     text: String,
 }
 
-pub async fn save_prompt(State(st): State<AppState>, _a: Admin, Path(name): Path<String>, Json(b): Json<PromptBody>) -> R {
+pub async fn save_prompt(
+    State(st): State<AppState>,
+    _a: Admin,
+    Path(name): Path<String>,
+    Json(b): Json<PromptBody>,
+) -> R {
     st.rt.save_prompt_profile(&name, &b.text)?;
     Ok(Json(json!({"ok": true})))
 }
@@ -1075,7 +1306,12 @@ pub struct LedgerBody {
 }
 
 /// The user adds or edits a ledger entry.
-pub async fn put_ledger(State(st): State<AppState>, a: Authed, Path(id): Path<String>, Json(b): Json<LedgerBody>) -> R {
+pub async fn put_ledger(
+    State(st): State<AppState>,
+    a: Authed,
+    Path(id): Path<String>,
+    Json(b): Json<LedgerBody>,
+) -> R {
     let w = ws(&st, &a, &id).await?;
     let e = LedgerItem {
         id: b.id,
@@ -1101,8 +1337,10 @@ pub async fn list_checkpoints(State(st): State<AppState>, a: Authed, Path(id): P
         .list()?
         .into_iter()
         .rev()
-        .map(|c| json!({"id": c.id, "label": c.label, "created": c.created, "seq": c.seq, "auto": c.auto,
-                        "files": c.files.len(), "bytes": c.total_bytes(), "skipped": c.skipped}))
+        .map(|c| {
+            json!({"id": c.id, "label": c.label, "created": c.created, "seq": c.seq, "auto": c.auto,
+                        "files": c.files.len(), "bytes": c.total_bytes(), "skipped": c.skipped})
+        })
         .collect();
     Ok(Json(json!({"checkpoints": list})))
 }
@@ -1113,9 +1351,18 @@ pub struct CheckpointBody {
     label: String,
 }
 
-pub async fn create_checkpoint(State(st): State<AppState>, a: Authed, Path(id): Path<String>, Json(b): Json<CheckpointBody>) -> R {
+pub async fn create_checkpoint(
+    State(st): State<AppState>,
+    a: Authed,
+    Path(id): Path<String>,
+    Json(b): Json<CheckpointBody>,
+) -> R {
     let w = ws(&st, &a, &id).await?;
-    let label = if b.label.trim().is_empty() { "Manual checkpoint".to_string() } else { b.label };
+    let label = if b.label.trim().is_empty() {
+        "Manual checkpoint".to_string()
+    } else {
+        b.label
+    };
     let c = w.create_checkpoint(&label, false).await?;
     Ok(Json(json!({"id": c.id})))
 }
@@ -1126,13 +1373,53 @@ pub struct RewindBody {
     conversation: bool,
 }
 
-pub async fn rewind(State(st): State<AppState>, a: Authed, Path((id, cp)): Path<(String, String)>, Json(b): Json<RewindBody>) -> R {
+pub async fn rewind(
+    State(st): State<AppState>,
+    a: Authed,
+    Path((id, cp)): Path<(String, String)>,
+    Json(b): Json<RewindBody>,
+) -> R {
     let w = ws(&st, &a, &id).await?;
     let undo = w.rewind(&cp, b.conversation).await?;
     Ok(Json(json!({"ok": true, "undo": undo})))
 }
 
+#[derive(Deserialize)]
+pub struct MessageRewind {
+    /// `remove`, or `edit` with the new `text`.
+    action: String,
+    #[serde(default)]
+    text: String,
+}
+
+/// Edit or remove one of your messages: rewinds the conversation and files
+/// to just before it (no undo), then sends the edited text.
+pub async fn rewind_message(
+    State(st): State<AppState>,
+    a: Authed,
+    Path((id, seq)): Path<(String, i64)>,
+    Json(b): Json<MessageRewind>,
+) -> R {
+    let w = ws(&st, &a, &id).await?;
+    if b.action == "edit" && b.text.trim().is_empty() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "the edited message is empty; remove it instead",
+        ));
+    }
+    if !matches!(b.action.as_str(), "edit" | "remove") {
+        return Err(err(StatusCode::BAD_REQUEST, "action is edit or remove"));
+    }
+    let restored = w.rewind_to_message(seq).await?;
+    if b.action == "edit" {
+        w.send_user_message(&b.text)?;
+    }
+    Ok(Json(json!({"ok": true, "files_restored": restored})))
+}
+
 pub async fn skill_history(State(st): State<AppState>, _a: Admin, Path(name): Path<String>) -> R {
     let h = kk_home::skill_history(&st.rt.home.skills_dir(), &name);
-    Ok(Json(json!({"versions": h.into_iter().map(|(v, t)| json!({"version": v, "text": t})).collect::<Vec<_>>()})))
+    Ok(Json(
+        json!({"versions": h.into_iter().map(|(v, t)| json!({"version": v, "text": t})).collect::<Vec<_>>()}),
+    ))
 }

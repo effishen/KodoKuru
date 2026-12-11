@@ -67,7 +67,7 @@ The home and workspaces carry a **schema version**. A newer KodoKuru upgrades ol
   - A member made admin gets their wrap at their next login (it needs their password). An admin made member loses it at once. KodoKuru always keeps at least one admin who can unlock it, and admins can't remove or demote themselves.
   - The recovery key sets a new password for an admin. Admins reset members' passwords. A reset or password change ends that user's other sessions; removing a user ends all of theirs.
   - Removing an admin doesn't rotate the master key: someone who kept a copy of `vault.json` and knows that admin's password can still decrypt it. After removing an admin, rotate the API keys in the vault.
-- **Workspace ownership.** `workspace.toml` records the owner's user id. Admins see every workspace, grouped by owner in the sidebar, and can give one to another user (Settings → Workspace → Owner). Members see and act only in their own: every workspace route, file download and live message checks the owner, and someone else's workspace is "not found". Workspaces with no owner, or an owner this KodoKuru doesn't know (copied from elsewhere), are for admins only.
+- **Workspace ownership.** `workspace.toml` records the owner's user id. Admins see every workspace, grouped by owner in the sidebar, and can give one to another user (right-click the workspace in the sidebar → Workspace settings → Owner). Members see and act only in their own: every workspace route, file download and live message checks the owner, and someone else's workspace is "not found". Workspaces with no owner, or an owner this KodoKuru doesn't know (copied from elsewhere), are for admins only.
 - **Member workspaces are confined**, whatever their stored settings say:
   - only engines an admin marked *shared with members* (`shared = true` in `engines.toml`); members don't see other engines, keys or addresses;
   - commands only inside the workspace's own VMs, because the host and its other workspaces belong to everyone;
@@ -79,8 +79,8 @@ The home and workspaces carry a **schema version**. A newer KodoKuru upgrades ol
 - **HTTPS by default**, TLS 1.3 only, with a per-machine self-signed certificate; its SHA-256 fingerprint is printed at startup.
 - **Agents never see secrets.** KodoKuru resolves `secret:<name>` itself when calling engines.
 - File tools are sandboxed to the workspace `files/` folder: `..`, absolute paths and symlink escapes are refused.
-- **File explorer** (side panel → Files, and a large window): browse, open, edit and save text files, upload (button, or drag and drop with folders), download (folders as .zip), new file or folder, rename/move, delete, with multi-select in the window. Two roots: `files` (the agent's working files) and `inputs` (material the agent can read but not change). The same path checks apply as for the agent's tools. Uploads stream to a temporary file and are renamed into place, so a broken upload never leaves half a file; there is no size limit. Saving an edit sends the file's timestamp and is refused if the file changed since it was opened (by the agent, say). Downloads of HTML, SVG and XML are forced to download with a sandboxing Content-Security-Policy, so a workspace file can never run as a page on KodoKuru's origin.
-- **Attachments in the chat box**: drop files or folders anywhere on the chat, paste (screenshots too) or use the paperclip. They upload into `inputs/` (a taken name gets " (2)"), show as chips with progress, and the message lists them as `/inputs/...` paths for the agent. Removing a chip before sending deletes the upload.
+- **File explorer** (side panel → Files, and a large window): browse, open, edit and save text files, upload (button, or drag and drop with folders), download (folders as .zip), new file or folder, rename/move, delete, with multi-select in the window. Two roots, each explained in the explorer: *Files* (the agent's working folder, `files/`, `/workspace` in VMs) and *Attachments* (files you give the agent to read, chat attachments included; it can't change them: `inputs/`, `/inputs` in VMs). The same path checks apply as for the agent's tools. Uploads stream to a temporary file and are renamed into place, so a broken upload never leaves half a file; there is no size limit. Saving an edit sends the file's timestamp and is refused if the file changed since it was opened (by the agent, say). Downloads of HTML, SVG and XML are forced to download with a sandboxing Content-Security-Policy, so a workspace file can never run as a page on KodoKuru's origin.
+- **Attachments in the chat box**: drop files or folders anywhere on the chat, paste (screenshots too) or use the paperclip. They upload into the attachments (`inputs/`; a taken name gets " (2)"), show as chips with progress, and the message lists them as `/inputs/...` paths for the agent. Removing a chip before sending deletes the upload.
 
 ## Cryptography: post-quantum where possible
 
@@ -338,7 +338,7 @@ Only `pass` from a reviewer is shown as **Verified**. Everything else is shown a
 - Its `run_command` runs with `/workspace` and `/inputs` re-mounted read-only in a private mount namespace, as the unprivileged user with `no_new_privs`, so `sudo` can't undo it (`kk_env::confine`, tested against the real kernel). The VM's own disk (`/tmp`, home, `local_dirs`) stays writable, so the reviewer can build and run tests there.
 - Read-only helpers run in parallel. Helpers that may change files run one at a time, so their edits can't interleave, and every change keeps its provenance in the event log.
 
-**Budgets** (all per workspace, shown in Settings → Workspace):
+**Budgets** (all per workspace, in its Workspace settings: right-click it in the sidebar):
 - `max_steps_per_run` tool rounds (150), then *paused*;
 - `max_parallel_helpers` (3), also bounded by engine `max_concurrent`;
 - `max_continuations` (3), `max_self_checks` (2), `max_reviews` (2), `checklist_reminders` (1);
@@ -446,17 +446,20 @@ Entries have ids (R1, C2, D3, F4, T5), a status (active, resolved, retired, supe
 
 ## Checkpoints and rewind
 
-Before every agent run KodoKuru takes a checkpoint of the workspace `files/` (`auto_checkpoints`; the user can also checkpoint at any time).
+Before every agent run KodoKuru takes a checkpoint of the workspace `files/` (`auto_checkpoints`).
 - Checkpoints are content-addressed: unchanged files cost nothing, and files over 256 MiB are listed as skipped.
 - They record the event sequence number at that moment.
 - The newest `keep_checkpoints` (30) automatic ones are kept.
 
-**Rewind** (with the agent stopped):
-1. checkpoints the current state first, as an *undo point*;
-2. restores the files exactly, removing files created since;
-3. emits a `Rewind` event.
+**Edit or remove a message.** Each of your messages to the agent has a menu (hover for ⋯, or right-click): *Edit* or *Remove*. Either one shows a warning first, because it rewinds the workspace to just before that message and can't be undone (`POST /workspaces/{id}/messages/{seq}/rewind` with `action` `edit` or `remove`):
+1. stops the agent if it is running;
+2. restores the files from the first checkpoint taken after the message (the one taken when the agent started on it), removing files created since; with none, the files are left as they are;
+3. emits a `Rewind` event that takes the message and everything after it out of the conversation: hidden from the agent's context and not shown in the chat (the events stay in the event log);
+4. for *Edit*, sends the edited text as a new message.
 
-With "also rewind the conversation", the events between the checkpoint and the rewind are hidden from the agent's context (they stay in the log, shown dimmed in the UI). Undo is a rewind to the undo point. VM disks are not part of checkpoints.
+No undo point is kept. External agent programs (Claude Code, Codex) start a fresh session that is given the visible conversation. VM disks are not part of checkpoints.
+
+The older checkpoint API (`/workspaces/{id}/checkpoints`, rewind to a checkpoint with an undo point) is still there for scripts; the UI no longer has a History panel.
 
 ## Inference inspector and diagnostics
 
@@ -570,7 +573,7 @@ UI conventions (every screen follows them):
 
 ## Status
 
-Built and tested (113 automated tests, plus browser runs against a mock engine):
+Built and tested (114 automated tests, plus browser runs against a mock engine):
 - **File explorer** (the real HTTP API, `kk-server/tests/files.rs`): upload into new folders, no silent overwrite, stale saves refused, binary detection, mkdir/rename/delete, moving a folder into itself refused, the top folder and paths outside it refused, the inputs root, folder downloads as .zip, HTML forced to download, and members locked out of others' files.
 - **Users and roles** (the real HTTP API, `kk-server/tests/users.rs`): members can't reach secrets, users, evals, Claude Code, Codex or engine changes; see only shared engines, without configuration; see only their own workspaces, and every route into someone else's answers "not found"; can't pick unshared engines at creation or in settings; can't unlock after a restart (tested with a second server on the same home). Admins see everything and reassign workspaces. Password changes and resets end other sessions; removing a user ends theirs; admins can't remove or demote themselves. Vault tests cover version-1 migration, promotion and demotion, and the always-an-unlocking-admin rule.
 - **Inference** (mock OpenAI-compatible servers):
@@ -591,6 +594,7 @@ Built and tested (113 automated tests, plus browser runs against a mock engine):
   - the ledger survives compaction and reaches reviewers;
   - files over 2 MiB and long outputs are fully reachable;
   - rewind restores files and conversation and can be undone;
+  - editing a message rewinds files and conversation to just before it (only your own messages; no undo point);
   - earlier features: checklist nudge, skills, parallel helpers, reviewer FAIL then PASS, resume after a crash, locked runtime, evals, VM proposals, the memory budget, read-only `/inputs`.
 - **Kernel-level:**
   - read-only confinement against the real kernel (bind remount, `no_new_privs`, can't be undone);
@@ -604,7 +608,7 @@ Built and tested (113 automated tests, plus browser runs against a mock engine):
   - a plan-first run with an edited plan;
   - a cut-off reply and its continuation;
   - the ledger, an independent review shown as *Verified*;
-  - the Inference panel and checkpoint rewind/undo.
+  - the Inference panel, and editing and removing a message (light, dark and narrow).
 
 Claude Code engine: see "Claude Code engine → Tested" above for what was run against the real CLI, and what was not.
 

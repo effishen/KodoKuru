@@ -48,20 +48,33 @@ impl Tool for Delegate {
             bail!("helpers cannot delegate further");
         }
         let skill = match opt_s(&a, "skill") {
-            Some(name) => Some(ctx.ws.find_skill(name)?.with_context(|| format!("no skill {name:?}"))?.name),
+            Some(name) => Some(
+                ctx.ws
+                    .find_skill(name)?
+                    .with_context(|| format!("no skill {name:?}"))?
+                    .name,
+            ),
             None => None,
         };
         let engine = opt_s(&a, "engine").map(str::to_string);
         // Validate the engine up front for a clear error.
-        ctx.ws.rt.chat_engine(&ctx.ws.settings(), engine.as_deref()).await?;
+        ctx.ws
+            .rt
+            .chat_engine(&ctx.ws.settings(), engine.as_deref())
+            .await?;
         let title = s(&a, "title")?;
         let mut text = s(&a, "task")?.trim().to_string();
         if let Some(c) = opt_s(&a, "context") {
             text.push_str("\n\n## Context\n");
             text.push_str(c.trim());
         }
-        let read_only = a.get("read_only").and_then(|v| v.as_bool()).unwrap_or(false);
-        let helper = ctx.ws.create_helper_with(&ctx.agent, title, skill, engine, read_only)?;
+        let read_only = a
+            .get("read_only")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let helper = ctx
+            .ws
+            .create_helper_with(&ctx.agent, title, skill, engine, read_only)?;
         ctx.ws.emit(
             Some(&helper.id),
             EventKind::Message {
@@ -72,7 +85,13 @@ impl Tool for Delegate {
             },
         )?;
         let result = crate::agent::run_helper(&ctx.ws, &helper, &ctx.ctl, None).await?;
-        Ok(format!("[Result from {} — \"{}\"]\n{}{}", helper.name, title, result, provenance(&ctx.ws, &helper.id)?))
+        Ok(format!(
+            "[Result from {} — \"{}\"]\n{}{}",
+            helper.name,
+            title,
+            result,
+            provenance(&ctx.ws, &helper.id)?
+        ))
     }
 }
 
@@ -87,8 +106,20 @@ fn provenance(ws: &crate::workspace::Workspace, helper_id: &str) -> Result<Strin
                 let a: Value = serde_json::from_str(&c.arguments).unwrap_or(Value::Null);
                 let path = |k: &str| a[k].as_str().map(str::to_string);
                 match c.name.as_str() {
-                    "write_file" | "edit_file" | "delete_path" => changed.extend(path("path").map(|p| format!("{} ({})", p, c.name.trim_end_matches("_file").trim_end_matches("_path")))),
-                    "move_path" => changed.extend(path("from").zip(path("to")).map(|(f, t)| format!("{f} → {t} (move)"))),
+                    "write_file" | "edit_file" | "delete_path" => {
+                        changed.extend(path("path").map(|p| {
+                            format!(
+                                "{} ({})",
+                                p,
+                                c.name.trim_end_matches("_file").trim_end_matches("_path")
+                            )
+                        }))
+                    }
+                    "move_path" => changed.extend(
+                        path("from")
+                            .zip(path("to"))
+                            .map(|(f, t)| format!("{f} → {t} (move)")),
+                    ),
                     "run_command" => commands += 1,
                     _ => {}
                 }
@@ -98,10 +129,15 @@ fn provenance(ws: &crate::workspace::Workspace, helper_id: &str) -> Result<Strin
     changed.dedup();
     let mut s = String::new();
     if !changed.is_empty() {
-        s.push_str(&format!("\n\n[KodoKuru] Files this helper changed: {}", changed.join(", ")));
+        s.push_str(&format!(
+            "\n\n[KodoKuru] Files this helper changed: {}",
+            changed.join(", ")
+        ));
     }
     if commands > 0 {
-        s.push_str(&format!("\n[KodoKuru] It also ran {commands} command(s), which may have changed other files."));
+        s.push_str(&format!(
+            "\n[KodoKuru] It also ran {commands} command(s), which may have changed other files."
+        ));
     }
     if changed.is_empty() && commands == 0 {
         s.push_str("\n\n[KodoKuru] This helper changed no files.");

@@ -1793,19 +1793,6 @@ table.evals td {
   font-family: var(--mono, monospace);
   font-size: 12.5px;
 }
-.rewound {
-  opacity: 0.45;
-}
-.divider-rewind {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 10px;
-  font-size: 12px;
-  color: var(--accent);
-  border-top: 1px dashed var(--accent);
-  padding-top: 6px;
-}
 .ledger h4,
 .inspector h4 {
   margin: 14px 0 6px;
@@ -2626,4 +2613,140 @@ a.icon-btn {
   border-radius: 8px;
   background: var(--bg);
   user-select: all;
+}
+
+/* Context menus (right-click, ⋯ buttons) */
+.ctx-menu {
+  position: fixed;
+  z-index: 80;
+  min-width: 160px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 4px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
+}
+.ctx-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  padding: 7px 10px;
+  font: inherit;
+  font-size: 14px;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ctx-menu button:hover,
+.ctx-menu button:focus-visible {
+  background: var(--bubble);
+  outline: none;
+}
+.ctx-menu button.danger {
+  color: var(--err);
+}
+.btn.danger {
+  background: #b4332d;
+  border-color: #b4332d;
+  color: #fff;
+}
+.btn.danger:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+/* Your messages: ⋯ on hover (always shown on touch screens) */
+.user-line {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 4px;
+  width: 100%;
+}
+.user-line .bubble {
+  max-width: 85%;
+}
+.msg-more {
+  margin-top: 8px;
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.row.user:hover .msg-more,
+.msg-more:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .msg-more {
+    opacity: 0.6;
+  }
+}
+.modal.narrow {
+  max-width: 480px;
+}
+.modal .notice {
+  text-align: left;
+}
+.modal .row-btns {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+.rewind-text {
+  width: 100%;
+  margin: 14px 0 10px;
+  font: inherit;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--card);
+  color: inherit;
+  resize: vertical;
+}
+.rewind-quote {
+  margin: 14px 0 10px;
+  max-width: 100%;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+/* Sidebar workspace rows: ⋯ menu on hover or right-click */
+.ws-row {
+  position: relative;
+}
+.ws-row .ws-item {
+  padding-right: 34px;
+}
+.ws-more {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+  opacity: 0;
+}
+.ws-row:hover .ws-more,
+.ws-row.menu-open .ws-more,
+.ws-more:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .ws-more {
+    opacity: 0.6;
+  }
+}
+.modal.ws-settings {
+  max-width: 720px;
+}
+.modal.ws-settings .modal-head {
+  margin-bottom: 14px;
+  align-items: flex-start;
+}
+.explorer-about {
+  margin: 0 2px 8px;
+  line-height: 1.4;
 }

@@ -46,7 +46,8 @@ use crate::Live;
 /// Claude Code's built-in tools KodoKuru enables. No shell: commands go
 /// through KodoKuru's `run_command`. No Claude task list or questions:
 /// KodoKuru's checklist and chat do that.
-pub const TOOLS: &str = "Read,Edit,Write,Glob,Grep,NotebookEdit,Task,Skill,ToolSearch,WebSearch,WebFetch";
+pub const TOOLS: &str =
+    "Read,Edit,Write,Glob,Grep,NotebookEdit,Task,Skill,ToolSearch,WebSearch,WebFetch";
 const READ_ONLY_TOOLS: &str = "Read,Glob,Grep,Task,Skill,ToolSearch,WebSearch,WebFetch";
 const MCP_PREFIX: &str = "mcp__kodokuru__";
 
@@ -69,7 +70,9 @@ fn under_system(p: &Path) -> bool {
 
 pub(crate) fn which(name: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|paths| {
-        std::env::split_paths(&paths).map(|d| d.join(name)).find(|p| p.is_file())
+        std::env::split_paths(&paths)
+            .map(|d| d.join(name))
+            .find(|p| p.is_file())
     })
 }
 
@@ -82,22 +85,40 @@ pub fn program(engine: &EngineConfig, home_root: &Path) -> Result<Program> {
     } else if let Some(p) = crate::claude_setup::managed_program(home_root) {
         p
     } else {
-        which("claude").context("Claude Code is not installed: install it in Settings → Engines → Claude Code")?
+        which("claude").context(
+            "Claude Code is not installed: install it in Settings → Engines → Claude Code",
+        )?
     };
-    let path = given.canonicalize().with_context(|| format!("Claude Code program {}", given.display()))?;
+    let path = given
+        .canonicalize()
+        .with_context(|| format!("Claude Code program {}", given.display()))?;
     let mut extra_ro = Vec::new();
     let mut bin_dirs: Vec<PathBuf> = Vec::new();
     // An npm install is a script inside its package; mount the package.
     let s = path.to_string_lossy();
-    let pkg = s.find("/node_modules/@anthropic-ai/claude-code/").map(|i| PathBuf::from(&s[..i + "/node_modules/@anthropic-ai/claude-code".len()]));
-    let own_dir = pkg.clone().unwrap_or_else(|| path.parent().map(Path::to_path_buf).unwrap_or_default());
+    let pkg = s
+        .find("/node_modules/@anthropic-ai/claude-code/")
+        .map(|i| PathBuf::from(&s[..i + "/node_modules/@anthropic-ai/claude-code".len()]));
+    let own_dir = pkg
+        .clone()
+        .unwrap_or_else(|| path.parent().map(Path::to_path_buf).unwrap_or_default());
     if !under_system(&own_dir) {
         extra_ro.push(own_dir);
     }
     let mut head = [0u8; 128];
-    let n = std::fs::File::open(&path).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).unwrap_or(0);
-    if head[..n].starts_with(b"#!") && String::from_utf8_lossy(&head[..n]).lines().next().unwrap_or("").contains("node") {
-        let node = which("node").context("Claude Code is a Node.js install but `node` is not on PATH")?.canonicalize()?;
+    let n = std::fs::File::open(&path)
+        .and_then(|mut f| std::io::Read::read(&mut f, &mut head))
+        .unwrap_or(0);
+    if head[..n].starts_with(b"#!")
+        && String::from_utf8_lossy(&head[..n])
+            .lines()
+            .next()
+            .unwrap_or("")
+            .contains("node")
+    {
+        let node = which("node")
+            .context("Claude Code is a Node.js install but `node` is not on PATH")?
+            .canonicalize()?;
         let dir = node.parent().map(Path::to_path_buf).unwrap_or_default();
         if !under_system(&dir) {
             // node's whole prefix (bin/, lib/).
@@ -106,8 +127,14 @@ pub fn program(engine: &EngineConfig, home_root: &Path) -> Result<Program> {
         bin_dirs.push(dir);
     }
     bin_dirs.extend(["/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
-    let path_env = std::env::join_paths(bin_dirs).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(Program { path, extra_ro, path_env })
+    let path_env = std::env::join_paths(bin_dirs)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(Program {
+        path,
+        extra_ro,
+        path_env,
+    })
 }
 
 /// What one Claude Code run can see.
@@ -133,8 +160,18 @@ pub struct Sandbox {
 impl Sandbox {
     /// bubblewrap arguments: an empty root with only what is listed here.
     pub fn bwrap_args(&self) -> Vec<OsString> {
-        let mut a = sandbox_head(&self.program, &self.files, &self.inputs, &self.outputs, self.read_only, &self.bridge, &self.socket);
-        let mut push = |xs: &[&dyn AsRef<std::ffi::OsStr>]| a.extend(xs.iter().map(|x| x.as_ref().to_os_string()));
+        let mut a = sandbox_head(
+            &self.program,
+            &self.files,
+            &self.inputs,
+            &self.outputs,
+            self.read_only,
+            &self.bridge,
+            &self.socket,
+        );
+        let mut push = |xs: &[&dyn AsRef<std::ffi::OsStr>]| {
+            a.extend(xs.iter().map(|x| x.as_ref().to_os_string()))
+        };
         push(&[&"--bind", &self.config, &"/kk/claude"]);
         push(&[&"--bind", &self.projects, &"/kk/claude/projects"]);
         push(&[&"--ro-bind", &self.plugin, &"/kk/plugin"]);
@@ -147,11 +184,22 @@ impl Sandbox {
 /// The part of an agent program's sandbox every program shares: an empty
 /// root, system folders read-only, the program, the workspace's files,
 /// inputs and outputs, and KodoKuru's MCP bridge with its socket.
-pub(crate) fn sandbox_head(program: &Program, files: &Path, inputs: &Path, outputs: &Path, read_only: bool, bridge: &Path, socket: &Path) -> Vec<OsString> {
+pub(crate) fn sandbox_head(
+    program: &Program,
+    files: &Path,
+    inputs: &Path,
+    outputs: &Path,
+    read_only: bool,
+    bridge: &Path,
+    socket: &Path,
+) -> Vec<OsString> {
     let mut a: Vec<OsString> = Vec::new();
-    let mut push = |xs: &[&dyn AsRef<std::ffi::OsStr>]| a.extend(xs.iter().map(|x| x.as_ref().to_os_string()));
+    let mut push =
+        |xs: &[&dyn AsRef<std::ffi::OsStr>]| a.extend(xs.iter().map(|x| x.as_ref().to_os_string()));
     push(&[&"--tmpfs", &"/"]);
-    for d in ["/usr", "/etc", "/opt", "/nix", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"] {
+    for d in [
+        "/usr", "/etc", "/opt", "/nix", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32",
+    ] {
         let p = Path::new(d);
         match std::fs::symlink_metadata(p) {
             Ok(m) if m.file_type().is_symlink() => {
@@ -164,8 +212,21 @@ pub(crate) fn sandbox_head(program: &Program, files: &Path, inputs: &Path, outpu
         }
     }
     // DNS on systemd-resolved systems (/etc/resolv.conf points here).
-    push(&[&"--ro-bind-try", &"/run/systemd/resolve", &"/run/systemd/resolve"]);
-    push(&[&"--proc", &"/proc", &"--dev", &"/dev", &"--tmpfs", &"/tmp", &"--dir", &"/kk/home"]);
+    push(&[
+        &"--ro-bind-try",
+        &"/run/systemd/resolve",
+        &"/run/systemd/resolve",
+    ]);
+    push(&[
+        &"--proc",
+        &"/proc",
+        &"--dev",
+        &"/dev",
+        &"--tmpfs",
+        &"/tmp",
+        &"--dir",
+        &"/kk/home",
+    ]);
     for d in &program.extra_ro {
         push(&[&"--ro-bind", d, d]);
     }
@@ -199,7 +260,11 @@ pub(crate) fn sandbox_tail() -> Vec<OsString> {
 
 /// Environment for Claude Code inside the sandbox: nothing inherited from
 /// KodoKuru except proxy settings.
-pub fn child_env(engine: &EngineConfig, program: &Program, key: Option<&str>) -> Vec<(String, String)> {
+pub fn child_env(
+    engine: &EngineConfig,
+    program: &Program,
+    key: Option<&str>,
+) -> Vec<(String, String)> {
     let mut env = vec![
         ("PATH".to_string(), program.path_env.clone()),
         ("HOME".into(), "/kk/home".into()),
@@ -209,7 +274,10 @@ pub fn child_env(engine: &EngineConfig, program: &Program, key: Option<&str>) ->
         // The install folder is read-only in the sandbox; update outside.
         ("DISABLE_AUTOUPDATER".into(), "1".into()),
         // No telemetry or other non-essential traffic.
-        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(), "1".into()),
+        (
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(),
+            "1".into(),
+        ),
         // KodoKuru tools can wait for approvals or long VM commands.
         ("MCP_TOOL_TIMEOUT".into(), "86400000".into()),
         ("MCP_TIMEOUT".into(), "60000".into()),
@@ -218,9 +286,21 @@ pub fn child_env(engine: &EngineConfig, program: &Program, key: Option<&str>) ->
         env.push(("ANTHROPIC_API_KEY".into(), k.to_string()));
     }
     if !engine.base_url.trim().is_empty() {
-        env.push(("ANTHROPIC_BASE_URL".into(), engine.base_url.trim().to_string()));
+        env.push((
+            "ANTHROPIC_BASE_URL".into(),
+            engine.base_url.trim().to_string(),
+        ));
     }
-    for k in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"] {
+    for k in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "NODE_EXTRA_CA_CERTS",
+    ] {
         if let Ok(v) = std::env::var(k) {
             env.push((k.to_string(), v));
         }
@@ -229,7 +309,13 @@ pub fn child_env(engine: &EngineConfig, program: &Program, key: Option<&str>) ->
 }
 
 /// Claude Code's own command line.
-pub fn claude_args(engine: &EngineConfig, read_only: bool, session: &SessionArg, system_append: &str, token: &str) -> Vec<String> {
+pub fn claude_args(
+    engine: &EngineConfig,
+    read_only: bool,
+    session: &SessionArg,
+    system_append: &str,
+    token: &str,
+) -> Vec<String> {
     let mcp_config = json!({"mcpServers": {mcp::SERVER: {
         "type": "stdio",
         "command": "/kk/bin/kodokuru",
@@ -250,13 +336,24 @@ pub fn claude_args(engine: &EngineConfig, read_only: bool, session: &SessionArg,
     .map(String::from)
     .to_vec();
     a.extend(["--mcp-config".into(), mcp_config.to_string()]);
-    a.extend(["--permission-prompt-tool".into(), format!("{MCP_PREFIX}{}", mcp::PERMISSION_TOOL)]);
-    a.extend(["--tools".into(), if read_only { READ_ONLY_TOOLS } else { TOOLS }.into()]);
+    a.extend([
+        "--permission-prompt-tool".into(),
+        format!("{MCP_PREFIX}{}", mcp::PERMISSION_TOOL),
+    ]);
+    a.extend([
+        "--tools".into(),
+        if read_only { READ_ONLY_TOOLS } else { TOOLS }.into(),
+    ]);
     a.extend(["--allowedTools".into(), format!("mcp__{}", mcp::SERVER)]);
     if read_only {
         a.extend(["--disallowedTools".into(), "Edit,Write,NotebookEdit".into()]);
     }
-    a.extend(["--add-dir".into(), "/inputs".into(), "--add-dir".into(), "/outputs".into()]);
+    a.extend([
+        "--add-dir".into(),
+        "/inputs".into(),
+        "--add-dir".into(),
+        "/outputs".into(),
+    ]);
     a.extend(["--plugin-dir".into(), "/kk/plugin".into()]);
     a.extend(["--settings".into(), settings.to_string()]);
     a.extend(["--append-system-prompt".into(), system_append.to_string()]);
@@ -283,11 +380,27 @@ pub enum SessionArg {
 /// What the Claude Code stream means for KodoKuru.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Out {
-    Assistant { content: String, reasoning: Option<String>, calls: Vec<ToolCall>, usage: Option<Usage> },
-    ToolResult { call_id: String, name: String, output: String, is_error: bool },
-    Delta { text: Option<String>, reasoning: Option<String> },
+    Assistant {
+        content: String,
+        reasoning: Option<String>,
+        calls: Vec<ToolCall>,
+        usage: Option<Usage>,
+    },
+    ToolResult {
+        call_id: String,
+        name: String,
+        output: String,
+        is_error: bool,
+    },
+    Delta {
+        text: Option<String>,
+        reasoning: Option<String>,
+    },
     Generating,
-    Notice { level: &'static str, text: String },
+    Notice {
+        level: &'static str,
+        text: String,
+    },
     Waiting(String),
     Running,
 }
@@ -355,7 +468,9 @@ impl Stream {
 
     pub fn feed(&mut self, line: &str) -> Vec<Out> {
         let mut out = Vec::new();
-        let Ok(m) = serde_json::from_str::<Value>(line) else { return out };
+        let Ok(m) = serde_json::from_str::<Value>(line) else {
+            return out;
+        };
         // Messages of Claude Code's own subagents are reported through the
         // Task tool's result; only the main conversation is recorded.
         let top = m["parent_tool_use_id"].is_null();
@@ -493,8 +608,17 @@ impl Stream {
 
     /// How the invocation ended.
     pub fn end(&self, exit_ok: bool, stderr: &str) -> End {
-        let text = self.result.as_ref().and_then(|r| r["result"].as_str()).unwrap_or("").to_string();
-        let is_error = self.result.as_ref().map(|r| r["is_error"].as_bool().unwrap_or(false) || r["subtype"] != "success").unwrap_or(true);
+        let text = self
+            .result
+            .as_ref()
+            .and_then(|r| r["result"].as_str())
+            .unwrap_or("")
+            .to_string();
+        let is_error = self
+            .result
+            .as_ref()
+            .map(|r| r["is_error"].as_bool().unwrap_or(false) || r["subtype"] != "success")
+            .unwrap_or(true);
         let all = format!("{} {} {}", text, self.errors.join(" "), stderr).to_lowercase();
         // A usage limit: from the rate-limit event, or the classic message
         // "Claude AI usage limit reached|<epoch>".
@@ -505,17 +629,29 @@ impl Stream {
         }
         if is_error {
             if let Some(i) = text.find("usage limit reached|") {
-                return End::UsageLimit(text[i + "usage limit reached|".len()..].trim().parse().ok());
+                return End::UsageLimit(
+                    text[i + "usage limit reached|".len()..].trim().parse().ok(),
+                );
             }
-            if all.contains("usage limit") || all.contains("hit your limit") || self.errors.iter().any(|e| e == "rate_limit") {
+            if all.contains("usage limit")
+                || all.contains("hit your limit")
+                || self.errors.iter().any(|e| e == "rate_limit")
+            {
                 return End::UsageLimit(None);
             }
-            if self.errors.iter().any(|e| e == "authentication_failed" || e == "oauth_org_not_allowed")
+            if self
+                .errors
+                .iter()
+                .any(|e| e == "authentication_failed" || e == "oauth_org_not_allowed")
                 || all.contains("not logged in")
                 || all.contains("/login")
                 || all.contains("invalid api key")
             {
-                return End::Auth(if text.is_empty() { kk_llm::truncate(stderr.trim(), 300) } else { text });
+                return End::Auth(if text.is_empty() {
+                    kk_llm::truncate(stderr.trim(), 300)
+                } else {
+                    text
+                });
             }
             let why = if !text.trim().is_empty() {
                 text
@@ -546,7 +682,12 @@ pub enum End {
 // ------------------------------------------------------------------ running
 
 /// The system prompt KodoKuru appends to Claude Code's own.
-fn system_append(ws: &Workspace, agent: &AgentInfo, helper_engine: Option<&EngineConfig>, read_only: bool) -> String {
+fn system_append(
+    ws: &Workspace,
+    agent: &AgentInfo,
+    helper_engine: Option<&EngineConfig>,
+    read_only: bool,
+) -> String {
     let settings = ws.settings();
     let mut s = format!(
         "## KodoKuru\n\
@@ -574,7 +715,10 @@ fn system_append(ws: &Workspace, agent: &AgentInfo, helper_engine: Option<&Engin
         s.push_str("- You are read-only here: KodoKuru does not let you change files, and your commands run read-only.\n");
     }
     if !settings.prompt_extra.trim().is_empty() {
-        s.push_str(&format!("\n## Workspace instructions\n{}\n", settings.prompt_extra.trim()));
+        s.push_str(&format!(
+            "\n## Workspace instructions\n{}\n",
+            settings.prompt_extra.trim()
+        ));
     }
     s
 }
@@ -584,11 +728,19 @@ fn system_append(ws: &Workspace, agent: &AgentInfo, helper_engine: Option<&Engin
 pub(crate) fn context_block(ws: &Workspace, agent: &AgentInfo) -> String {
     let mut s = String::from("[KodoKuru context — current; replaces earlier copies]\n");
     match ws.restriction(agent) {
-        Ok(Some(why)) => s.push_str(&format!("Permissions: you may only investigate {why}; changes are blocked until then.\n")),
+        Ok(Some(why)) => s.push_str(&format!(
+            "Permissions: you may only investigate {why}; changes are blocked until then.\n"
+        )),
         Ok(None) => {}
         Err(_) => {}
     }
-    let ledger: Vec<LedgerItem> = ws.store().ledger().unwrap_or_default().into_iter().filter(|e| e.status == "active").collect();
+    let ledger: Vec<LedgerItem> = ws
+        .store()
+        .ledger()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| e.status == "active")
+        .collect();
     if !ledger.is_empty() {
         let mut l = String::from("Active ledger:\n");
         for e in &ledger {
@@ -602,7 +754,10 @@ pub(crate) fn context_block(ws: &Workspace, agent: &AgentInfo) -> String {
     }
     if let Ok(items) = ws.store().checklist(&agent.id) {
         if !items.is_empty() {
-            s.push_str(&format!("Checklist:\n{}\n", tools::render_checklist(&items)));
+            s.push_str(&format!(
+                "Checklist:\n{}\n",
+                tools::render_checklist(&items)
+            ));
         }
     }
     s
@@ -611,22 +766,41 @@ pub(crate) fn context_block(ws: &Workspace, agent: &AgentInfo) -> String {
 /// The latest Claude Code session of this agent on this engine, if it can
 /// still be continued (a conversation rewind after it started means it
 /// remembers things the agent should no longer see).
-pub(crate) fn current_session(ws: &Workspace, agent_id: &str, engine_id: &str) -> Result<(Option<String>, i64)> {
+pub(crate) fn current_session(
+    ws: &Workspace,
+    agent_id: &str,
+    engine_id: &str,
+) -> Result<(Option<String>, i64)> {
     let events = ws.store().agent_events(agent_id, 0)?;
     let mut latest: Option<(String, i64)> = None;
     let mut started: HashMap<String, i64> = HashMap::new();
     for e in &events {
-        if let EventKind::ExternalSession { engine, session_id, upto } = &e.kind {
+        if let EventKind::ExternalSession {
+            engine,
+            session_id,
+            upto,
+        } = &e.kind
+        {
             if engine == engine_id {
                 started.entry(session_id.clone()).or_insert(e.seq);
                 latest = Some((session_id.clone(), *upto));
             }
         }
     }
-    let Some((sid, upto)) = latest else { return Ok((None, 0)) };
+    let Some((sid, upto)) = latest else {
+        return Ok((None, 0));
+    };
     let start = started[&sid];
-    let rewound = ws.store().rewound_ranges()?.iter().any(|(to, at)| *at > start && *to < upto);
-    Ok(if rewound { (None, 0) } else { (Some(sid), upto) })
+    let rewound = ws
+        .store()
+        .rewound_ranges()?
+        .iter()
+        .any(|(to, at)| *at > start && *to < upto);
+    Ok(if rewound {
+        (None, 0)
+    } else {
+        (Some(sid), upto)
+    })
 }
 
 struct Invocation {
@@ -636,7 +810,15 @@ struct Invocation {
 
 /// Run Claude Code once: send the agent's new messages (or `extra`), record
 /// what happens, and report how it ended.
-async fn invoke(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, ctl: &RunCtl, only: Option<&'static [&'static str]>, extra: Option<&str>, purpose: &str) -> Result<Invocation, Abort> {
+async fn invoke(
+    ws: &Arc<Workspace>,
+    agent: &AgentInfo,
+    engine: &EngineConfig,
+    ctl: &RunCtl,
+    only: Option<&'static [&'static str]>,
+    extra: Option<&str>,
+    purpose: &str,
+) -> Result<Invocation, Abort> {
     let rt = &ws.rt;
     let record = extra.is_none();
     let read_only = agent.read_only;
@@ -645,13 +827,22 @@ async fn invoke(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, c
     // What to send.
     let hist = context::load(ws.store(), &agent.id)?;
     let agents = ws.agents()?;
-    let pending: Vec<&Event> = hist.events.iter().filter(|e| e.seq > upto && matches!(e.kind, EventKind::Message { .. })).collect();
+    let pending: Vec<&Event> = hist
+        .events
+        .iter()
+        .filter(|e| e.seq > upto && matches!(e.kind, EventKind::Message { .. }))
+        .collect();
     let mut prompt = String::new();
     if session.is_none() {
         // A new Claude Code session: bring it up to date with what came
         // before in this workspace (earlier engine, or before a rewind).
         let first = pending.first().map(|e| e.seq).unwrap_or(i64::MAX);
-        let earlier: Vec<Event> = hist.events.iter().filter(|e| e.seq < first).cloned().collect();
+        let earlier: Vec<Event> = hist
+            .events
+            .iter()
+            .filter(|e| e.seq < first)
+            .cloned()
+            .collect();
         if !earlier.is_empty() || hist.summary.is_some() {
             let mut h = String::new();
             if let Some(s) = &hist.summary {
@@ -682,7 +873,11 @@ async fn invoke(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, c
                         Sender::User => prompt.push_str(text),
                         Sender::Harness => prompt.push_str(&format!("[KodoKuru] {text}")),
                         Sender::Agent { id } => {
-                            let name = agents.iter().find(|a| &a.id == id).map(|a| a.name.clone()).unwrap_or_else(|| id.clone());
+                            let name = agents
+                                .iter()
+                                .find(|a| &a.id == id)
+                                .map(|a| a.name.clone())
+                                .unwrap_or_else(|| id.clone());
                             prompt.push_str(&format!("[Message from {name}]\n{text}"))
                         }
                     }
@@ -704,7 +899,17 @@ async fn invoke(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, c
     let projects = ws.root().join("claude").join("projects");
     let plugin = ws.root().join("claude").join("plugin");
     let skills = ws.skills_dir();
-    for d in [&config, &config.join("projects"), &projects, &plugin.join(".claude-plugin"), &plugin.join("skills"), &skills, &ws.outputs_dir(), &ws.inputs_dir(), &ws.files_dir()] {
+    for d in [
+        &config,
+        &config.join("projects"),
+        &projects,
+        &plugin.join(".claude-plugin"),
+        &plugin.join("skills"),
+        &skills,
+        &ws.outputs_dir(),
+        &ws.inputs_dir(),
+        &ws.files_dir(),
+    ] {
         std::fs::create_dir_all(d).map_err(|e| Abort::Fail(anyhow!("{}: {e}", d.display())))?;
     }
     let manifest = plugin.join(".claude-plugin").join("plugin.json");
@@ -713,8 +918,12 @@ async fn invoke(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, c
             .map_err(|e| Abort::Fail(e.into()))?;
     }
     let socket = Registry::socket(rt).await.map_err(Abort::Fail)?;
-    let bridge = std::env::current_exe().and_then(|p| p.canonicalize()).map_err(|e| Abort::Fail(e.into()))?;
-    let bridge = std::env::var_os("KODOKURU_BRIDGE").map(PathBuf::from).unwrap_or(bridge);
+    let bridge = std::env::current_exe()
+        .and_then(|p| p.canonicalize())
+        .map_err(|e| Abort::Fail(e.into()))?;
+    let bridge = std::env::var_os("KODOKURU_BRIDGE")
+        .map(PathBuf::from)
+        .unwrap_or(bridge);
     let sandbox = Sandbox {
         files: ws.files_dir(),
         inputs: ws.inputs_dir(),
@@ -730,13 +939,32 @@ async fn invoke(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, c
     };
     let key = rt.resolve_key(&engine.api_key).await.map_err(Abort::Fail)?;
     let settings = ws.settings();
-    let helper_engine = if agent.is_main() { rt_helper(ws, &settings).await } else { None };
+    let helper_engine = if agent.is_main() {
+        rt_helper(ws, &settings).await
+    } else {
+        None
+    };
     let session_arg = match &session {
         Some(s) => SessionArg::Resume(s.clone()),
         None => SessionArg::New(uuid_v4()),
     };
-    let registration = Registry::register(rt, McpSession { ws: ws.clone(), agent: agent.clone(), ctl: ctl.clone(), only, all_tools: false });
-    let args = claude_args(engine, read_only, &session_arg, &system_append(ws, agent, helper_engine.as_ref(), read_only), &registration.token);
+    let registration = Registry::register(
+        rt,
+        McpSession {
+            ws: ws.clone(),
+            agent: agent.clone(),
+            ctl: ctl.clone(),
+            only,
+            all_tools: false,
+        },
+    );
+    let args = claude_args(
+        engine,
+        read_only,
+        &session_arg,
+        &system_append(ws, agent, helper_engine.as_ref(), read_only),
+        &registration.token,
+    );
 
     let mut cmd = tokio::process::Command::new("bwrap");
     cmd.args(sandbox.bwrap_args());
@@ -745,12 +973,20 @@ async fn invoke(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, c
     for (k, v) in child_env(engine, &program, key.as_deref()) {
         cmd.env(k, v);
     }
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     let started = std::time::Instant::now();
-    let mut child = cmd.spawn().map_err(|e| Abort::Fail(anyhow!("starting Claude Code: {e}")))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| Abort::Fail(anyhow!("starting Claude Code: {e}")))?;
     {
         let mut stdin = child.stdin.take().context("stdin").map_err(Abort::Fail)?;
-        stdin.write_all(prompt.as_bytes()).await.map_err(|e| Abort::Fail(e.into()))?;
+        stdin
+            .write_all(prompt.as_bytes())
+            .await
+            .map_err(|e| Abort::Fail(e.into()))?;
         drop(stdin);
     }
     let stderr = child.stderr.take().context("stderr").map_err(Abort::Fail)?;
@@ -759,11 +995,18 @@ async fn invoke(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, c
         let _ = stderr.take(256 * 1024).read_to_end(&mut buf).await;
         String::from_utf8_lossy(&buf).into_owned()
     });
-    let mut lines = BufReader::new(child.stdout.take().context("stdout").map_err(Abort::Fail)?).lines();
+    let mut lines =
+        BufReader::new(child.stdout.take().context("stdout").map_err(Abort::Fail)?).lines();
     let mut stream = Stream::default();
     let wid = ws.id().to_string();
     ws.set_run_state(&agent.id, RunState::Running);
-    rt.publish(Some(&wid), Live::Phase { agent_id: agent.id.clone(), phase: "waiting".into() });
+    rt.publish(
+        Some(&wid),
+        Live::Phase {
+            agent_id: agent.id.clone(),
+            phase: "waiting".into(),
+        },
+    );
     let mut first_token_ms = None;
     let mut session_recorded = false;
     let mut cancelled = false;
@@ -777,28 +1020,73 @@ async fn invoke(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, c
             match o {
                 Out::Generating => {
                     first_token_ms.get_or_insert(started.elapsed().as_millis() as u64);
-                    rt.publish(Some(&wid), Live::Phase { agent_id: agent.id.clone(), phase: "generating".into() });
+                    rt.publish(
+                        Some(&wid),
+                        Live::Phase {
+                            agent_id: agent.id.clone(),
+                            phase: "generating".into(),
+                        },
+                    );
                 }
                 Out::Delta { text, reasoning } => {
                     if record {
-                        rt.publish(Some(&wid), Live::Delta { agent_id: agent.id.clone(), text, reasoning });
+                        rt.publish(
+                            Some(&wid),
+                            Live::Delta {
+                                agent_id: agent.id.clone(),
+                                text,
+                                reasoning,
+                            },
+                        );
                     }
                 }
-                Out::Assistant { content, reasoning, calls, usage } => {
+                Out::Assistant {
+                    content,
+                    reasoning,
+                    calls,
+                    usage,
+                } => {
                     if record {
                         ws.emit(
                             Some(&agent.id),
-                            EventKind::Assistant { content, reasoning, tool_calls: calls, usage, engine: engine.id.clone(), finish_reason: None, cut_off: None },
+                            EventKind::Assistant {
+                                content,
+                                reasoning,
+                                tool_calls: calls,
+                                usage,
+                                engine: engine.id.clone(),
+                                finish_reason: None,
+                                cut_off: None,
+                            },
                         )?;
                     }
                 }
-                Out::ToolResult { call_id, name, output, is_error } => {
+                Out::ToolResult {
+                    call_id,
+                    name,
+                    output,
+                    is_error,
+                } => {
                     if record {
-                        ws.emit(Some(&agent.id), EventKind::ToolResult { call_id, name, output, is_error })?;
+                        ws.emit(
+                            Some(&agent.id),
+                            EventKind::ToolResult {
+                                call_id,
+                                name,
+                                output,
+                                is_error,
+                            },
+                        )?;
                     }
                 }
                 Out::Notice { level, text } => ws.notice(Some(&agent.id), level, text),
-                Out::Waiting(reason) => ws.set_run_state(&agent.id, RunState::WaitingEngine { engine: engine.id.clone(), reason }),
+                Out::Waiting(reason) => ws.set_run_state(
+                    &agent.id,
+                    RunState::WaitingEngine {
+                        engine: engine.id.clone(),
+                        reason,
+                    },
+                ),
                 Out::Running => ws.set_run_state(&agent.id, RunState::Running),
             }
         }
@@ -808,7 +1096,14 @@ async fn invoke(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, c
                     ws.notice(Some(&agent.id), "warn", "Claude Code could not connect to KodoKuru's tools (MCP); it can only read and edit files this time.");
                 }
                 // The prompt is now part of the Claude Code session.
-                ws.emit(Some(&agent.id), EventKind::ExternalSession { engine: engine.id.clone(), session_id: sid.clone(), upto: new_upto })?;
+                ws.emit(
+                    Some(&agent.id),
+                    EventKind::ExternalSession {
+                        engine: engine.id.clone(),
+                        session_id: sid.clone(),
+                        upto: new_upto,
+                    },
+                )?;
                 session_recorded = true;
             }
         }
@@ -823,33 +1118,89 @@ async fn invoke(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, c
     let exit_ok = matches!(status, Ok(Ok(s)) if s.success());
     let stderr = err_task.await.unwrap_or_default();
     for o in stream.finish() {
-        if let (true, Out::Assistant { content, reasoning, calls, usage }) = (record, o) {
-            ws.emit(Some(&agent.id), EventKind::Assistant { content, reasoning, tool_calls: calls, usage, engine: engine.id.clone(), finish_reason: None, cut_off: None })?;
+        if let (
+            true,
+            Out::Assistant {
+                content,
+                reasoning,
+                calls,
+                usage,
+            },
+        ) = (record, o)
+        {
+            ws.emit(
+                Some(&agent.id),
+                EventKind::Assistant {
+                    content,
+                    reasoning,
+                    tool_calls: calls,
+                    usage,
+                    engine: engine.id.clone(),
+                    finish_reason: None,
+                    cut_off: None,
+                },
+            )?;
         }
     }
     drop(registration);
-    let end = if cancelled { End::Failed("cancelled".into()) } else { stream.end(exit_ok, &stderr) };
-    record_call(ws, &agent.id, engine, &stream, &end, purpose, started, first_token_ms, cancelled);
+    let end = if cancelled {
+        End::Failed("cancelled".into())
+    } else {
+        stream.end(exit_ok, &stderr)
+    };
+    record_call(
+        ws,
+        &agent.id,
+        engine,
+        &stream,
+        &end,
+        purpose,
+        started,
+        first_token_ms,
+        cancelled,
+    );
     if cancelled {
         return agent::exit_cancelled();
     }
     if !matches!(end, End::Done(_)) && !stderr.trim().is_empty() {
-        tracing::warn!("claude code stderr: {}", kk_llm::truncate(stderr.trim(), 2000));
+        tracing::warn!(
+            "claude code stderr: {}",
+            kk_llm::truncate(stderr.trim(), 2000)
+        );
     }
-    Ok(Invocation { end, used_tools: stream.used_tools })
+    Ok(Invocation {
+        end,
+        used_tools: stream.used_tools,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
-fn record_call(ws: &Workspace, agent_id: &str, engine: &EngineConfig, s: &Stream, end: &End, purpose: &str, started: std::time::Instant, first_token_ms: Option<u64>, cancelled: bool) {
+fn record_call(
+    ws: &Workspace,
+    agent_id: &str,
+    engine: &EngineConfig,
+    s: &Stream,
+    end: &End,
+    purpose: &str,
+    started: std::time::Instant,
+    first_token_ms: Option<u64>,
+    cancelled: bool,
+) {
     let r = s.result.clone().unwrap_or(Value::Null);
     let u = &r["usage"];
     let known = |v: Option<u64>| v.filter(|n| *n > 0).map(|n| n as u32);
-    let prompt = u["input_tokens"].as_u64().map(|i| i + u["cache_read_input_tokens"].as_u64().unwrap_or(0) + u["cache_creation_input_tokens"].as_u64().unwrap_or(0));
+    let prompt = u["input_tokens"].as_u64().map(|i| {
+        i + u["cache_read_input_tokens"].as_u64().unwrap_or(0)
+            + u["cache_creation_input_tokens"].as_u64().unwrap_or(0)
+    });
     let (outcome, error) = match end {
         _ if cancelled => ("cancelled", None),
         End::Done(_) => ("complete", None),
         End::UsageLimit(_) => ("usage_limit", None),
-        End::Auth(m) => ("error", Some(format!("sign-in: {}", kk_llm::truncate(m, 200)))),
+        End::Auth(m) => (
+            "error",
+            Some(format!("sign-in: {}", kk_llm::truncate(m, 200))),
+        ),
         End::Failed(m) => ("error", Some(kk_llm::truncate(m, 300))),
     };
     let _ = ws.emit(
@@ -885,16 +1236,36 @@ pub(crate) fn uuid_v4() -> String {
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
 }
 
 /// Wait for a usage limit to reset (cancellable). Err = pause instead.
-async fn wait_for_reset(ws: &Workspace, agent_id: &str, engine: &EngineConfig, ctl: &RunCtl, resets: Option<i64>) -> Result<(), Abort> {
+async fn wait_for_reset(
+    ws: &Workspace,
+    agent_id: &str,
+    engine: &EngineConfig,
+    ctl: &RunCtl,
+    resets: Option<i64>,
+) -> Result<(), Abort> {
     wait_for_limit(ws, agent_id, engine, ctl, resets, "Claude").await
 }
 
 /// Wait for a plan's usage limit to reset (cancellable). Err = pause instead.
-pub(crate) async fn wait_for_limit(ws: &Workspace, agent_id: &str, engine: &EngineConfig, ctl: &RunCtl, resets: Option<i64>, plan: &str) -> Result<(), Abort> {
+pub(crate) async fn wait_for_limit(
+    ws: &Workspace,
+    agent_id: &str,
+    engine: &EngineConfig,
+    ctl: &RunCtl,
+    resets: Option<i64>,
+    plan: &str,
+) -> Result<(), Abort> {
     let now = chrono::Utc::now().timestamp();
     let Some(at) = resets.filter(|t| *t > now - 3600) else {
         return exit_paused(format!("the {plan} usage limit of engine `{}` was reached and no reset time was given; send a message to try again later", engine.id));
@@ -907,9 +1278,21 @@ pub(crate) async fn wait_for_limit(ws: &Workspace, agent_id: &str, engine: &Engi
             chrono::DateTime::from_timestamp(at, 0).map(|t| t.format("%a %H:%M").to_string()).unwrap_or_default()
         ));
     }
-    let when = chrono::DateTime::from_timestamp(at + 60, 0).map(|t| t.format("%a %H:%M UTC").to_string()).unwrap_or_default();
-    ws.notice(Some(agent_id), "warn", format!("{plan} usage limit reached; continuing automatically at {when}."));
-    ws.set_run_state(agent_id, RunState::WaitingEngine { engine: engine.id.clone(), reason: format!("{plan} usage limit reached; continuing at {when}") });
+    let when = chrono::DateTime::from_timestamp(at + 60, 0)
+        .map(|t| t.format("%a %H:%M UTC").to_string())
+        .unwrap_or_default();
+    ws.notice(
+        Some(agent_id),
+        "warn",
+        format!("{plan} usage limit reached; continuing automatically at {when}."),
+    );
+    ws.set_run_state(
+        agent_id,
+        RunState::WaitingEngine {
+            engine: engine.id.clone(),
+            reason: format!("{plan} usage limit reached; continuing at {when}"),
+        },
+    );
     tokio::select! {
         _ = tokio::time::sleep(Duration::from_secs(secs)) => Ok(()),
         _ = ctl.cancel.cancelled() => agent::exit_cancelled(),
@@ -917,8 +1300,22 @@ pub(crate) async fn wait_for_limit(ws: &Workspace, agent_id: &str, engine: &Engi
 }
 
 /// Claude Code's own completion check, as a turn in its session.
-pub(crate) async fn self_check(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, ctl: &RunCtl) -> Result<String, Abort> {
-    let inv = invoke(ws, agent, engine, ctl, None, Some(prompt::COMPLETION_CHECK), "self_check").await?;
+pub(crate) async fn self_check(
+    ws: &Arc<Workspace>,
+    agent: &AgentInfo,
+    engine: &EngineConfig,
+    ctl: &RunCtl,
+) -> Result<String, Abort> {
+    let inv = invoke(
+        ws,
+        agent,
+        engine,
+        ctl,
+        None,
+        Some(prompt::COMPLETION_CHECK),
+        "self_check",
+    )
+    .await?;
     Ok(match inv.end {
         End::Done(t) => t,
         _ => String::new(),
@@ -926,7 +1323,13 @@ pub(crate) async fn self_check(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &
 }
 
 /// The agent loop for an agent on a Claude Code engine.
-pub(crate) async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl, mode: Mode, engine: &EngineConfig) -> Result<String, Abort> {
+pub(crate) async fn run_turns(
+    ws: &Arc<Workspace>,
+    agent: &AgentInfo,
+    ctl: &RunCtl,
+    mode: Mode,
+    engine: &EngineConfig,
+) -> Result<String, Abort> {
     let only = match mode {
         Mode::Helper { only } => only,
         Mode::Main { .. } => None,
@@ -973,14 +1376,29 @@ pub(crate) async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunC
 }
 
 /// What the Inference panel shows for an agent on Claude Code.
-pub async fn inspect(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig) -> Result<Value> {
+pub async fn inspect(
+    ws: &Arc<Workspace>,
+    agent: &AgentInfo,
+    engine: &EngineConfig,
+) -> Result<Value> {
     let settings = ws.settings();
     let helper_engine = rt_helper(ws, &settings).await;
-    let ctx = tools::ToolCtx { ws: ws.clone(), agent: agent.clone(), cancel: Default::default(), ctl: RunCtl::detached(), call_id: String::new(), read_only: false };
+    let ctx = tools::ToolCtx {
+        ws: ws.clone(),
+        agent: agent.clone(),
+        cancel: Default::default(),
+        ctl: RunCtl::detached(),
+        call_id: String::new(),
+        read_only: false,
+    };
     let mcp_tools = mcp::tools_for(&ctx, None).await;
     let (session, upto) = current_session(ws, &agent.id, &engine.id)?;
     let mut eng = serde_json::to_value(engine)?;
-    eng["api_key"] = json!(if engine.api_key.is_empty() { "none (Claude subscription sign-in)" } else { "configured (Anthropic API key)" });
+    eng["api_key"] = json!(if engine.api_key.is_empty() {
+        "none (Claude subscription sign-in)"
+    } else {
+        "configured (Anthropic API key)"
+    });
     Ok(json!({
         "backend": "claude_code",
         "agent": agent.name,
@@ -1006,9 +1424,15 @@ pub async fn inspect(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConf
     }))
 }
 
-pub(crate) async fn rt_helper(ws: &Workspace, settings: &WorkspaceSettings) -> Option<EngineConfig> {
+pub(crate) async fn rt_helper(
+    ws: &Workspace,
+    settings: &WorkspaceSettings,
+) -> Option<EngineConfig> {
     settings.helper_engine.as_ref()?;
-    ws.rt.chat_engine(settings, settings.helper_engine.as_deref()).await.ok()
+    ws.rt
+        .chat_engine(settings, settings.helper_engine.as_deref())
+        .await
+        .ok()
 }
 
 /// Claude Code's config folder (its sign-in and settings) in the home, so
@@ -1024,8 +1448,25 @@ pub fn plain_command(home_root: &Path, engine: &EngineConfig) -> Result<std::pro
     let config = config_dir(home_root);
     std::fs::create_dir_all(&config)?;
     let mut c = std::process::Command::new(&program.path);
-    c.env_clear().env("PATH", &program.path_env).env("HOME", &config).env("CLAUDE_CONFIG_DIR", &config).env("DISABLE_AUTOUPDATER", "1");
-    for k in ["TERM", "LANG", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "DISPLAY", "BROWSER"] {
+    c.env_clear()
+        .env("PATH", &program.path_env)
+        .env("HOME", &config)
+        .env("CLAUDE_CONFIG_DIR", &config)
+        .env("DISABLE_AUTOUPDATER", "1");
+    for k in [
+        "TERM",
+        "LANG",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "NODE_EXTRA_CA_CERTS",
+        "DISPLAY",
+        "BROWSER",
+    ] {
         if let Ok(v) = std::env::var(k) {
             c.env(k, v);
         }
@@ -1113,21 +1554,52 @@ mod tests {
         assert!(out.contains(&Out::Generating));
         // Each tool call is recorded as soon as it arrives (with the text
         // before it); the final text is its own event.
-        let asst: Vec<&Out> = out.iter().filter(|o| matches!(o, Out::Assistant { .. })).collect();
+        let asst: Vec<&Out> = out
+            .iter()
+            .filter(|o| matches!(o, Out::Assistant { .. }))
+            .collect();
         assert_eq!(asst.len(), 3, "{out:?}");
-        let Out::Assistant { content, reasoning, calls, usage } = asst[0] else { unreachable!() };
+        let Out::Assistant {
+            content,
+            reasoning,
+            calls,
+            usage,
+        } = asst[0]
+        else {
+            unreachable!()
+        };
         assert_eq!(content, "Working.");
         assert_eq!(reasoning.as_deref(), Some("plan"));
-        assert_eq!(calls.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["run_command"]);
+        assert_eq!(
+            calls.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            ["run_command"]
+        );
         assert_eq!(usage.as_ref().unwrap().prompt_tokens, 100);
-        assert!(matches!(asst[1], Out::Assistant { calls, content, .. } if calls[0].name == "Write" && content.is_empty()));
-        assert!(matches!(asst[2], Out::Assistant { calls, content, .. } if calls.is_empty() && content == "Done."));
-        assert!(out.contains(&Out::ToolResult { call_id: "t1".into(), name: "run_command".into(), output: "a b".into(), is_error: false }));
-        assert!(out.contains(&Out::ToolResult { call_id: "t2".into(), name: "Write".into(), output: "denied".into(), is_error: true }));
+        assert!(
+            matches!(asst[1], Out::Assistant { calls, content, .. } if calls[0].name == "Write" && content.is_empty())
+        );
+        assert!(
+            matches!(asst[2], Out::Assistant { calls, content, .. } if calls.is_empty() && content == "Done.")
+        );
+        assert!(out.contains(&Out::ToolResult {
+            call_id: "t1".into(),
+            name: "run_command".into(),
+            output: "a b".into(),
+            is_error: false
+        }));
+        assert!(out.contains(&Out::ToolResult {
+            call_id: "t2".into(),
+            name: "Write".into(),
+            output: "denied".into(),
+            is_error: true
+        }));
         assert!(!format!("{out:?}").contains("subagent"));
         // The assistant event comes before its tool results.
         let pos = |f: &dyn Fn(&Out) -> bool| out.iter().position(f).unwrap();
-        assert!(pos(&|o| matches!(o, Out::Assistant { .. })) < pos(&|o| matches!(o, Out::ToolResult { .. })));
+        assert!(
+            pos(&|o| matches!(o, Out::Assistant { .. }))
+                < pos(&|o| matches!(o, Out::ToolResult { .. }))
+        );
         assert_eq!(s.end(true, ""), End::Done("Done.".into()));
         assert!(s.used_tools);
     }
@@ -1135,24 +1607,42 @@ mod tests {
     #[test]
     fn usage_limits_auth_and_failures_are_told_apart() {
         let mut s = Stream::default();
-        feed(&mut s, &[
-            json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1900000000, "rateLimitType": "five_hour"}}),
-            json!({"type": "assistant", "parent_tool_use_id": null, "error": "rate_limit", "message": {"id": "x", "content": [{"type": "text", "text": "limit"}]}}),
-            json!({"type": "result", "subtype": "success", "is_error": true, "result": "You've hit your limit"}),
-        ]);
+        feed(
+            &mut s,
+            &[
+                json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1900000000, "rateLimitType": "five_hour"}}),
+                json!({"type": "assistant", "parent_tool_use_id": null, "error": "rate_limit", "message": {"id": "x", "content": [{"type": "text", "text": "limit"}]}}),
+                json!({"type": "result", "subtype": "success", "is_error": true, "result": "You've hit your limit"}),
+            ],
+        );
         assert_eq!(s.end(false, ""), End::UsageLimit(Some(1900000000)));
 
         let mut s = Stream::default();
-        feed(&mut s, &[json!({"type": "result", "subtype": "success", "is_error": true, "result": "Claude AI usage limit reached|1900000123"})]);
+        feed(
+            &mut s,
+            &[
+                json!({"type": "result", "subtype": "success", "is_error": true, "result": "Claude AI usage limit reached|1900000123"}),
+            ],
+        );
         assert_eq!(s.end(false, ""), End::UsageLimit(Some(1900000123)));
 
         let mut s = Stream::default();
-        feed(&mut s, &[json!({"type": "result", "subtype": "success", "is_error": true, "result": "Not logged in · Please run /login"})]);
+        feed(
+            &mut s,
+            &[
+                json!({"type": "result", "subtype": "success", "is_error": true, "result": "Not logged in · Please run /login"}),
+            ],
+        );
         assert!(matches!(s.end(false, ""), End::Auth(_)));
 
         let mut s = Stream::default();
         assert_eq!(s.end(false, "boom"), End::Failed("boom".into()));
-        feed(&mut s, &[json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "errors": ["tool crashed"]})]);
+        feed(
+            &mut s,
+            &[
+                json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "errors": ["tool crashed"]}),
+            ],
+        );
         assert_eq!(s.end(false, ""), End::Failed("tool crashed".into()));
 
         // A warning is a notice, once.
@@ -1160,17 +1650,25 @@ mod tests {
         let w = json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed_warning", "utilization": 0.82, "rateLimitType": "five_hour", "resetsAt": 1900000000}});
         let out = feed(&mut s, &[w.clone(), w]);
         assert_eq!(out.len(), 1);
-        assert!(matches!(&out[0], Out::Notice { text, .. } if text.contains("82%") && text.contains("five-hour")));
-        assert_eq!(s.end(true, ""), End::Failed("Claude Code ended without a result".into()));
+        assert!(
+            matches!(&out[0], Out::Notice { text, .. } if text.contains("82%") && text.contains("five-hour"))
+        );
+        assert_eq!(
+            s.end(true, ""),
+            End::Failed("Claude Code ended without a result".into())
+        );
     }
 
     #[test]
     fn api_retries_show_as_waiting() {
         let mut s = Stream::default();
-        let out = feed(&mut s, &[
-            json!({"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10, "error": "overloaded"}),
-            json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "message_start"}}),
-        ]);
+        let out = feed(
+            &mut s,
+            &[
+                json!({"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10, "error": "overloaded"}),
+                json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "message_start"}}),
+            ],
+        );
         assert!(matches!(&out[0], Out::Waiting(r) if r.contains("overloaded")));
         assert_eq!(out[1], Out::Running);
     }
@@ -1180,15 +1678,25 @@ mod tests {
         let e: EngineConfig = toml::from_str("id = \"claude\"\nbackend = \"claude_code\"\nmodel = \"opus\"\nreasoning_effort = \"high\"").unwrap();
         let a = claude_args(&e, false, &SessionArg::Resume("S".into()), "x", "T");
         let has = |k: &str, v: &str| a.windows(2).any(|w| w[0] == k && w[1] == v);
-        assert!(a.contains(&"--restricted".to_string()) && a.contains(&"--strict-mcp-config".to_string()));
+        assert!(
+            a.contains(&"--restricted".to_string())
+                && a.contains(&"--strict-mcp-config".to_string())
+        );
         assert!(has("--tools", TOOLS) && !TOOLS.contains("Bash"));
         assert!(has("--permission-prompt-tool", "mcp__kodokuru__permission"));
         assert!(has("--resume", "S") && has("--model", "opus") && has("--effort", "high"));
         let s = a.iter().position(|x| x == "--settings").unwrap();
-        assert!(a[s + 1].contains("\"commit\":\"\""), "no AI attribution in commits");
+        assert!(
+            a[s + 1].contains("\"commit\":\"\""),
+            "no AI attribution in commits"
+        );
         let ro = claude_args(&e, true, &SessionArg::New("N".into()), "x", "T");
-        assert!(ro.windows(2).any(|w| w[0] == "--tools" && w[1] == READ_ONLY_TOOLS));
-        assert!(ro.windows(2).any(|w| w[0] == "--disallowedTools" && w[1].contains("Write")));
+        assert!(ro
+            .windows(2)
+            .any(|w| w[0] == "--tools" && w[1] == READ_ONLY_TOOLS));
+        assert!(ro
+            .windows(2)
+            .any(|w| w[0] == "--disallowedTools" && w[1].contains("Write")));
         assert!(ro.windows(2).any(|w| w[0] == "--session-id" && w[1] == "N"));
     }
 
@@ -1196,17 +1704,30 @@ mod tests {
     fn engine_validation() {
         let ok: EngineConfig = toml::from_str("id = \"c\"\nbackend = \"claude_code\"").unwrap();
         ok.validate().unwrap();
-        let t: EngineConfig = toml::from_str("id = \"c\"\nbackend = \"claude_code\"\ntemperature = 0.5").unwrap();
-        assert!(t.validate().is_err(), "sampling settings are refused, not ignored");
-        let e: EngineConfig = toml::from_str("id = \"c\"\nbackend = \"claude_code\"\nreasoning_effort = \"huge\"").unwrap();
+        let t: EngineConfig =
+            toml::from_str("id = \"c\"\nbackend = \"claude_code\"\ntemperature = 0.5").unwrap();
+        assert!(
+            t.validate().is_err(),
+            "sampling settings are refused, not ignored"
+        );
+        let e: EngineConfig =
+            toml::from_str("id = \"c\"\nbackend = \"claude_code\"\nreasoning_effort = \"huge\"")
+                .unwrap();
         assert!(e.validate().is_err());
-        let u: EngineConfig = toml::from_str("id = \"c\"\nbackend = \"claude_code\"\nbase_url = \"http://10.0.0.5:8080\"").unwrap();
+        let u: EngineConfig = toml::from_str(
+            "id = \"c\"\nbackend = \"claude_code\"\nbase_url = \"http://10.0.0.5:8080\"",
+        )
+        .unwrap();
         assert!(u.validate().is_err(), "plain http only to a local gateway");
     }
 
     #[test]
     fn sandbox_shows_only_the_workspace() {
-        let p = Program { path: "/opt/x/claude".into(), extra_ro: vec!["/home/u/.local/share/claude".into()], path_env: "/usr/bin".into() };
+        let p = Program {
+            path: "/opt/x/claude".into(),
+            extra_ro: vec!["/home/u/.local/share/claude".into()],
+            path_env: "/usr/bin".into(),
+        };
         let s = Sandbox {
             files: "/h/ws/files".into(),
             inputs: "/h/ws/inputs".into(),
@@ -1220,14 +1741,35 @@ mod tests {
             program: p,
             read_only: true,
         };
-        let a: Vec<String> = s.bwrap_args().iter().map(|x| x.to_string_lossy().into_owned()).collect();
-        let has3 = |k: &str, from: &str, to: &str| a.windows(3).any(|w| w[0] == k && w[1] == from && w[2] == to);
+        let a: Vec<String> = s
+            .bwrap_args()
+            .iter()
+            .map(|x| x.to_string_lossy().into_owned())
+            .collect();
+        let has3 = |k: &str, from: &str, to: &str| {
+            a.windows(3)
+                .any(|w| w[0] == k && w[1] == from && w[2] == to)
+        };
         assert_eq!(&a[..2], ["--tmpfs", "/"], "empty root");
-        assert!(has3("--ro-bind", "/h/ws/files", "/workspace"), "read-only agent: read-only workspace");
+        assert!(
+            has3("--ro-bind", "/h/ws/files", "/workspace"),
+            "read-only agent: read-only workspace"
+        );
         assert!(has3("--ro-bind", "/h/ws/inputs", "/inputs"));
-        assert!(has3("--ro-bind", "/home/u/.local/share/claude", "/home/u/.local/share/claude"));
+        assert!(has3(
+            "--ro-bind",
+            "/home/u/.local/share/claude",
+            "/home/u/.local/share/claude"
+        ));
         assert!(has3("--bind", "/h/claude-code", "/kk/claude"));
-        assert!(!a.iter().any(|x| x == "/h" || x == "/home" || x.starts_with("/h/vault")), "nothing else of the home");
-        assert!(a.contains(&"--die-with-parent".to_string()) && a.contains(&"--unshare-pid".to_string()));
+        assert!(
+            !a.iter()
+                .any(|x| x == "/h" || x == "/home" || x.starts_with("/h/vault")),
+            "nothing else of the home"
+        );
+        assert!(
+            a.contains(&"--die-with-parent".to_string())
+                && a.contains(&"--unshare-pid".to_string())
+        );
     }
 }

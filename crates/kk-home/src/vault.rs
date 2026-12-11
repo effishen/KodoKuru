@@ -43,9 +43,17 @@ pub struct KdfParams {
 
 impl KdfParams {
     /// 64 MiB, 3 passes: a few hundred ms on a desktop CPU.
-    pub const DEFAULT: KdfParams = KdfParams { m_cost_kib: 64 * 1024, t_cost: 3, p_cost: 1 };
+    pub const DEFAULT: KdfParams = KdfParams {
+        m_cost_kib: 64 * 1024,
+        t_cost: 3,
+        p_cost: 1,
+    };
     /// Cheap parameters for tests only.
-    pub const TEST: KdfParams = KdfParams { m_cost_kib: 256, t_cost: 1, p_cost: 1 };
+    pub const TEST: KdfParams = KdfParams {
+        m_cost_kib: 256,
+        t_cost: 1,
+        p_cost: 1,
+    };
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -195,9 +203,18 @@ fn seal(key: &[u8; 32], plaintext: &[u8], aad: &[u8]) -> Result<Sealed> {
     let mut nonce = [0u8; 24];
     rand::thread_rng().fill_bytes(&mut nonce);
     let ct = cipher
-        .encrypt(XNonce::from_slice(&nonce), Payload { msg: plaintext, aad })
+        .encrypt(
+            XNonce::from_slice(&nonce),
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
         .map_err(|_| anyhow!("encryption failed"))?;
-    Ok(Sealed { nonce: B64.encode(nonce), ct: B64.encode(ct) })
+    Ok(Sealed {
+        nonce: B64.encode(nonce),
+        ct: B64.encode(ct),
+    })
 }
 
 fn open(key: &[u8; 32], s: &Sealed, aad: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
@@ -217,13 +234,19 @@ fn make_wrap(secret: &[u8], master: &[u8; 32], aad: &[u8], kdf: KdfParams) -> Re
     let mut salt = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut salt);
     let kek = derive_kek(secret, &salt, kdf)?;
-    Ok(Wrap { salt: B64.encode(salt), kdf, sealed: seal(&kek, master, aad)? })
+    Ok(Wrap {
+        salt: B64.encode(salt),
+        kdf,
+        sealed: seal(&kek, master, aad)?,
+    })
 }
 
 fn unwrap_master(secret: &[u8], w: &Wrap, aad: &[u8]) -> Result<Option<Zeroizing<[u8; 32]>>> {
     let salt = B64.decode(&w.salt).context("corrupt vault salt")?;
     let kek = derive_kek(secret, &salt, w.kdf)?;
-    let Some(plain) = open(&kek, &w.sealed, aad) else { return Ok(None) };
+    let Some(plain) = open(&kek, &w.sealed, aad) else {
+        return Ok(None);
+    };
     if plain.len() != 32 {
         bail!("corrupt vault: master key has wrong length");
     }
@@ -236,14 +259,23 @@ fn make_verifier(password: &str, kdf: KdfParams) -> Result<Verifier> {
     let mut salt = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut salt);
     let h = derive_kek(password.as_bytes(), &salt, kdf)?;
-    Ok(Verifier { salt: B64.encode(salt), kdf, hash: B64.encode(h.as_ref()) })
+    Ok(Verifier {
+        salt: B64.encode(salt),
+        kdf,
+        hash: B64.encode(h.as_ref()),
+    })
 }
 
 fn check_verifier(password: &str, v: &Verifier) -> Result<bool> {
     let salt = B64.decode(&v.salt).context("corrupt verifier salt")?;
     let want = B64.decode(&v.hash).context("corrupt verifier")?;
     let got = derive_kek(password.as_bytes(), &salt, v.kdf)?;
-    Ok(want.len() == 32 && want.iter().zip(got.iter()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0)
+    Ok(want.len() == 32
+        && want
+            .iter()
+            .zip(got.iter())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0)
 }
 
 fn new_user_id() -> String {
@@ -259,9 +291,12 @@ pub fn validate_user_name(name: &str) -> Result<String> {
     let ok = !n.is_empty()
         && n.len() <= 32
         && n.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
     if !ok {
-        bail!("user names use 1–32 letters, digits, '.', '_' or '-', starting with a letter or digit");
+        bail!(
+            "user names use 1–32 letters, digits, '.', '_' or '-', starting with a letter or digit"
+        );
     }
     Ok(n)
 }
@@ -274,8 +309,15 @@ fn new_recovery_key() -> String {
     // 32 symbols: `byte % 32` is unbiased.
     let mut bytes = [0u8; 52];
     rand::thread_rng().fill_bytes(&mut bytes);
-    let chars: Vec<char> = bytes.iter().map(|b| ALPHABET[(*b as usize) % 32] as char).collect();
-    chars.chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join("-")
+    let chars: Vec<char> = bytes
+        .iter()
+        .map(|b| ALPHABET[(*b as usize) % 32] as char)
+        .collect();
+    chars
+        .chunks(4)
+        .map(|c| c.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 fn normalize_recovery(input: &str) -> String {
@@ -340,7 +382,10 @@ impl std::fmt::Display for UnlockError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             UnlockError::WrongCredentials => write!(f, "wrong name, password or recovery key"),
-            UnlockError::CannotUnlock => write!(f, "KodoKuru is locked after a restart: an admin needs to log in first"),
+            UnlockError::CannotUnlock => write!(
+                f,
+                "KodoKuru is locked after a restart: an admin needs to log in first"
+            ),
             UnlockError::Other(e) => write!(f, "{e:#}"),
         }
     }
@@ -357,7 +402,12 @@ impl From<anyhow::Error> for UnlockError {
 impl UnlockedVault {
     /// Create a new vault with its first admin. Returns the unlocked vault
     /// and the recovery key, which must be shown to the user exactly once.
-    pub fn create(path: &Path, admin_name: &str, password: &str, kdf: KdfParams) -> Result<(Self, String)> {
+    pub fn create(
+        path: &Path,
+        admin_name: &str,
+        password: &str,
+        kdf: KdfParams,
+    ) -> Result<(Self, String)> {
         if exists(path) {
             bail!("vault already exists at {}", path.display());
         }
@@ -368,7 +418,12 @@ impl UnlockedVault {
         let recovery = new_recovery_key();
         let id = new_user_id();
         let admin = UserRecord {
-            key: Some(make_wrap(password.as_bytes(), &master, &user_key_aad(&id), kdf)?),
+            key: Some(make_wrap(
+                password.as_bytes(),
+                &master,
+                &user_key_aad(&id),
+                kdf,
+            )?),
             verifier: Some(make_verifier(password, kdf)?),
             id,
             name,
@@ -379,23 +434,40 @@ impl UnlockedVault {
         let file = VaultFile {
             version: 2,
             users: vec![admin],
-            recovery: make_wrap(normalize_recovery(&recovery).as_bytes(), &master, AAD_RECOVERY, kdf)?,
+            recovery: make_wrap(
+                normalize_recovery(&recovery).as_bytes(),
+                &master,
+                AAD_RECOVERY,
+                kdf,
+            )?,
             secrets: seal(&master, b"{}", AAD_SECRETS)?,
             updated_at: kk_core::now(),
         };
-        let v = UnlockedVault { path: path.to_path_buf(), master, secrets: BTreeMap::new(), file };
+        let v = UnlockedVault {
+            path: path.to_path_buf(),
+            master,
+            secrets: BTreeMap::new(),
+            file,
+        };
         v.persist()?;
         Ok((v, recovery))
     }
 
     /// Unlock with an admin's name and password; returns the user too.
-    pub fn unlock_login(path: &Path, name: &str, password: &str) -> Result<(Self, UserInfo), UnlockError> {
+    pub fn unlock_login(
+        path: &Path,
+        name: &str,
+        password: &str,
+    ) -> Result<(Self, UserInfo), UnlockError> {
         let file = load(path)?;
-        let Some(u) = find(&file.users, name) else { return Err(UnlockError::WrongCredentials) };
+        let Some(u) = find(&file.users, name) else {
+            return Err(UnlockError::WrongCredentials);
+        };
         let u = u.clone();
         match &u.key {
             Some(w) => {
-                let master = unwrap_master(password.as_bytes(), w, &u.key_aad())?.ok_or(UnlockError::WrongCredentials)?;
+                let master = unwrap_master(password.as_bytes(), w, &u.key_aad())?
+                    .ok_or(UnlockError::WrongCredentials)?;
                 let mut v = Self::finish(path, master, file)?;
                 // Fill in what a migrated admin lacks, now that we have the password.
                 v.complete_user(&u.id, password)?;
@@ -418,9 +490,16 @@ impl UnlockedVault {
     }
 
     fn finish(path: &Path, master: Zeroizing<[u8; 32]>, file: VaultFile) -> Result<Self> {
-        let plain = open(&master, &file.secrets, AAD_SECRETS).context("vault secrets do not decrypt (corrupt?)")?;
-        let secrets: BTreeMap<String, String> = serde_json::from_slice(&plain).context("parse secrets")?;
-        Ok(UnlockedVault { path: path.to_path_buf(), master, secrets, file })
+        let plain = open(&master, &file.secrets, AAD_SECRETS)
+            .context("vault secrets do not decrypt (corrupt?)")?;
+        let secrets: BTreeMap<String, String> =
+            serde_json::from_slice(&plain).context("parse secrets")?;
+        Ok(UnlockedVault {
+            path: path.to_path_buf(),
+            master,
+            secrets,
+            file,
+        })
     }
 
     // ------------------------------------------------------------ users
@@ -430,7 +509,11 @@ impl UnlockedVault {
     }
 
     pub fn user(&self, id: &str) -> Option<UserInfo> {
-        self.file.users.iter().find(|u| u.id == id).map(UserRecord::info)
+        self.file
+            .users
+            .iter()
+            .find(|u| u.id == id)
+            .map(UserRecord::info)
     }
 
     fn kdf(&self) -> KdfParams {
@@ -440,7 +523,9 @@ impl UnlockedVault {
     /// Check a login while unlocked. Also completes the account: a verifier
     /// for a migrated admin, a key wrap for a member who was made admin.
     pub fn login(&mut self, name: &str, password: &str) -> Result<Option<UserInfo>> {
-        let Some(u) = find(&self.file.users, name).cloned() else { return Ok(None) };
+        let Some(u) = find(&self.file.users, name).cloned() else {
+            return Ok(None);
+        };
         let ok = match (&u.verifier, &u.key) {
             (Some(v), _) => check_verifier(password, v)?,
             (None, Some(w)) => unwrap_master(password.as_bytes(), w, &u.key_aad())?
@@ -457,7 +542,9 @@ impl UnlockedVault {
     /// Check a user's own password (for changing it, or rotating the
     /// recovery key).
     pub fn verify(&self, id: &str, password: &str) -> Result<bool> {
-        let Some(u) = self.file.users.iter().find(|u| u.id == id) else { return Ok(false) };
+        let Some(u) = self.file.users.iter().find(|u| u.id == id) else {
+            return Ok(false);
+        };
         match (&u.verifier, &u.key) {
             (Some(v), _) => check_verifier(password, v),
             (None, Some(w)) => Ok(unwrap_master(password.as_bytes(), w, &u.key_aad())?
@@ -469,14 +556,24 @@ impl UnlockedVault {
     fn complete_user(&mut self, id: &str, password: &str) -> Result<()> {
         let kdf = self.kdf();
         let master = *self.master;
-        let u = self.file.users.iter_mut().find(|u| u.id == id).context("no such user")?;
+        let u = self
+            .file
+            .users
+            .iter_mut()
+            .find(|u| u.id == id)
+            .context("no such user")?;
         let mut changed = false;
         if u.verifier.is_none() {
             u.verifier = Some(make_verifier(password, kdf)?);
             changed = true;
         }
         if u.role == Role::Admin && (u.key.is_none() || u.legacy_key) {
-            u.key = Some(make_wrap(password.as_bytes(), &master, &user_key_aad(&u.id), kdf)?);
+            u.key = Some(make_wrap(
+                password.as_bytes(),
+                &master,
+                &user_key_aad(&u.id),
+                kdf,
+            )?);
             u.legacy_key = false;
             changed = true;
         }
@@ -495,7 +592,12 @@ impl UnlockedVault {
         let kdf = self.kdf();
         let id = new_user_id();
         let key = match role {
-            Role::Admin => Some(make_wrap(password.as_bytes(), &self.master, &user_key_aad(&id), kdf)?),
+            Role::Admin => Some(make_wrap(
+                password.as_bytes(),
+                &self.master,
+                &user_key_aad(&id),
+                kdf,
+            )?),
             Role::Member => None,
         };
         self.file.users.push(UserRecord {
@@ -517,10 +619,20 @@ impl UnlockedVault {
         validate_password(password)?;
         let kdf = self.kdf();
         let master = *self.master;
-        let u = self.file.users.iter_mut().find(|u| u.id == id).context("no such user")?;
+        let u = self
+            .file
+            .users
+            .iter_mut()
+            .find(|u| u.id == id)
+            .context("no such user")?;
         u.verifier = Some(make_verifier(password, kdf)?);
         if u.role == Role::Admin {
-            u.key = Some(make_wrap(password.as_bytes(), &master, &user_key_aad(id), kdf)?);
+            u.key = Some(make_wrap(
+                password.as_bytes(),
+                &master,
+                &user_key_aad(id),
+                kdf,
+            )?);
             u.legacy_key = false;
         }
         self.persist()
@@ -529,7 +641,12 @@ impl UnlockedVault {
     /// Change a user's name or role. Making someone a member drops
     /// their key wrap at once; making someone an admin gives them one at
     /// their next login (it needs their password).
-    pub fn update_user(&mut self, id: &str, name: Option<&str>, role: Option<Role>) -> Result<UserInfo> {
+    pub fn update_user(
+        &mut self,
+        id: &str,
+        name: Option<&str>,
+        role: Option<Role>,
+    ) -> Result<UserInfo> {
         let new_name = name.map(validate_user_name).transpose()?;
         if let Some(n) = &new_name {
             if find(&self.file.users, n).is_some_and(|u| u.id != id) {
@@ -537,7 +654,10 @@ impl UnlockedVault {
             }
         }
         let mut users = self.file.users.clone();
-        let u = users.iter_mut().find(|u| u.id == id).context("no such user")?;
+        let u = users
+            .iter_mut()
+            .find(|u| u.id == id)
+            .context("no such user")?;
         if let Some(n) = new_name {
             u.name = n;
         }
@@ -555,7 +675,13 @@ impl UnlockedVault {
     }
 
     pub fn remove_user(&mut self, id: &str) -> Result<()> {
-        let users: Vec<UserRecord> = self.file.users.iter().filter(|u| u.id != id).cloned().collect();
+        let users: Vec<UserRecord> = self
+            .file
+            .users
+            .iter()
+            .filter(|u| u.id != id)
+            .cloned()
+            .collect();
         if users.len() == self.file.users.len() {
             bail!("no such user");
         }
@@ -568,7 +694,12 @@ impl UnlockedVault {
     pub fn rotate_recovery(&mut self) -> Result<String> {
         let key = new_recovery_key();
         let kdf = self.file.recovery.kdf;
-        self.file.recovery = make_wrap(normalize_recovery(&key).as_bytes(), &self.master, AAD_RECOVERY, kdf)?;
+        self.file.recovery = make_wrap(
+            normalize_recovery(&key).as_bytes(),
+            &self.master,
+            AAD_RECOVERY,
+            kdf,
+        )?;
         self.persist()?;
         Ok(key)
     }
@@ -612,7 +743,10 @@ fn find<'a>(users: &'a [UserRecord], name: &str) -> Option<&'a UserRecord> {
 
 /// Someone must always be able to unlock KodoKuru after a restart.
 fn check_admins(users: &[UserRecord]) -> Result<()> {
-    if !users.iter().any(|u| u.role == Role::Admin && u.key.is_some()) {
+    if !users
+        .iter()
+        .any(|u| u.role == Role::Admin && u.key.is_some())
+    {
         bail!("KodoKuru needs at least one admin who can unlock it (an admin who has logged in since becoming admin)");
     }
     Ok(())
@@ -642,8 +776,14 @@ mod tests {
         assert!(ada.is_admin() && ada.can_unlock);
         drop(v);
 
-        assert!(matches!(UnlockedVault::unlock_login(&p, "ada", "wrong password"), Err(UnlockError::WrongCredentials)));
-        assert!(matches!(UnlockedVault::unlock_login(&p, "nobody", "correct horse"), Err(UnlockError::WrongCredentials)));
+        assert!(matches!(
+            UnlockedVault::unlock_login(&p, "ada", "wrong password"),
+            Err(UnlockError::WrongCredentials)
+        ));
+        assert!(matches!(
+            UnlockedVault::unlock_login(&p, "nobody", "correct horse"),
+            Err(UnlockError::WrongCredentials)
+        ));
         let (mut v, who) = UnlockedVault::unlock_login(&p, " ADA ", "correct horse").unwrap();
         assert_eq!(who.id, ada.id);
         assert_eq!(v.get("omlx"), Some("sk-local-123"));
@@ -670,18 +810,36 @@ mod tests {
         let (mut v, _) = UnlockedVault::create(&p, "admin", "admin-pass", K).unwrap();
         let bob = v.add_user("bob", Role::Member, "bob-pass-1").unwrap();
         assert!(!bob.can_unlock);
-        assert!(v.add_user("BOB", Role::Member, "whatever1").is_err(), "names are unique, case-insensitively");
+        assert!(
+            v.add_user("BOB", Role::Member, "whatever1").is_err(),
+            "names are unique, case-insensitively"
+        );
         assert!(v.add_user("bad name", Role::Member, "whatever1").is_err());
         // While unlocked, members log in.
-        assert_eq!(v.login("bob", "bob-pass-1").unwrap().map(|u| u.id), Some(bob.id.clone()));
+        assert_eq!(
+            v.login("bob", "bob-pass-1").unwrap().map(|u| u.id),
+            Some(bob.id.clone())
+        );
         assert!(v.login("bob", "wrong-pass").unwrap().is_none());
         drop(v);
         // While locked, a member's right password says "an admin must log in".
-        assert!(matches!(UnlockedVault::unlock_login(&p, "bob", "bob-pass-1"), Err(UnlockError::CannotUnlock)));
-        assert!(matches!(UnlockedVault::unlock_login(&p, "bob", "wrong-pass"), Err(UnlockError::WrongCredentials)));
+        assert!(matches!(
+            UnlockedVault::unlock_login(&p, "bob", "bob-pass-1"),
+            Err(UnlockError::CannotUnlock)
+        ));
+        assert!(matches!(
+            UnlockedVault::unlock_login(&p, "bob", "wrong-pass"),
+            Err(UnlockError::WrongCredentials)
+        ));
         // The file has no key wrap for bob at all.
-        let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
-        let rec = raw["users"].as_array().unwrap().iter().find(|u| u["name"] == "bob").unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        let rec = raw["users"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|u| u["name"] == "bob")
+            .unwrap();
         assert!(rec.get("key").is_none());
         assert_eq!(users(&p).unwrap().len(), 2);
     }
@@ -699,7 +857,10 @@ mod tests {
         // Promoting bob: admin now, but no key until he logs in.
         let b = v.update_user(&bob, None, Some(Role::Admin)).unwrap();
         assert!(b.is_admin() && !b.can_unlock);
-        assert!(v.update_user(&admin, None, Some(Role::Member)).is_err(), "bob can't unlock yet");
+        assert!(
+            v.update_user(&admin, None, Some(Role::Member)).is_err(),
+            "bob can't unlock yet"
+        );
         assert!(v.login("bob", "bob-pass-1").unwrap().unwrap().can_unlock);
         drop(v);
         let (mut v, who) = UnlockedVault::unlock_login(&p, "bob", "bob-pass-1").unwrap();
@@ -708,7 +869,10 @@ mod tests {
         let a = v.update_user(&admin, None, Some(Role::Member)).unwrap();
         assert!(!a.can_unlock && !a.is_admin());
         drop(v);
-        assert!(matches!(UnlockedVault::unlock_login(&p, "admin", "admin-pass"), Err(UnlockError::CannotUnlock)));
+        assert!(matches!(
+            UnlockedVault::unlock_login(&p, "admin", "admin-pass"),
+            Err(UnlockError::CannotUnlock)
+        ));
         let (mut v, _) = UnlockedVault::unlock_login(&p, "bob", "bob-pass-1").unwrap();
         v.remove_user(&admin).unwrap();
         assert_eq!(v.users().len(), 1);
@@ -736,7 +900,11 @@ mod tests {
         let before = users(&p).unwrap();
         assert_eq!(before.len(), 1);
         assert_eq!(before[0].name, "admin");
-        assert_eq!(users(&p).unwrap()[0].id, before[0].id, "migration is saved, so the id is stable");
+        assert_eq!(
+            users(&p).unwrap()[0].id,
+            before[0].id,
+            "migration is saved, so the id is stable"
+        );
         let (v, who) = UnlockedVault::unlock_login(&p, "admin", "old password").unwrap();
         assert_eq!(who.id, before[0].id);
         assert_eq!(v.get("k"), Some("v1-secret"));

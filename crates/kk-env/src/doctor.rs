@@ -37,7 +37,12 @@ impl Report {
         self.checks.iter().all(|c| c.ok)
     }
     pub fn missing_apt(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.checks.iter().filter(|c| !c.ok).filter_map(|c| c.apt.clone()).collect();
+        let mut v: Vec<String> = self
+            .checks
+            .iter()
+            .filter(|c| !c.ok)
+            .filter_map(|c| c.apt.clone())
+            .collect();
         v.sort();
         v.dedup();
         v
@@ -62,7 +67,9 @@ impl Report {
 
 fn access_rw(p: &Path) -> bool {
     use std::ffi::CString;
-    let Ok(c) = CString::new(p.to_string_lossy().as_bytes()) else { return false };
+    let Ok(c) = CString::new(p.to_string_lossy().as_bytes()) else {
+        return false;
+    };
     unsafe { libc::access(c.as_ptr(), libc::R_OK | libc::W_OK) == 0 }
 }
 
@@ -86,7 +93,11 @@ pub fn check(cache: &Path) -> Report {
     checks.push(Check {
         name: "user".into(),
         ok: !is_root,
-        detail: if is_root { "running as root".into() } else { "normal user".into() },
+        detail: if is_root {
+            "running as root".into()
+        } else {
+            "normal user".into()
+        },
         apt: None,
         hint: Some("Lima refuses to run as root; start KodoKuru as your normal user".into()),
         vm_only: true,
@@ -103,39 +114,61 @@ pub fn check(cache: &Path) -> Report {
         (
             false,
             "/dev/kvm not accessible".to_string(),
-            "add yourself to the kvm group: `sudo usermod -aG kvm $USER`, then log in again".to_string(),
+            "add yourself to the kvm group: `sudo usermod -aG kvm $USER`, then log in again"
+                .to_string(),
         )
     } else {
         (true, "/dev/kvm accessible".to_string(), String::new())
     };
-    checks.push(Check { name: "kvm".into(), ok, detail, apt: None, hint: Some(hint), vm_only: true });
+    checks.push(Check {
+        name: "kvm".into(),
+        ok,
+        detail,
+        apt: None,
+        hint: Some(hint),
+        vm_only: true,
+    });
 
     let q = which(qemu_binary());
     checks.push(Check {
         name: "qemu".into(),
         ok: q.is_some(),
-        detail: q.map(|p| p.display().to_string()).unwrap_or_else(|| format!("{} not found", qemu_binary())),
+        detail: q
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| format!("{} not found", qemu_binary())),
         apt: Some(qemu_package().into()),
-        hint: Some(format!("sudo apt-get install {} qemu-utils", qemu_package())),
+        hint: Some(format!(
+            "sudo apt-get install {} qemu-utils",
+            qemu_package()
+        )),
         vm_only: true,
     });
     let qi = which("qemu-img");
     checks.push(Check {
         name: "qemu-img".into(),
         ok: qi.is_some(),
-        detail: qi.map(|p| p.display().to_string()).unwrap_or_else(|| "not found".into()),
+        detail: qi
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "not found".into()),
         apt: Some("qemu-utils".into()),
         hint: Some("sudo apt-get install qemu-utils".into()),
         vm_only: true,
     });
 
-    let sftp = ["/usr/lib/openssh/sftp-server", "/usr/lib/ssh/sftp-server", "/usr/libexec/sftp-server", "/usr/libexec/openssh/sftp-server"]
-        .iter()
-        .find(|p| is_executable(Path::new(p)));
+    let sftp = [
+        "/usr/lib/openssh/sftp-server",
+        "/usr/lib/ssh/sftp-server",
+        "/usr/libexec/sftp-server",
+        "/usr/libexec/openssh/sftp-server",
+    ]
+    .iter()
+    .find(|p| is_executable(Path::new(p)));
     checks.push(Check {
         name: "sftp-server".into(),
         ok: sftp.is_some(),
-        detail: sftp.map(|p| p.to_string()).unwrap_or_else(|| "not found (needed for shared folders)".into()),
+        detail: sftp
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "not found (needed for shared folders)".into()),
         apt: Some("openssh-sftp-server".into()),
         hint: Some("sudo apt-get install openssh-sftp-server".into()),
         vm_only: true,
@@ -145,7 +178,11 @@ pub fn check(cache: &Path) -> Report {
     checks.push(Check {
         name: "ssh".into(),
         ok: ssh,
-        detail: if ssh { "ssh and ssh-keygen found".into() } else { "ssh/ssh-keygen not found (Lima needs them)".into() },
+        detail: if ssh {
+            "ssh and ssh-keygen found".into()
+        } else {
+            "ssh/ssh-keygen not found (Lima needs them)".into()
+        },
         apt: Some("openssh-client".into()),
         hint: Some("sudo apt-get install openssh-client".into()),
         vm_only: true,
@@ -155,9 +192,12 @@ pub fn check(cache: &Path) -> Report {
     checks.push(Check {
         name: "lima".into(),
         ok: lima.is_some(),
-        detail: lima
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| format!("not installed (KodoKuru can install Lima {})", crate::lima::LIMA_VERSION)),
+        detail: lima.map(|p| p.display().to_string()).unwrap_or_else(|| {
+            format!(
+                "not installed (KodoKuru can install Lima {})",
+                crate::lima::LIMA_VERSION
+            )
+        }),
         apt: None,
         hint: Some("run `kodokuru doctor --fix`".into()),
         vm_only: true,
@@ -167,7 +207,9 @@ pub fn check(cache: &Path) -> Report {
     checks.push(Check {
         name: "bubblewrap".into(),
         ok: bwrap.is_some(),
-        detail: bwrap.map(|p| p.display().to_string()).unwrap_or_else(|| "not installed (needed to run Claude Code engines in a sandbox)".into()),
+        detail: bwrap.map(|p| p.display().to_string()).unwrap_or_else(|| {
+            "not installed (needed to run Claude Code engines in a sandbox)".into()
+        }),
         apt: Some("bubblewrap".into()),
         hint: Some("sudo apt-get install bubblewrap".into()),
         vm_only: false,

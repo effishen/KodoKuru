@@ -9,7 +9,15 @@ use std::sync::Arc;
 
 use super::{opt_b, opt_s, opt_u, s, Tool, ToolCtx};
 
-const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", ".venv", "__pycache__", "dist", "build"];
+const SKIP_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    ".venv",
+    "__pycache__",
+    "dist",
+    "build",
+];
 
 pub fn tools() -> Vec<Arc<dyn Tool>> {
     vec![
@@ -25,9 +33,15 @@ pub fn tools() -> Vec<Arc<dyn Tool>> {
 
 /// Read-only roots: `/inputs` (the user's material) and `/outputs` (full
 /// tool output that was too long for the context).
-fn readonly_root<'a>(ctx: &ToolCtx, p: &'a str) -> Option<(&'static str, std::path::PathBuf, &'a str)> {
+fn readonly_root<'a>(
+    ctx: &ToolCtx,
+    p: &'a str,
+) -> Option<(&'static str, std::path::PathBuf, &'a str)> {
     let p = p.trim();
-    for (name, dir) in [("/inputs", ctx.ws.inputs_dir()), ("/outputs", ctx.ws.outputs_dir())] {
+    for (name, dir) in [
+        ("/inputs", ctx.ws.inputs_dir()),
+        ("/outputs", ctx.ws.outputs_dir()),
+    ] {
         if p == name || p == format!("{name}/") {
             return Some((name, dir, ""));
         }
@@ -57,18 +71,30 @@ fn resolve_read(ctx: &ToolCtx, p: &str) -> Result<std::path::PathBuf> {
 /// Path as the agent should write it back: relative for files, `/inputs/…`
 /// or `/outputs/…` for the read-only roots.
 fn display(ctx: &ToolCtx, p: &std::path::Path) -> String {
-    for (name, dir) in [("/inputs", ctx.ws.inputs_dir()), ("/outputs", ctx.ws.outputs_dir())] {
+    for (name, dir) in [
+        ("/inputs", ctx.ws.inputs_dir()),
+        ("/outputs", ctx.ws.outputs_dir()),
+    ] {
         let dir = dir.canonicalize().unwrap_or(dir);
         if let Ok(r) = p.strip_prefix(&dir) {
-            return format!("{name}/{}", r.to_string_lossy()).trim_end_matches('/').to_string();
+            return format!("{name}/{}", r.to_string_lossy())
+                .trim_end_matches('/')
+                .to_string();
         }
     }
     rel(ctx, p)
 }
 
 fn rel(ctx: &ToolCtx, p: &std::path::Path) -> String {
-    let root = ctx.ws.files_dir().canonicalize().unwrap_or_else(|_| ctx.ws.files_dir());
-    p.strip_prefix(&root).unwrap_or(p).to_string_lossy().into_owned()
+    let root = ctx
+        .ws
+        .files_dir()
+        .canonicalize()
+        .unwrap_or_else(|_| ctx.ws.files_dir());
+    p.strip_prefix(&root)
+        .unwrap_or(p)
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn human(n: u64) -> String {
@@ -110,7 +136,11 @@ impl Tool for ListFiles {
         }
         let mut out = Vec::new();
         let mut count = 0;
-        let mut it = walkdir::WalkDir::new(&root).min_depth(1).max_depth(depth).sort_by_file_name().into_iter();
+        let mut it = walkdir::WalkDir::new(&root)
+            .min_depth(1)
+            .max_depth(depth)
+            .sort_by_file_name()
+            .into_iter();
         while let Some(e) = it.next() {
             let Ok(e) = e else { continue };
             count += 1;
@@ -124,7 +154,10 @@ impl Tool for ListFiles {
                 out.push(format!("{indent}{name}  (on the VM's own disk)"));
             } else if e.file_type().is_dir() {
                 let skip = SKIP_DIRS.contains(&name.as_ref());
-                out.push(format!("{indent}{name}/{}", if skip { " (not expanded)" } else { "" }));
+                out.push(format!(
+                    "{indent}{name}/{}",
+                    if skip { " (not expanded)" } else { "" }
+                ));
                 if skip {
                     it.skip_current_dir();
                 }
@@ -181,18 +214,31 @@ impl Tool for ReadFile {
 
 /// Line or byte window of a file, streamed (no size limit), with exact
 /// position information so nothing is silently skipped.
-fn read_paged(p: &std::path::Path, path: &str, size: u64, a: &Value, budget: usize) -> Result<String> {
+fn read_paged(
+    p: &std::path::Path,
+    path: &str,
+    size: u64,
+    a: &Value,
+    budget: usize,
+) -> Result<String> {
     use std::io::{BufRead, Read, Seek};
     let mut f = std::io::BufReader::with_capacity(256 * 1024, std::fs::File::open(p)?);
     let mut head = vec![0u8; 8192.min(size as usize)];
     f.read_exact(&mut head)?;
     if head.contains(&0) {
-        bail!("{path} looks binary ({size} bytes); inspect it with shell tools (file, xxd, strings)");
+        bail!(
+            "{path} looks binary ({size} bytes); inspect it with shell tools (file, xxd, strings)"
+        );
     }
     f.rewind()?;
     if let Some(bo) = opt_u(a, "byte_offset") {
-        let want = opt_u(a, "byte_limit").unwrap_or(20_000).clamp(1, budget as u64);
-        anyhow::ensure!(bo < size.max(1), "byte_offset {bo} is past the end ({size} bytes)");
+        let want = opt_u(a, "byte_limit")
+            .unwrap_or(20_000)
+            .clamp(1, budget as u64);
+        anyhow::ensure!(
+            bo < size.max(1),
+            "byte_offset {bo} is past the end ({size} bytes)"
+        );
         f.seek(std::io::SeekFrom::Start(bo))?;
         let mut buf = Vec::new();
         f.take(want).read_to_end(&mut buf)?;
@@ -241,7 +287,11 @@ fn read_paged(p: &std::path::Path, path: &str, size: u64, a: &Value, budget: usi
         let text = text.trim_end_matches(['\n', '\r']);
         let shown = if text.chars().count() > LINE_CHARS {
             cut_lines += 1;
-            format!("{}… [line has {} chars; read it whole with byte_offset={start}]", text.chars().take(LINE_CHARS).collect::<String>(), text.chars().count())
+            format!(
+                "{}… [line has {} chars; read it whole with byte_offset={start}]",
+                text.chars().take(LINE_CHARS).collect::<String>(),
+                text.chars().count()
+            )
         } else {
             text.to_string()
         };
@@ -256,15 +306,27 @@ fn read_paged(p: &std::path::Path, path: &str, size: u64, a: &Value, budget: usi
     if line_no == 0 {
         return Ok(format!("{path} is empty"));
     }
-    anyhow::ensure!(offset <= line_no, "offset {offset} is past the end ({line_no} lines)");
-    let total = if pos < size { format!("{line_no}+ (stopped counting at byte {pos} of {size})") } else { line_no.to_string() };
+    anyhow::ensure!(
+        offset <= line_no,
+        "offset {offset} is past the end ({line_no} lines)"
+    );
+    let total = if pos < size {
+        format!("{line_no}+ (stopped counting at byte {pos} of {size})")
+    } else {
+        line_no.to_string()
+    };
     if last_shown < line_no || pos < size {
-        out.push_str(&format!("… lines {offset}-{last_shown} of {total}; next: offset={}", last_shown + 1));
+        out.push_str(&format!(
+            "… lines {offset}-{last_shown} of {total}; next: offset={}",
+            last_shown + 1
+        ));
         if stopped_for_budget {
             out.push_str(" (stopped early to fit the output budget)");
         }
     } else {
-        out.push_str(&format!("… lines {offset}-{last_shown} of {total} [end of file]"));
+        out.push_str(&format!(
+            "… lines {offset}-{last_shown} of {total} [end of file]"
+        ));
     }
     if cut_lines > 0 {
         out.push_str(&format!("; {cut_lines} long line(s) shortened"));
@@ -349,10 +411,20 @@ impl Tool for EditFile {
         if n > 1 && !all {
             bail!("old_string occurs {n} times in {path}; include more surrounding text to make it unique, or set replace_all");
         }
-        let out = if all { text.replace(old, new) } else { text.replacen(old, new, 1) };
+        let out = if all {
+            text.replace(old, new)
+        } else {
+            text.replacen(old, new, 1)
+        };
         std::fs::write(&p, &out)?;
-        let line = out.find(new).map(|i| out[..i].lines().count() + 1).unwrap_or(0);
-        Ok(format!("Replaced {} occurrence(s) in {path} (near line {line})", if all { n } else { 1 }))
+        let line = out
+            .find(new)
+            .map(|i| out[..i].lines().count() + 1)
+            .unwrap_or(0);
+        Ok(format!(
+            "Replaced {} occurrence(s) in {path} (near line {line})",
+            if all { n } else { 1 }
+        ))
     }
 }
 
@@ -389,13 +461,19 @@ impl Tool for SearchText {
             .context("invalid regex")?;
         let root = resolve_read(ctx, opt_s(&a, "path").unwrap_or("."))?;
         let glob = match opt_s(&a, "glob") {
-            Some(g) => Some(globset::Glob::new(g).context("invalid glob")?.compile_matcher()),
+            Some(g) => Some(
+                globset::Glob::new(g)
+                    .context("invalid glob")?
+                    .compile_matcher(),
+            ),
             None => None,
         };
         let max = opt_u(&a, "max_results").unwrap_or(100).clamp(1, 1000) as usize;
         let mut hits = Vec::new();
         let walker = walkdir::WalkDir::new(&root).into_iter().filter_entry(|e| {
-            !(e.file_type().is_dir() && SKIP_DIRS.contains(&e.file_name().to_string_lossy().as_ref()) && e.depth() > 0)
+            !(e.file_type().is_dir()
+                && SKIP_DIRS.contains(&e.file_name().to_string_lossy().as_ref())
+                && e.depth() > 0)
         });
         'files: for e in walker.flatten() {
             if !e.file_type().is_file() || e.metadata().map(|m| m.len() > 8 << 20).unwrap_or(true) {
@@ -407,14 +485,21 @@ impl Tool for SearchText {
                     continue;
                 }
             }
-            let Ok(bytes) = std::fs::read(e.path()) else { continue };
+            let Ok(bytes) = std::fs::read(e.path()) else {
+                continue;
+            };
             if bytes.iter().take(4096).any(|b| *b == 0) {
                 continue;
             }
             let text = String::from_utf8_lossy(&bytes);
             for (i, line) in text.lines().enumerate() {
                 if re.is_match(line) {
-                    hits.push(format!("{}:{}: {}", shown, i + 1, kk_llm::truncate(line.trim(), 300)));
+                    hits.push(format!(
+                        "{}:{}: {}",
+                        shown,
+                        i + 1,
+                        kk_llm::truncate(line.trim(), 300)
+                    ));
                     if hits.len() >= max {
                         hits.push(format!("… stopped at {max} results"));
                         break 'files;

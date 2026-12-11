@@ -17,14 +17,21 @@ pub enum TaskStatus {
 
 impl TaskStatus {
     pub fn parse(s: &str) -> Option<Self> {
-        Some(match s.trim().to_ascii_lowercase().replace([' ', '-'], "_").as_str() {
-            "todo" => Self::Todo,
-            "in_progress" => Self::InProgress,
-            "review" => Self::Review,
-            "done" => Self::Done,
-            "blocked" => Self::Blocked,
-            _ => return None,
-        })
+        Some(
+            match s
+                .trim()
+                .to_ascii_lowercase()
+                .replace([' ', '-'], "_")
+                .as_str()
+            {
+                "todo" => Self::Todo,
+                "in_progress" => Self::InProgress,
+                "review" => Self::Review,
+                "done" => Self::Done,
+                "blocked" => Self::Blocked,
+                _ => return None,
+            },
+        )
     }
 }
 
@@ -103,18 +110,32 @@ mod tests {
     use super::*;
 
     fn item(s: ChecklistStatus) -> ChecklistItem {
-        ChecklistItem { content: "x".into(), status: s }
+        ChecklistItem {
+            content: "x".into(),
+            status: s,
+        }
     }
 
     #[test]
     fn one_in_progress_only() {
-        assert!(validate_checklist(&[item(ChecklistStatus::InProgress), item(ChecklistStatus::Pending)]).is_ok());
-        assert!(validate_checklist(&[item(ChecklistStatus::InProgress), item(ChecklistStatus::InProgress)]).is_err());
+        assert!(validate_checklist(&[
+            item(ChecklistStatus::InProgress),
+            item(ChecklistStatus::Pending)
+        ])
+        .is_ok());
+        assert!(validate_checklist(&[
+            item(ChecklistStatus::InProgress),
+            item(ChecklistStatus::InProgress)
+        ])
+        .is_err());
     }
 
     #[test]
     fn status_parse() {
-        assert_eq!(TaskStatus::parse("In Progress"), Some(TaskStatus::InProgress));
+        assert_eq!(
+            TaskStatus::parse("In Progress"),
+            Some(TaskStatus::InProgress)
+        );
         assert_eq!(TaskStatus::parse("nope"), None);
     }
 }

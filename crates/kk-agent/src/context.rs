@@ -31,13 +31,19 @@ pub fn load(store: &Store, agent_id: &str) -> Result<History> {
     // Conversation rewinds hide (to_seq, rewind] from the agent; the events
     // stay in the log.
     let hidden = store.rewound_ranges()?;
-    let all: Vec<Event> = all.into_iter().filter(|e| !hidden.iter().any(|(a, b)| e.seq > *a && e.seq < *b)).collect();
+    let all: Vec<Event> = all
+        .into_iter()
+        .filter(|e| !hidden.iter().any(|(a, b)| e.seq > *a && e.seq < *b))
+        .collect();
     let mut summary = None;
     let mut cut = 0i64;
     let mut elide_upto = 0i64;
     for e in &all {
         match &e.kind {
-            EventKind::Compaction { summary: s, upto_seq } => {
+            EventKind::Compaction {
+                summary: s,
+                upto_seq,
+            } => {
                 summary = Some(s.clone());
                 cut = *upto_seq;
             }
@@ -49,16 +55,32 @@ pub fn load(store: &Store, agent_id: &str) -> Result<History> {
         .iter()
         .filter(|e| e.seq <= cut)
         .filter_map(|e| match &e.kind {
-            EventKind::Message { from: Sender::User, text, .. } => Some((e.seq, text.clone())),
+            EventKind::Message {
+                from: Sender::User,
+                text,
+                ..
+            } => Some((e.seq, text.clone())),
             _ => None,
         })
         .collect();
     let events = all
         .into_iter()
         .filter(|e| e.seq > cut)
-        .filter(|e| matches!(e.kind, EventKind::Message { .. } | EventKind::Assistant { .. } | EventKind::ToolResult { .. }))
+        .filter(|e| {
+            matches!(
+                e.kind,
+                EventKind::Message { .. }
+                    | EventKind::Assistant { .. }
+                    | EventKind::ToolResult { .. }
+            )
+        })
         .collect();
-    Ok(History { summary, events, elide_upto, requests })
+    Ok(History {
+        summary,
+        events,
+        elide_upto,
+        requests,
+    })
 }
 
 /// The stand-in for an elided tool result.
@@ -82,7 +104,10 @@ fn render_requests(requests: &[(i64, String)]) -> String {
         } else {
             let short: String = text.chars().take(400).collect();
             used += short.len();
-            out.push(format!("[#{seq}] {}… (shortened here; recall(ref={seq}) for the full text)", short.trim()));
+            out.push(format!(
+                "[#{seq}] {}… (shortened here; recall(ref={seq}) for the full text)",
+                short.trim()
+            ));
         }
     }
     out.reverse();
@@ -98,7 +123,12 @@ fn agent_label(agents: &[AgentInfo], id: &str) -> String {
 }
 
 /// Text of an incoming message as the model sees it.
-pub fn render_message(_agents: &[AgentInfo], from: &Sender, text: &str, kind: &MessageKind) -> String {
+pub fn render_message(
+    _agents: &[AgentInfo],
+    from: &Sender,
+    text: &str,
+    kind: &MessageKind,
+) -> String {
     match (from, kind) {
         (_, MessageKind::Harness) | (Sender::Harness, _) => format!("[KodoKuru] {text}"),
         (_, MessageKind::Delegation) => format!("[Task delegated to you]\n{text}"),
@@ -107,8 +137,12 @@ pub fn render_message(_agents: &[AgentInfo], from: &Sender, text: &str, kind: &M
 }
 
 fn text_tool_call(c: &ToolCall) -> String {
-    let args: serde_json::Value = serde_json::from_str(&c.arguments).unwrap_or(serde_json::Value::String(c.arguments.clone()));
-    format!("<tool_call>\n{}\n</tool_call>", serde_json::json!({"name": c.name, "arguments": args}))
+    let args: serde_json::Value = serde_json::from_str(&c.arguments)
+        .unwrap_or(serde_json::Value::String(c.arguments.clone()));
+    format!(
+        "<tool_call>\n{}\n</tool_call>",
+        serde_json::json!({"name": c.name, "arguments": args})
+    )
 }
 
 /// Convert events into chat messages (system prompt not included).
@@ -117,7 +151,12 @@ fn text_tool_call(c: &ToolCall) -> String {
 /// result (synthesised as "interrupted" if missing), orphan results are
 /// dropped, consecutive user messages are merged, and the first message is
 /// from the user.
-pub fn to_messages(h: &History, agents: &[AgentInfo], text_mode: bool, reasoning: ReasoningHistory) -> Vec<ChatMessage> {
+pub fn to_messages(
+    h: &History,
+    agents: &[AgentInfo],
+    text_mode: bool,
+    reasoning: ReasoningHistory,
+) -> Vec<ChatMessage> {
     let mut out: Vec<ChatMessage> = Vec::new();
     if let Some(s) = &h.summary {
         let mut t = String::from(
@@ -144,7 +183,12 @@ pub fn to_messages(h: &History, agents: &[AgentInfo], text_mode: bool, reasoning
     let mut open_calls: Vec<ToolCall> = Vec::new();
     let mut answered: HashSet<String> = HashSet::new();
 
-    fn close_calls(out: &mut Vec<ChatMessage>, open: &mut Vec<ToolCall>, answered: &mut HashSet<String>, text_mode: bool) {
+    fn close_calls(
+        out: &mut Vec<ChatMessage>,
+        open: &mut Vec<ToolCall>,
+        answered: &mut HashSet<String>,
+        text_mode: bool,
+    ) {
         for c in open.drain(..) {
             if !answered.contains(&c.id) {
                 push_tool_result(out, &c.id, &c.name, INTERRUPTED, text_mode);
@@ -155,11 +199,18 @@ pub fn to_messages(h: &History, agents: &[AgentInfo], text_mode: bool, reasoning
 
     for (idx, e) in h.events.iter().enumerate() {
         match &e.kind {
-            EventKind::Message { from, text, kind, .. } => {
+            EventKind::Message {
+                from, text, kind, ..
+            } => {
                 close_calls(&mut out, &mut open_calls, &mut answered, text_mode);
                 push_user(&mut out, render_message(agents, from, text, kind));
             }
-            EventKind::Assistant { content, tool_calls, reasoning: r, .. } => {
+            EventKind::Assistant {
+                content,
+                tool_calls,
+                reasoning: r,
+                ..
+            } => {
                 close_calls(&mut out, &mut open_calls, &mut answered, text_mode);
                 let keep_reasoning = match reasoning {
                     ReasoningHistory::None => false,
@@ -186,11 +237,22 @@ pub fn to_messages(h: &History, agents: &[AgentInfo], text_mode: bool, reasoning
                 open_calls = tool_calls.clone();
             }
             // Results for calls we know about, once each; orphans are dropped.
-            EventKind::ToolResult { call_id, name, output, .. }
-                if open_calls.iter().any(|c| &c.id == call_id) && answered.insert(call_id.clone()) =>
+            EventKind::ToolResult {
+                call_id,
+                name,
+                output,
+                ..
+            } if open_calls.iter().any(|c| &c.id == call_id)
+                && answered.insert(call_id.clone()) =>
             {
                 if e.seq <= h.elide_upto && output.len() > ELIDE_OVER {
-                    push_tool_result(&mut out, call_id, name, &elided(e.seq, name, output), text_mode);
+                    push_tool_result(
+                        &mut out,
+                        call_id,
+                        name,
+                        &elided(e.seq, name, output),
+                        text_mode,
+                    );
                 } else {
                     push_tool_result(&mut out, call_id, name, output, text_mode);
                 }
@@ -217,7 +279,13 @@ fn push_user(out: &mut Vec<ChatMessage>, text: String) {
     out.push(ChatMessage::user(text));
 }
 
-fn push_tool_result(out: &mut Vec<ChatMessage>, call_id: &str, name: &str, output: &str, text_mode: bool) {
+fn push_tool_result(
+    out: &mut Vec<ChatMessage>,
+    call_id: &str,
+    name: &str,
+    output: &str,
+    text_mode: bool,
+) {
     if text_mode {
         push_user(out, format!("[Tool result: {name}]\n{output}"));
     } else {
@@ -238,7 +306,8 @@ pub fn has_unprocessed_input(store: &Store, agent_id: &str) -> Result<bool> {
 }
 
 pub fn approx_tokens(messages: &[ChatMessage], system: &str, tools_chars: usize) -> usize {
-    let chars: usize = messages.iter().map(|m| m.approx_chars()).sum::<usize>() + system.len() + tools_chars;
+    let chars: usize =
+        messages.iter().map(|m| m.approx_chars()).sum::<usize>() + system.len() + tools_chars;
     // ~3.5 characters per token is a conservative average for mixed text/code.
     chars * 2 / 7 + 16
 }
@@ -253,8 +322,16 @@ pub fn choose_cut(events: &[Event], keep_chars: usize) -> Option<usize> {
     let size = |e: &Event| -> usize {
         match &e.kind {
             EventKind::Message { text, .. } => text.len(),
-            EventKind::Assistant { content, tool_calls, .. } => {
-                content.len() + tool_calls.iter().map(|c| c.arguments.len() + 32).sum::<usize>()
+            EventKind::Assistant {
+                content,
+                tool_calls,
+                ..
+            } => {
+                content.len()
+                    + tool_calls
+                        .iter()
+                        .map(|c| c.arguments.len() + 32)
+                        .sum::<usize>()
             }
             EventKind::ToolResult { output, .. } => output.len(),
             _ => 0,
@@ -264,7 +341,10 @@ pub fn choose_cut(events: &[Event], keep_chars: usize) -> Option<usize> {
     let mut best = None;
     for i in (1..events.len()).rev() {
         tail += size(&events[i]);
-        if matches!(events[i].kind, EventKind::Message { .. } | EventKind::Assistant { .. }) {
+        if matches!(
+            events[i].kind,
+            EventKind::Message { .. } | EventKind::Assistant { .. }
+        ) {
             if tail <= keep_chars || best.is_none() {
                 best = Some(i);
             }
@@ -283,7 +363,9 @@ pub fn render_plain(events: &[Event], agents: &[AgentInfo], max_tool_chars: usiz
     for e in events {
         s.push_str(&format!("[#{}] ", e.seq));
         match &e.kind {
-            EventKind::Message { from, text, kind, .. } => {
+            EventKind::Message {
+                from, text, kind, ..
+            } => {
                 let who = match (from, kind) {
                     (_, MessageKind::Delegation) => "Delegated task".to_string(),
                     (Sender::User, _) => "User".to_string(),
@@ -292,15 +374,28 @@ pub fn render_plain(events: &[Event], agents: &[AgentInfo], max_tool_chars: usiz
                 };
                 s.push_str(&format!("### {who}\n{text}\n\n"));
             }
-            EventKind::Assistant { content, tool_calls, .. } => {
+            EventKind::Assistant {
+                content,
+                tool_calls,
+                ..
+            } => {
                 if !content.trim().is_empty() {
                     s.push_str(&format!("### Assistant\n{}\n\n", content.trim()));
                 }
                 for c in tool_calls {
-                    s.push_str(&format!("→ {}({})\n", c.name, kk_llm::truncate(&c.arguments, 400)));
+                    s.push_str(&format!(
+                        "→ {}({})\n",
+                        c.name,
+                        kk_llm::truncate(&c.arguments, 400)
+                    ));
                 }
             }
-            EventKind::ToolResult { name, output, is_error, .. } => {
+            EventKind::ToolResult {
+                name,
+                output,
+                is_error,
+                ..
+            } => {
                 let tag = if *is_error { "error" } else { "result" };
                 let shown = if output.len() > max_tool_chars {
                     format!(
@@ -325,16 +420,45 @@ mod tests {
     use super::*;
 
     fn ev(seq: i64, kind: EventKind) -> Event {
-        Event { seq, ts: now(), agent_id: Some("a".into()), visibility: Visibility::Public, kind }
+        Event {
+            seq,
+            ts: now(),
+            agent_id: Some("a".into()),
+            visibility: Visibility::Public,
+            kind,
+        }
     }
     fn msg(seq: i64, t: &str) -> Event {
-        ev(seq, EventKind::Message { to: "a".into(), from: Sender::User, text: t.into(), kind: MessageKind::Chat })
+        ev(
+            seq,
+            EventKind::Message {
+                to: "a".into(),
+                from: Sender::User,
+                text: t.into(),
+                kind: MessageKind::Chat,
+            },
+        )
     }
     fn asst(seq: i64, calls: Vec<ToolCall>) -> Event {
-        ev(seq, EventKind::Assistant { content: "ok".into(), reasoning: Some(format!("why {seq}")), tool_calls: calls, usage: None, engine: "e".into(), finish_reason: None, cut_off: None })
+        ev(
+            seq,
+            EventKind::Assistant {
+                content: "ok".into(),
+                reasoning: Some(format!("why {seq}")),
+                tool_calls: calls,
+                usage: None,
+                engine: "e".into(),
+                finish_reason: None,
+                cut_off: None,
+            },
+        )
     }
     fn call(id: &str) -> ToolCall {
-        ToolCall { id: id.into(), name: "read_file".into(), arguments: "{}".into() }
+        ToolCall {
+            id: id.into(),
+            name: "read_file".into(),
+            arguments: "{}".into(),
+        }
     }
 
     #[test]
@@ -347,8 +471,24 @@ mod tests {
                 msg(1, "hi"),
                 msg(2, "also"),
                 asst(3, vec![call("c1"), call("c2")]),
-                ev(4, EventKind::ToolResult { call_id: "c1".into(), name: "read_file".into(), output: "x".into(), is_error: false }),
-                ev(5, EventKind::ToolResult { call_id: "zz".into(), name: "orphan".into(), output: "x".into(), is_error: false }),
+                ev(
+                    4,
+                    EventKind::ToolResult {
+                        call_id: "c1".into(),
+                        name: "read_file".into(),
+                        output: "x".into(),
+                        is_error: false,
+                    },
+                ),
+                ev(
+                    5,
+                    EventKind::ToolResult {
+                        call_id: "zz".into(),
+                        name: "orphan".into(),
+                        output: "x".into(),
+                        is_error: false,
+                    },
+                ),
             ],
         };
         let m = to_messages(&h, &[], false, ReasoningHistory::None);
@@ -367,22 +507,46 @@ mod tests {
             requests: vec![(1, "build X with tests".into())],
             events: vec![
                 asst(3, vec![call("c1")]),
-                ev(4, EventKind::ToolResult { call_id: "c1".into(), name: "read_file".into(), output: "x".into(), is_error: false }),
+                ev(
+                    4,
+                    EventKind::ToolResult {
+                        call_id: "c1".into(),
+                        name: "read_file".into(),
+                        output: "x".into(),
+                        is_error: false,
+                    },
+                ),
             ],
         };
         let m = to_messages(&h, &[], true, ReasoningHistory::None);
         assert!(m.iter().all(|m| m.role != "tool"));
         assert_eq!(m[0].role, "user");
-        assert!(m[0].content.as_ref().unwrap().contains("[#1] build X with tests"), "requests survive compaction verbatim");
+        assert!(
+            m[0].content
+                .as_ref()
+                .unwrap()
+                .contains("[#1] build X with tests"),
+            "requests survive compaction verbatim"
+        );
         assert!(m[1].content.as_ref().unwrap().contains("<tool_call>"));
     }
 
     #[test]
     fn cut_lands_on_message() {
         let big = "x".repeat(1000);
-        let events = vec![msg(1, &big), asst(2, vec![]), msg(3, &big), asst(4, vec![]), msg(5, "small"), asst(6, vec![])];
+        let events = vec![
+            msg(1, &big),
+            asst(2, vec![]),
+            msg(3, &big),
+            asst(4, vec![]),
+            msg(5, "small"),
+            asst(6, vec![]),
+        ];
         let i = choose_cut(&events, 1500).unwrap();
-        assert!(matches!(events[i].kind, EventKind::Message { .. } | EventKind::Assistant { .. }));
+        assert!(matches!(
+            events[i].kind,
+            EventKind::Message { .. } | EventKind::Assistant { .. }
+        ));
         // Keeps as much recent history as fits 1500 chars: everything after the first message.
         assert_eq!(i, 1);
         // One long run: a single request, then tool turns. Still cuttable,
@@ -391,7 +555,15 @@ mod tests {
         for k in 0..10 {
             let id = format!("c{k}");
             run.push(asst(2 + 2 * k, vec![call(&id)]));
-            run.push(ev(3 + 2 * k, EventKind::ToolResult { call_id: id, name: "read_file".into(), output: big.clone(), is_error: false }));
+            run.push(ev(
+                3 + 2 * k,
+                EventKind::ToolResult {
+                    call_id: id,
+                    name: "read_file".into(),
+                    output: big.clone(),
+                    is_error: false,
+                },
+            ));
         }
         let i = choose_cut(&run, 3000).unwrap();
         assert!(i > 1 && matches!(run[i].kind, EventKind::Assistant { .. }));
@@ -408,13 +580,30 @@ mod tests {
                 asst(2, vec![]),
                 msg(3, "second task"),
                 asst(4, vec![call("c1")]),
-                ev(5, EventKind::ToolResult { call_id: "c1".into(), name: "read_file".into(), output: "x".into(), is_error: false }),
+                ev(
+                    5,
+                    EventKind::ToolResult {
+                        call_id: "c1".into(),
+                        name: "read_file".into(),
+                        output: "x".into(),
+                        is_error: false,
+                    },
+                ),
                 asst(6, vec![]),
             ],
         };
-        let r = |p| to_messages(&h, &[], false, p).iter().filter_map(|m| m.reasoning.clone()).collect::<Vec<_>>();
+        let r = |p| {
+            to_messages(&h, &[], false, p)
+                .iter()
+                .filter_map(|m| m.reasoning.clone())
+                .collect::<Vec<_>>()
+        };
         assert!(r(ReasoningHistory::None).is_empty());
-        assert_eq!(r(ReasoningHistory::ToolLoop), vec!["why 4", "why 6"], "only the current tool loop");
+        assert_eq!(
+            r(ReasoningHistory::ToolLoop),
+            vec!["why 4", "why 6"],
+            "only the current tool loop"
+        );
         assert_eq!(r(ReasoningHistory::All), vec!["why 2", "why 4", "why 6"]);
     }
 
@@ -428,13 +617,33 @@ mod tests {
             events: vec![
                 msg(1, "go"),
                 asst(2, vec![call("c1")]),
-                ev(3, EventKind::ToolResult { call_id: "c1".into(), name: "read_file".into(), output: big.clone(), is_error: false }),
+                ev(
+                    3,
+                    EventKind::ToolResult {
+                        call_id: "c1".into(),
+                        name: "read_file".into(),
+                        output: big.clone(),
+                        is_error: false,
+                    },
+                ),
                 asst(4, vec![call("c2")]),
-                ev(5, EventKind::ToolResult { call_id: "c2".into(), name: "read_file".into(), output: big.clone(), is_error: false }),
+                ev(
+                    5,
+                    EventKind::ToolResult {
+                        call_id: "c2".into(),
+                        name: "read_file".into(),
+                        output: big.clone(),
+                        is_error: false,
+                    },
+                ),
             ],
         };
         let m = to_messages(&h, &[], false, ReasoningHistory::None);
-        let tools: Vec<&str> = m.iter().filter(|m| m.role == "tool").map(|m| m.content.as_deref().unwrap()).collect();
+        let tools: Vec<&str> = m
+            .iter()
+            .filter(|m| m.role == "tool")
+            .map(|m| m.content.as_deref().unwrap())
+            .collect();
         assert!(tools[0].contains("recall(ref=3)") && tools[0].len() < 800);
         assert_eq!(tools[1], big, "newer results stay");
     }

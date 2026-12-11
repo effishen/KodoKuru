@@ -10,7 +10,9 @@ use crate::{ChecklistItem, Task};
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Sender {
     User,
-    Agent { id: String },
+    Agent {
+        id: String,
+    },
     /// KodoKuru itself (nudges, completion checks, interruption notices).
     Harness,
 }
@@ -129,13 +131,20 @@ pub enum RunState {
     Idle,
     Running,
     /// Engine offline or busy; the run will continue when it is back.
-    WaitingEngine { engine: String, reason: String },
+    WaitingEngine {
+        engine: String,
+        reason: String,
+    },
     WaitingApproval,
     /// Waiting for the vault to be unlocked.
     Locked,
     Stopped,
-    Paused { reason: String },
-    Error { message: String },
+    Paused {
+        reason: String,
+    },
+    Error {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -421,7 +430,11 @@ pub struct NewEvent {
 
 impl NewEvent {
     pub fn new(agent_id: Option<&str>, kind: EventKind) -> Self {
-        Self { agent_id: agent_id.map(str::to_string), visibility: Visibility::Public, kind }
+        Self {
+            agent_id: agent_id.map(str::to_string),
+            visibility: Visibility::Public,
+            kind,
+        }
     }
     pub fn internal(mut self) -> Self {
         self.visibility = Visibility::Internal;

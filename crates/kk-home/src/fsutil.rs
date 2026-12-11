@@ -27,7 +27,9 @@ pub fn write_atomic_mode(path: &Path, data: &[u8], mode: Option<u32>) -> Result<
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(m);
         }
-        let mut f = opts.open(&tmp).with_context(|| format!("create {}", tmp.display()))?;
+        let mut f = opts
+            .open(&tmp)
+            .with_context(|| format!("create {}", tmp.display()))?;
         f.write_all(data)?;
         f.sync_all()?;
     }
@@ -59,9 +61,14 @@ pub fn try_lock(path: &Path) -> Result<Option<FileLock>> {
         .open(path)
         .with_context(|| format!("open lock {}", path.display()))?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(FileLock { _file: file, path: path.to_path_buf() })),
+        Ok(()) => Ok(Some(FileLock {
+            _file: file,
+            path: path.to_path_buf(),
+        })),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(std::fs::TryLockError::Error(e)) => Err(e).with_context(|| format!("lock {}", path.display())),
+        Err(std::fs::TryLockError::Error(e)) => {
+            Err(e).with_context(|| format!("lock {}", path.display()))
+        }
     }
 }
 

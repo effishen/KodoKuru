@@ -161,8 +161,13 @@ impl Workspace {
             .unwrap_or(false);
         let public = match kind {
             EventKind::Assistant { .. } | EventKind::ToolResult { .. } => is_main,
-            EventKind::Message { from: Sender::User, .. } => true,
-            EventKind::Message { kind: MessageKind::Harness, .. } => false,
+            EventKind::Message {
+                from: Sender::User, ..
+            } => true,
+            EventKind::Message {
+                kind: MessageKind::Harness,
+                ..
+            } => false,
             EventKind::Message { .. } => is_main,
             EventKind::Compaction { .. } | EventKind::SkillLoaded { .. } => is_main,
             EventKind::Notice { level, .. } => level != "check",
@@ -179,13 +184,29 @@ impl Workspace {
     /// Append an event and push it to connected UIs.
     pub fn emit(&self, agent_id: Option<&str>, kind: EventKind) -> Result<Event> {
         let visibility = self.visibility(agent_id, &kind);
-        let ev = self.store().append(NewEvent { agent_id: agent_id.map(str::to_string), visibility, kind })?;
-        self.rt.publish(Some(self.id()), Live::Event { event: Box::new(ev.clone()) });
+        let ev = self.store().append(NewEvent {
+            agent_id: agent_id.map(str::to_string),
+            visibility,
+            kind,
+        })?;
+        self.rt.publish(
+            Some(self.id()),
+            Live::Event {
+                event: Box::new(ev.clone()),
+            },
+        );
         Ok(ev)
     }
 
     pub fn notice(&self, agent_id: Option<&str>, level: &str, text: impl Into<String>) {
-        let _ = self.emit(agent_id, EventKind::Notice { level: level.into(), text: text.into(), link: None });
+        let _ = self.emit(
+            agent_id,
+            EventKind::Notice {
+                level: level.into(),
+                text: text.into(),
+                link: None,
+            },
+        );
     }
 
     pub fn set_run_state(&self, agent_id: &str, state: RunState) {
@@ -198,7 +219,13 @@ impl Workspace {
     // ------------------------------------------------------------ agents
 
     pub async fn initialize(self: &Arc<Self>, template: &Template) -> Result<()> {
-        self.emit(None, EventKind::WorkspaceCreated { name: self.name(), template: template.id.clone() })?;
+        self.emit(
+            None,
+            EventKind::WorkspaceCreated {
+                name: self.name(),
+                template: template.id.clone(),
+            },
+        )?;
         let agent = AgentInfo {
             id: short_id("a"),
             name: self.manifest().agent_name,
@@ -210,7 +237,12 @@ impl Workspace {
             created_by: Sender::User,
             read_only: false,
         };
-        self.emit(Some(&agent.id), EventKind::AgentCreated { agent: agent.clone() })?;
+        self.emit(
+            Some(&agent.id),
+            EventKind::AgentCreated {
+                agent: agent.clone(),
+            },
+        )?;
         self.set_run_state(&agent.id, RunState::Idle);
         Ok(())
     }
@@ -221,11 +253,20 @@ impl Workspace {
 
     /// The workspace's agent (the one the user talks to).
     pub fn main_agent(&self) -> Result<AgentInfo> {
-        self.agents()?.into_iter().find(|a| a.is_main()).context("workspace has no main agent")
+        self.agents()?
+            .into_iter()
+            .find(|a| a.is_main())
+            .context("workspace has no main agent")
     }
 
     /// Register a helper for a delegated task (its run is driven by the caller).
-    pub fn create_helper(&self, parent: &AgentInfo, title: &str, skill: Option<String>, engine: Option<String>) -> Result<AgentInfo> {
+    pub fn create_helper(
+        &self,
+        parent: &AgentInfo,
+        title: &str,
+        skill: Option<String>,
+        engine: Option<String>,
+    ) -> Result<AgentInfo> {
         self.create_helper_with(parent, title, skill, engine, false)
     }
 
@@ -250,7 +291,12 @@ impl Workspace {
             // A read-only parent can only have read-only helpers.
             read_only: read_only || parent.read_only,
         };
-        self.emit(Some(&agent.id), EventKind::AgentCreated { agent: agent.clone() })?;
+        self.emit(
+            Some(&agent.id),
+            EventKind::AgentCreated {
+                agent: agent.clone(),
+            },
+        )?;
         Ok(agent)
     }
 
@@ -261,14 +307,23 @@ impl Workspace {
     }
 
     /// Snapshot the files now (runs on a blocking thread).
-    pub async fn create_checkpoint(self: &Arc<Self>, label: &str, auto: bool) -> Result<kk_store::checkpoints::Checkpoint> {
+    pub async fn create_checkpoint(
+        self: &Arc<Self>,
+        label: &str,
+        auto: bool,
+    ) -> Result<kk_store::checkpoints::Checkpoint> {
         let seq = self.store().last_seq()?;
         self.create_checkpoint_at(label, auto, seq).await
     }
 
     /// Snapshot the files, recording `seq` as the conversation point a
     /// rewind goes back to.
-    pub async fn create_checkpoint_at(self: &Arc<Self>, label: &str, auto: bool, seq: i64) -> Result<kk_store::checkpoints::Checkpoint> {
+    pub async fn create_checkpoint_at(
+        self: &Arc<Self>,
+        label: &str,
+        auto: bool,
+        seq: i64,
+    ) -> Result<kk_store::checkpoints::Checkpoint> {
         let me = self.clone();
         let label = label.to_string();
         let c = tokio::task::spawn_blocking(move || {
@@ -280,7 +335,13 @@ impl Workspace {
         .await??;
         self.emit(
             None,
-            EventKind::Checkpoint { id: c.id.clone(), label: c.label.clone(), auto, files: c.files.len() as u32, bytes: c.total_bytes() },
+            EventKind::Checkpoint {
+                id: c.id.clone(),
+                label: c.label.clone(),
+                auto,
+                files: c.files.len() as u32,
+                bytes: c.total_bytes(),
+            },
         )?;
         Ok(c)
     }
@@ -290,14 +351,90 @@ impl Workspace {
     /// checkpointed first, so a rewind can itself be undone.
     pub async fn rewind(self: &Arc<Self>, id: &str, conversation: bool) -> Result<String> {
         let main = self.main_agent()?;
-        anyhow::ensure!(!self.is_running(&main.id), "stop the agent before rewinding");
+        anyhow::ensure!(
+            !self.is_running(&main.id),
+            "stop the agent before rewinding"
+        );
         let target = self.checkpoints().get(id)?;
-        let undo = self.create_checkpoint(&format!("Before rewinding to “{}”", target.label), false).await?;
+        let undo = self
+            .create_checkpoint(&format!("Before rewinding to “{}”", target.label), false)
+            .await?;
         let me = self.clone();
         let tid = id.to_string();
-        tokio::task::spawn_blocking(move || me.checkpoints().restore(&tid, &me.files_dir())).await??;
-        self.emit(None, EventKind::Rewind { checkpoint: id.into(), to_seq: target.seq, conversation, undo: undo.id.clone() })?;
+        tokio::task::spawn_blocking(move || me.checkpoints().restore(&tid, &me.files_dir()))
+            .await??;
+        self.emit(
+            None,
+            EventKind::Rewind {
+                checkpoint: id.into(),
+                to_seq: target.seq,
+                conversation,
+                undo: undo.id.clone(),
+            },
+        )?;
         Ok(undo.id)
+    }
+
+    /// Go back to just before one of the user's messages: the message and
+    /// everything after it leave the conversation, and the files return to
+    /// how they were before the agent started on it (the first checkpoint
+    /// taken after the message). A running agent is stopped first. No undo
+    /// point is kept. Returns whether files were restored (false when no
+    /// checkpoint was taken after the message).
+    pub async fn rewind_to_message(self: &Arc<Self>, seq: i64) -> Result<bool> {
+        let main = self.main_agent()?;
+        let ev = self.store().event(seq)?.context("no such message")?;
+        anyhow::ensure!(
+            ev.agent_id.as_deref() == Some(main.id.as_str())
+                && matches!(
+                    ev.kind,
+                    EventKind::Message {
+                        from: Sender::User,
+                        ..
+                    }
+                ),
+            "only your own messages to the agent can be edited or removed"
+        );
+        if self.is_running(&main.id) {
+            self.stop(&main.id);
+            for _ in 0..150 {
+                if !self.is_running(&main.id) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            anyhow::ensure!(
+                !self.is_running(&main.id),
+                "the agent didn't stop; try again in a moment"
+            );
+        }
+        let cp = self
+            .checkpoints()
+            .list()?
+            .into_iter()
+            .filter(|c| c.created >= ev.ts)
+            .min_by_key(|c| c.created);
+        let restored = match &cp {
+            Some(c) => {
+                let me = self.clone();
+                let id = c.id.clone();
+                tokio::task::spawn_blocking(move || me.checkpoints().restore(&id, &me.files_dir()))
+                    .await??;
+                true
+            }
+            None => false,
+        };
+        self.emit(
+            None,
+            EventKind::Rewind {
+                checkpoint: cp.map(|c| c.id).unwrap_or_default(),
+                to_seq: seq - 1,
+                conversation: true,
+                undo: String::new(),
+            },
+        )?;
+        self.set_run_state(&main.id, RunState::Idle);
+        Ok(restored)
     }
 
     // ------------------------------------------------------- permissions
@@ -307,7 +444,9 @@ impl Workspace {
     /// request has no approved plan yet. Checked by the tool layer.
     pub fn restriction(&self, agent: &AgentInfo) -> Result<Option<String>> {
         if agent.read_only {
-            return Ok(Some("for a read-only agent (an independent reviewer only looks and runs things)".into()));
+            return Ok(Some(
+                "for a read-only agent (an independent reviewer only looks and runs things)".into(),
+            ));
         }
         if self.settings().approval_mode == ApprovalMode::PlanFirst && !self.plan_approved()? {
             return Ok(Some("before the user approves your plan (this workspace is plan-first: investigate, then submit_plan)".into()));
@@ -318,7 +457,9 @@ impl Workspace {
     /// Whether the main agent's current request has an approved plan: a
     /// PlanApproved after its last final reply.
     pub fn plan_approved(&self) -> Result<bool> {
-        let Ok(main) = self.main_agent() else { return Ok(false) };
+        let Ok(main) = self.main_agent() else {
+            return Ok(false);
+        };
         let events = self.store().agent_events(&main.id, 0)?;
         let last_final = events
             .iter()
@@ -326,7 +467,9 @@ impl Workspace {
             .find(|e| matches!(&e.kind, EventKind::Assistant { tool_calls, cut_off: None, .. } if tool_calls.is_empty()))
             .map(|e| e.seq)
             .unwrap_or(0);
-        Ok(events.iter().any(|e| e.seq > last_final && matches!(e.kind, EventKind::PlanApproved { .. })))
+        Ok(events
+            .iter()
+            .any(|e| e.seq > last_final && matches!(e.kind, EventKind::PlanApproved { .. })))
     }
 
     // ------------------------------------------------------------ skills
@@ -352,7 +495,13 @@ impl Workspace {
 
     pub fn save_skill(&self, skill: &Skill, by: Sender) -> Result<()> {
         self.dir.save_skill(skill)?;
-        self.emit(None, EventKind::SkillSaved { skill: skill.name.clone(), by })?;
+        self.emit(
+            None,
+            EventKind::SkillSaved {
+                skill: skill.name.clone(),
+                by,
+            },
+        )?;
         Ok(())
     }
 
@@ -367,7 +516,12 @@ impl Workspace {
         let main = self.main_agent()?;
         let ev = self.emit(
             Some(&main.id),
-            EventKind::Message { to: main.id.clone(), from: Sender::User, text: text.to_string(), kind: MessageKind::Chat },
+            EventKind::Message {
+                to: main.id.clone(),
+                from: Sender::User,
+                text: text.to_string(),
+                kind: MessageKind::Chat,
+            },
         )?;
         self.wake(&main.id);
         Ok(ev)
@@ -410,7 +564,10 @@ impl Workspace {
     /// Remove this run's entry (only if it is still this run's).
     pub fn end_run(&self, agent_id: &str, ctl: &RunCtl) {
         let mut runs = self.runs.lock().unwrap();
-        if runs.get(agent_id).is_some_and(|c| Arc::ptr_eq(&c.again, &ctl.again)) {
+        if runs
+            .get(agent_id)
+            .is_some_and(|c| Arc::ptr_eq(&c.again, &ctl.again))
+        {
             runs.remove(agent_id);
         }
     }
@@ -461,7 +618,10 @@ impl Workspace {
             if !a.is_main() {
                 // Helpers live inside their parent's tool call; an interrupted
                 // one shows up to the parent as an interrupted delegation.
-                if matches!(self.store().run_state(&a.id), Ok(Some(RunState::Running | RunState::WaitingEngine { .. }))) {
+                if matches!(
+                    self.store().run_state(&a.id),
+                    Ok(Some(RunState::Running | RunState::WaitingEngine { .. }))
+                ) {
                     self.set_run_state(&a.id, RunState::Stopped);
                 }
                 continue;
@@ -469,10 +629,20 @@ impl Workspace {
             if self.is_running(&a.id) {
                 continue;
             }
-            let state = self.store().run_state(&a.id).ok().flatten().unwrap_or(RunState::Idle);
+            let state = self
+                .store()
+                .run_state(&a.id)
+                .ok()
+                .flatten()
+                .unwrap_or(RunState::Idle);
             let resume = match state {
-                RunState::Running | RunState::WaitingEngine { .. } | RunState::WaitingApproval | RunState::Locked => true,
-                RunState::Idle => crate::context::has_unprocessed_input(self.store(), &a.id).unwrap_or(false),
+                RunState::Running
+                | RunState::WaitingEngine { .. }
+                | RunState::WaitingApproval
+                | RunState::Locked => true,
+                RunState::Idle => {
+                    crate::context::has_unprocessed_input(self.store(), &a.id).unwrap_or(false)
+                }
                 RunState::Stopped | RunState::Paused { .. } | RunState::Error { .. } => false,
             };
             if resume {
@@ -497,7 +667,13 @@ impl Workspace {
         let (tx, rx) = oneshot::channel();
         self.approvals.lock().unwrap().insert(
             id.clone(),
-            PendingApproval { agent_id: agent_id.into(), tool: call.name.clone(), summary: summary.clone(), editable, tx },
+            PendingApproval {
+                agent_id: agent_id.into(),
+                tool: call.name.clone(),
+                summary: summary.clone(),
+                editable,
+                tx,
+            },
         );
         self.emit(
             Some(agent_id),
@@ -523,14 +699,34 @@ impl Workspace {
 
     /// Answer an approval card. `edited` replaces the call's arguments and
     /// is only accepted for tools that allow editing.
-    pub fn resolve_approval(&self, id: &str, approved: bool, note: &str, edited: Option<serde_json::Value>) -> Result<()> {
+    pub fn resolve_approval(
+        &self,
+        id: &str,
+        approved: bool,
+        note: &str,
+        edited: Option<serde_json::Value>,
+    ) -> Result<()> {
         {
             let g = self.approvals.lock().unwrap();
-            let p = g.get(id).context("no such pending approval (already resolved?)")?;
-            anyhow::ensure!(edited.is_none() || p.editable, "the {} card cannot be edited", p.tool);
-            anyhow::ensure!(edited.as_ref().is_none_or(|v| v.is_object()), "edited arguments must be a JSON object");
+            let p = g
+                .get(id)
+                .context("no such pending approval (already resolved?)")?;
+            anyhow::ensure!(
+                edited.is_none() || p.editable,
+                "the {} card cannot be edited",
+                p.tool
+            );
+            anyhow::ensure!(
+                edited.as_ref().is_none_or(|v| v.is_object()),
+                "edited arguments must be a JSON object"
+            );
         }
-        let p = self.approvals.lock().unwrap().remove(id).context("no such pending approval (already resolved?)")?;
+        let p = self
+            .approvals
+            .lock()
+            .unwrap()
+            .remove(id)
+            .context("no such pending approval (already resolved?)")?;
         let edited = if approved { edited } else { None };
         self.emit(
             Some(&p.agent_id),
@@ -541,7 +737,11 @@ impl Workspace {
                 arguments: edited.as_ref().map(|v| v.to_string()),
             },
         )?;
-        let _ = p.tx.send(Approval { approved, note: note.to_string(), edited });
+        let _ = p.tx.send(Approval {
+            approved,
+            note: note.to_string(),
+            edited,
+        });
         Ok(())
     }
 
@@ -594,7 +794,9 @@ impl Workspace {
         for r in self.env_recipes().unwrap_or_default() {
             let st = match self.env(&r.name).await {
                 Ok(e) => e.status().await,
-                Err(err) => EnvStatus::Broken { message: format!("{err:#}") },
+                Err(err) => EnvStatus::Broken {
+                    message: format!("{err:#}"),
+                },
             };
             out.push((r, st));
         }
@@ -604,18 +806,47 @@ impl Workspace {
     /// Start an environment, streaming progress to the UI.
     pub async fn start_env(self: &Arc<Self>, name: &str) -> Result<()> {
         let env = self.env(name).await?;
-        let _ = self.emit(None, EventKind::EnvState { name: name.into(), state: "starting".into(), detail: String::new() });
+        let _ = self.emit(
+            None,
+            EventKind::EnvState {
+                name: name.into(),
+                state: "starting".into(),
+                detail: String::new(),
+            },
+        );
         let rt = self.rt.clone();
         let wid = self.id().to_string();
         let n = name.to_string();
-        let progress = move |line: String| rt.publish(Some(&wid), Live::EnvLog { name: n.clone(), line });
+        let progress = move |line: String| {
+            rt.publish(
+                Some(&wid),
+                Live::EnvLog {
+                    name: n.clone(),
+                    line,
+                },
+            )
+        };
         match env.start(&progress).await {
             Ok(()) => {
-                let _ = self.emit(None, EventKind::EnvState { name: name.into(), state: "running".into(), detail: String::new() });
+                let _ = self.emit(
+                    None,
+                    EventKind::EnvState {
+                        name: name.into(),
+                        state: "running".into(),
+                        detail: String::new(),
+                    },
+                );
                 Ok(())
             }
             Err(e) => {
-                let _ = self.emit(None, EventKind::EnvState { name: name.into(), state: "failed".into(), detail: format!("{e:#}") });
+                let _ = self.emit(
+                    None,
+                    EventKind::EnvState {
+                        name: name.into(),
+                        state: "failed".into(),
+                        detail: format!("{e:#}"),
+                    },
+                );
                 Err(e)
             }
         }
@@ -623,18 +854,31 @@ impl Workspace {
 
     pub async fn stop_env(&self, name: &str) -> Result<()> {
         self.env(name).await?.stop().await?;
-        let _ = self.emit(None, EventKind::EnvState { name: name.into(), state: "stopped".into(), detail: String::new() });
+        let _ = self.emit(
+            None,
+            EventKind::EnvState {
+                name: name.into(),
+                state: "stopped".into(),
+                detail: String::new(),
+            },
+        );
         Ok(())
     }
 
     /// Stop every running VM of this workspace (in parallel), so its disks
     /// are consistent and the folder can be copied. Returns problems.
     pub async fn stop_vms(&self) -> Vec<String> {
-        let recipes: Vec<EnvRecipe> =
-            self.env_recipes().unwrap_or_default().into_iter().filter(|r| r.kind == EnvKind::Lima).collect();
+        let recipes: Vec<EnvRecipe> = self
+            .env_recipes()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|r| r.kind == EnvKind::Lima)
+            .collect();
         let mut jobs = Vec::new();
         for r in recipes {
-            let Ok(e) = self.env(&r.name).await else { continue };
+            let Ok(e) = self.env(&r.name).await else {
+                continue;
+            };
             jobs.push(async move {
                 match e.stop().await {
                     Ok(()) => None,
@@ -642,13 +886,21 @@ impl Workspace {
                 }
             });
         }
-        futures::future::join_all(jobs).await.into_iter().flatten().collect()
+        futures::future::join_all(jobs)
+            .await
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
     /// Prepare for copying the folder elsewhere: stop VMs, flush the database.
     pub async fn prepare_migration(&self) -> Result<()> {
         let problems = self.stop_vms().await;
-        anyhow::ensure!(problems.is_empty(), "could not stop: {}", problems.join("; "));
+        anyhow::ensure!(
+            problems.is_empty(),
+            "could not stop: {}",
+            problems.join("; ")
+        );
         self.store().checkpoint()
     }
 }

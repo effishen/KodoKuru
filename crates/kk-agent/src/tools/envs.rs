@@ -44,7 +44,8 @@ struct Proposal {
 
 impl ProposedEnv {
     fn recipe(&self) -> EnvRecipe {
-        let mut r: EnvRecipe = serde_json::from_value(json!({"name": self.name, "kind": "lima"})).expect("recipe defaults");
+        let mut r: EnvRecipe = serde_json::from_value(json!({"name": self.name, "kind": "lima"}))
+            .expect("recipe defaults");
         r.description = self.purpose.trim().to_string();
         if let Some(i) = self.image.as_deref().filter(|i| !i.trim().is_empty()) {
             r.image = i.trim().to_string();
@@ -53,7 +54,12 @@ impl ProposedEnv {
         r.memory = self.memory.trim().to_string();
         r.disk = self.disk.trim().to_string();
         r.provision = self.provision.clone();
-        r.local_dirs = self.local_dirs.iter().map(|d| d.trim().trim_matches('/').to_string()).filter(|d| !d.is_empty()).collect();
+        r.local_dirs = self
+            .local_dirs
+            .iter()
+            .map(|d| d.trim().trim_matches('/').to_string())
+            .filter(|d| !d.is_empty())
+            .collect();
         r.network = self.network;
         r
     }
@@ -61,23 +67,51 @@ impl ProposedEnv {
 
 /// Parse and check a proposal against this machine's resources.
 fn check_proposal(ctx: &ToolCtx, a: &Value) -> Result<Proposal> {
-    let p: Proposal = serde_json::from_value(a.clone()).map_err(|e| anyhow::anyhow!("bad proposal: {e}"))?;
+    let p: Proposal =
+        serde_json::from_value(a.clone()).map_err(|e| anyhow::anyhow!("bad proposal: {e}"))?;
     anyhow::ensure!(!p.environments.is_empty(), "propose at least one VM");
-    anyhow::ensure!(p.environments.len() <= 4, "propose at most 4 VMs; combine roles where you can");
+    anyhow::ensure!(
+        p.environments.len() <= 4,
+        "propose at most 4 VMs; combine roles where you can"
+    );
     let max_cpus = ctx.ws.rt.home.machine.max_vm_cpus.max(1);
     let host_mem = kk_env::host_memory_gib();
     let mut total_mem = 0.0;
     let mut names = std::collections::HashSet::new();
     for e in &p.environments {
-        anyhow::ensure!(names.insert(e.name.clone()), "duplicate VM name {:?}", e.name);
-        anyhow::ensure!(!e.purpose.trim().is_empty(), "say what VM {:?} is for (purpose)", e.name);
+        anyhow::ensure!(
+            names.insert(e.name.clone()),
+            "duplicate VM name {:?}",
+            e.name
+        );
+        anyhow::ensure!(
+            !e.purpose.trim().is_empty(),
+            "say what VM {:?} is for (purpose)",
+            e.name
+        );
         let r = e.recipe();
         r.validate()?;
-        anyhow::ensure!(r.cpus <= max_cpus, "VM {:?} asks for {} CPUs; this machine allows at most {max_cpus} per VM", e.name, r.cpus);
-        let mem = kk_env::parse_gib(&r.memory).with_context(|| format!("VM {:?}: bad memory {:?} (use e.g. 8GiB)", e.name, r.memory))?;
-        let disk = kk_env::parse_gib(&r.disk).with_context(|| format!("VM {:?}: bad disk {:?} (use e.g. 40GiB)", e.name, r.disk))?;
-        anyhow::ensure!(mem >= 1.0, "VM {:?}: give it at least 1GiB of memory", e.name);
-        anyhow::ensure!(disk >= 10.0, "VM {:?}: give it at least 10GiB of disk", e.name);
+        anyhow::ensure!(
+            r.cpus <= max_cpus,
+            "VM {:?} asks for {} CPUs; this machine allows at most {max_cpus} per VM",
+            e.name,
+            r.cpus
+        );
+        let mem = kk_env::parse_gib(&r.memory).with_context(|| {
+            format!("VM {:?}: bad memory {:?} (use e.g. 8GiB)", e.name, r.memory)
+        })?;
+        let disk = kk_env::parse_gib(&r.disk)
+            .with_context(|| format!("VM {:?}: bad disk {:?} (use e.g. 40GiB)", e.name, r.disk))?;
+        anyhow::ensure!(
+            mem >= 1.0,
+            "VM {:?}: give it at least 1GiB of memory",
+            e.name
+        );
+        anyhow::ensure!(
+            disk >= 10.0,
+            "VM {:?}: give it at least 10GiB of disk",
+            e.name
+        );
         total_mem += mem;
     }
     if host_mem > 0.0 {
@@ -89,7 +123,10 @@ fn check_proposal(ctx: &ToolCtx, a: &Value) -> Result<Proposal> {
         );
     }
     if let Some(d) = &p.default {
-        anyhow::ensure!(p.environments.iter().any(|e| &e.name == d), "default {d:?} is not one of the proposed VMs");
+        anyhow::ensure!(
+            p.environments.iter().any(|e| &e.name == d),
+            "default {d:?} is not one of the proposed VMs"
+        );
     }
     Ok(p)
 }
@@ -136,8 +173,17 @@ impl Tool for ProposeEnvironments {
         if ctx.ws.settings().env_policy == Policy::Auto {
             return None;
         }
-        let list: Vec<String> = p.environments.iter().map(|e| format!("{} ({} CPU, {}, {} disk)", e.name, e.cpus, e.memory, e.disk)).collect();
-        Some(format!("Create {} VM{}: {}", list.len(), if list.len() == 1 { "" } else { "s" }, list.join("; ")))
+        let list: Vec<String> = p
+            .environments
+            .iter()
+            .map(|e| format!("{} ({} CPU, {}, {} disk)", e.name, e.cpus, e.memory, e.disk))
+            .collect();
+        Some(format!(
+            "Create {} VM{}: {}",
+            list.len(),
+            if list.len() == 1 { "" } else { "s" },
+            list.join("; ")
+        ))
     }
     async fn run(&self, ctx: &ToolCtx, a: Value) -> Result<String> {
         let p = check_proposal(ctx, &a)?;
@@ -150,7 +196,10 @@ impl Tool for ProposeEnvironments {
             }
             ctx.ws.define_env(r).await?;
         }
-        let default = p.default.clone().unwrap_or_else(|| p.environments[0].name.clone());
+        let default = p
+            .default
+            .clone()
+            .unwrap_or_else(|| p.environments[0].name.clone());
         let vm_only = p.vm_only.unwrap_or(true);
         ctx.ws.update_manifest(|m| {
             m.settings.default_environment = Some(default.clone());
@@ -158,20 +207,32 @@ impl Tool for ProposeEnvironments {
         })?;
         let mut failed = false;
         for e in &p.environments {
-            ctx.ws.notice(Some(&ctx.agent.id), "info", format!("Creating and starting VM `{}`…", e.name));
+            ctx.ws.notice(
+                Some(&ctx.agent.id),
+                "info",
+                format!("Creating and starting VM `{}`…", e.name),
+            );
             match ctx.ws.start_env(&e.name).await {
-                Ok(()) => out.push(format!("- `{}`: running ({} CPU, {}, {} disk)", e.name, e.cpus, e.memory, e.disk)),
+                Ok(()) => out.push(format!(
+                    "- `{}`: running ({} CPU, {}, {} disk)",
+                    e.name, e.cpus, e.memory, e.disk
+                )),
                 Err(err) => {
                     failed = true;
                     out.push(format!("- `{}`: FAILED to start: {err:#}", e.name))
                 }
             }
         }
-        let mut msg = format!("VMs for this workspace:\n{}\n\nDefault for commands: `{default}`.", out.join("\n"));
+        let mut msg = format!(
+            "VMs for this workspace:\n{}\n\nDefault for commands: `{default}`.",
+            out.join("\n")
+        );
         if vm_only {
             msg.push_str(" Commands now run only inside these VMs.");
         }
-        msg.push_str(" Workspace files are at /workspace and read-only inputs at /inputs inside each VM.");
+        msg.push_str(
+            " Workspace files are at /workspace and read-only inputs at /inputs inside each VM.",
+        );
         if failed {
             msg.push_str(" Some VMs failed; tell the user what failed (the VM check in Settings → About can help diagnose) before going on.");
         }
@@ -180,7 +241,13 @@ impl Tool for ProposeEnvironments {
 }
 
 pub fn tools() -> Vec<Arc<dyn Tool>> {
-    vec![Arc::new(ProposeEnvironments), Arc::new(EnvList), Arc::new(EnvStart), Arc::new(EnvStop), Arc::new(EnvDefine)]
+    vec![
+        Arc::new(ProposeEnvironments),
+        Arc::new(EnvList),
+        Arc::new(EnvStart),
+        Arc::new(EnvStop),
+        Arc::new(EnvDefine),
+    ]
 }
 
 struct EnvList;
@@ -213,7 +280,10 @@ impl Tool for EnvList {
                     "- {} kind={:?} status={} cpus={} memory={} disk={} local_dirs=[{}] — {}",
                     r.name,
                     r.kind,
-                    serde_json::to_value(s).ok().and_then(|v| v["state"].as_str().map(str::to_string)).unwrap_or_default(),
+                    serde_json::to_value(s)
+                        .ok()
+                        .and_then(|v| v["state"].as_str().map(str::to_string))
+                        .unwrap_or_default(),
                     r.cpus,
                     r.memory,
                     r.disk,
@@ -303,7 +373,10 @@ impl Tool for EnvDefine {
         }
         // Host environments are unisolated: always ask.
         if kind == "host" || ctx.ws.settings().command_policy == Policy::Ask {
-            return Some(format!("Define {kind} environment `{}`", a.get("name").and_then(|v| v.as_str()).unwrap_or("?")));
+            return Some(format!(
+                "Define {kind} environment `{}`",
+                a.get("name").and_then(|v| v.as_str()).unwrap_or("?")
+            ));
         }
         None
     }
@@ -313,7 +386,9 @@ impl Tool for EnvDefine {
             .env_recipes()?
             .into_iter()
             .find(|r| r.name == s(&a, "name").unwrap_or(""))
-            .unwrap_or_else(|| serde_json::from_value(json!({"name": a["name"]})).expect("recipe defaults"));
+            .unwrap_or_else(|| {
+                serde_json::from_value(json!({"name": a["name"]})).expect("recipe defaults")
+            });
         r.kind = match s(&a, "kind")? {
             "lima" => EnvKind::Lima,
             "host" => EnvKind::Host,
@@ -346,10 +421,16 @@ impl Tool for EnvDefine {
             r.network = v;
         }
         if let Some(v) = a.get("local_dirs").and_then(|v| v.as_array()) {
-            r.local_dirs = v.iter().filter_map(|x| x.as_str().map(|s| s.trim().trim_matches('/').to_string())).collect();
+            r.local_dirs = v
+                .iter()
+                .filter_map(|x| x.as_str().map(|s| s.trim().trim_matches('/').to_string()))
+                .collect();
         }
         r.validate()?;
         ctx.ws.define_env(r.clone()).await?;
-        Ok(format!("Environment `{}` saved ({:?}). It is created on first start.", r.name, r.kind))
+        Ok(format!(
+            "Environment `{}` saved ({:?}). It is created on first start.",
+            r.name, r.kind
+        ))
     }
 }

@@ -19,7 +19,13 @@ pub fn tools() -> Vec<Arc<dyn Tool>> {
 pub(crate) fn pick_env(ctx: &ToolCtx, explicit: Option<&str>) -> Result<String> {
     let recipes = ctx.ws.env_recipes()?;
     let vm_only = ctx.ws.settings().vm_only;
-    let usable = |k: EnvKind| if vm_only { k == EnvKind::Lima } else { k != EnvKind::None };
+    let usable = |k: EnvKind| {
+        if vm_only {
+            k == EnvKind::Lima
+        } else {
+            k != EnvKind::None
+        }
+    };
     let runnable: Vec<_> = recipes.iter().filter(|r| usable(r.kind)).collect();
     if vm_only && runnable.is_empty() {
         bail!(
@@ -27,7 +33,9 @@ pub(crate) fn pick_env(ctx: &ToolCtx, explicit: Option<&str>) -> Result<String> 
              propose the VMs this work needs with propose_environments; the user approves them"
         );
     }
-    let wanted = explicit.map(str::to_string).or_else(|| ctx.ws.settings().default_environment.clone());
+    let wanted = explicit
+        .map(str::to_string)
+        .or_else(|| ctx.ws.settings().default_environment.clone());
     if let Some(w) = wanted {
         if let Some(r) = recipes.iter().find(|r| r.name == w) {
             if usable(r.kind) {
@@ -43,7 +51,11 @@ pub(crate) fn pick_env(ctx: &ToolCtx, explicit: Option<&str>) -> Result<String> 
         if explicit.is_some() {
             bail!(
                 "no environment {w:?}; available: {}",
-                recipes.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ")
+                recipes
+                    .iter()
+                    .map(|r| r.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             );
         }
     }
@@ -82,7 +94,10 @@ impl Tool for RunCommand {
     async fn approval(&self, ctx: &ToolCtx, a: &Value) -> Option<String> {
         let env = pick_env(ctx, opt_s(a, "environment")).unwrap_or_else(|_| "?".into());
         if ctx.ws.settings().command_policy == Policy::Ask {
-            return Some(format!("Run in `{env}`: {}", a.get("command").and_then(|c| c.as_str()).unwrap_or("")));
+            return Some(format!(
+                "Run in `{env}`: {}",
+                a.get("command").and_then(|c| c.as_str()).unwrap_or("")
+            ));
         }
         None
     }
@@ -92,7 +107,11 @@ impl Tool for RunCommand {
         let env = ctx.ws.env(&name).await?;
         match env.status().await {
             EnvStatus::Absent | EnvStatus::Stopped => {
-                ctx.ws.notice(Some(&ctx.agent.id), "info", format!("Starting environment `{name}`…"));
+                ctx.ws.notice(
+                    Some(&ctx.agent.id),
+                    "info",
+                    format!("Starting environment `{name}`…"),
+                );
                 ctx.ws.start_env(&name).await?;
             }
             EnvStatus::Broken { message } => bail!("environment {name} is broken: {message}"),
@@ -108,13 +127,33 @@ impl Tool for RunCommand {
             save_to: Some(ctx.output_path("log")),
             read_only: ctx.read_only,
         };
-        let out = env.exec_with(command, opt_s(&a, "cwd").unwrap_or(""), timeout, &ctx.cancel, &opts).await?;
+        let out = env
+            .exec_with(
+                command,
+                opt_s(&a, "cwd").unwrap_or(""),
+                timeout,
+                &ctx.cancel,
+                &opts,
+            )
+            .await?;
         let mut text = out.render();
-        for (label, p, n) in [("stdout", &out.full_stdout, out.stdout_bytes), ("stderr", &out.full_stderr, out.stderr_bytes)] {
+        for (label, p, n) in [
+            ("stdout", &out.full_stdout, out.stdout_bytes),
+            ("stderr", &out.full_stderr, out.stderr_bytes),
+        ] {
             if let Some(p) = p {
-                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let note = if n > kk_env::SAVE_CAP { format!(" (first {} MiB of {n} bytes)", kk_env::SAVE_CAP >> 20) } else { String::new() };
-                text.push_str(&format!("\n[KodoKuru] Full {label}{note} saved: read_file path=/outputs/{name}"));
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let note = if n > kk_env::SAVE_CAP {
+                    format!(" (first {} MiB of {n} bytes)", kk_env::SAVE_CAP >> 20)
+                } else {
+                    String::new()
+                };
+                text.push_str(&format!(
+                    "\n[KodoKuru] Full {label}{note} saved: read_file path=/outputs/{name}"
+                ));
             }
         }
         ctx.ws.prune_outputs();

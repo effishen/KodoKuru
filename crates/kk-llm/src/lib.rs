@@ -44,10 +44,22 @@ pub struct ChatMessage {
 
 impl ChatMessage {
     pub fn system(s: impl Into<String>) -> Self {
-        Self { role: "system".into(), content: Some(s.into()), tool_calls: None, tool_call_id: None, reasoning: None }
+        Self {
+            role: "system".into(),
+            content: Some(s.into()),
+            tool_calls: None,
+            tool_call_id: None,
+            reasoning: None,
+        }
     }
     pub fn user(s: impl Into<String>) -> Self {
-        Self { role: "user".into(), content: Some(s.into()), tool_calls: None, tool_call_id: None, reasoning: None }
+        Self {
+            role: "user".into(),
+            content: Some(s.into()),
+            tool_calls: None,
+            tool_call_id: None,
+            reasoning: None,
+        }
     }
     pub fn assistant(content: impl Into<String>, calls: &[ToolCall]) -> Self {
         let content: String = content.into();
@@ -63,7 +75,10 @@ impl ChatMessage {
                         .map(|c| WireToolCall {
                             id: c.id.clone(),
                             kind: "function".into(),
-                            function: WireFunction { name: c.name.clone(), arguments: c.arguments.clone() },
+                            function: WireFunction {
+                                name: c.name.clone(),
+                                arguments: c.arguments.clone(),
+                            },
                         })
                         .collect(),
                 )
@@ -73,16 +88,23 @@ impl ChatMessage {
         }
     }
     pub fn tool(call_id: impl Into<String>, s: impl Into<String>) -> Self {
-        Self { role: "tool".into(), content: Some(s.into()), tool_calls: None, tool_call_id: Some(call_id.into()), reasoning: None }
+        Self {
+            role: "tool".into(),
+            content: Some(s.into()),
+            tool_calls: None,
+            tool_call_id: Some(call_id.into()),
+            reasoning: None,
+        }
     }
     /// Rough size for context budgeting.
     pub fn approx_chars(&self) -> usize {
         self.content.as_ref().map_or(0, |c| c.len())
             + self.reasoning.as_ref().map_or(0, |r| r.len())
-            + self
-                .tool_calls
-                .as_ref()
-                .map_or(0, |v| v.iter().map(|c| c.function.arguments.len() + c.function.name.len() + 16).sum())
+            + self.tool_calls.as_ref().map_or(0, |v| {
+                v.iter()
+                    .map(|c| c.function.arguments.len() + c.function.name.len() + 16)
+                    .sum()
+            })
             + 8
     }
 }
@@ -169,7 +191,10 @@ impl std::fmt::Display for LlmError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             LlmError::Unreachable(s) => write!(f, "engine unreachable: {s}"),
-            LlmError::FirstTokenTimeout(s) => write!(f, "no output within {s}s (prompt processing too slow or the server hung)"),
+            LlmError::FirstTokenTimeout(s) => write!(
+                f,
+                "no output within {s}s (prompt processing too slow or the server hung)"
+            ),
             LlmError::ContextTooLong(s) => write!(f, "context too long: {s}"),
             LlmError::Rejected(c, s) => write!(f, "request rejected ({c}): {s}"),
             LlmError::Cancelled => write!(f, "cancelled"),
@@ -205,7 +230,10 @@ fn classify_status(status: u16, body: String) -> LlmError {
         return LlmError::Unreachable(format!("HTTP {status}: {}", truncate(&body, 300)));
     }
     if (status == 400 || status == 413)
-        && (lower.contains("context") || lower.contains("too long") || lower.contains("maximum") || lower.contains("exceed"))
+        && (lower.contains("context")
+            || lower.contains("too long")
+            || lower.contains("maximum")
+            || lower.contains("exceed"))
         && (lower.contains("token") || lower.contains("length") || lower.contains("context"))
     {
         return LlmError::ContextTooLong(truncate(&body, 300));
@@ -260,7 +288,9 @@ const SECTIONS: [&str; 3] = ["thinking", "reply", "tool_calls"];
 impl StreamState {
     /// Note that `chars` characters of section `i` arrived now.
     fn mark(&mut self, i: usize, chars: usize) {
-        let (Some(t0), true) = (self.t0, chars > 0) else { return };
+        let (Some(t0), true) = (self.t0, chars > 0) else {
+            return;
+        };
         let now = t0.elapsed().as_millis() as u64;
         let s = self.spans[i].get_or_insert((now, now, 0));
         s.1 = now;
@@ -292,17 +322,25 @@ impl StreamState {
             }
         }
     }
-    fn finish(mut self, started: Instant, on_event: &mut (dyn FnMut(StreamEvent) + Send)) -> ChatResponse {
+    fn finish(
+        mut self,
+        started: Instant,
+        on_event: &mut (dyn FnMut(StreamEvent) + Send),
+    ) -> ChatResponse {
         for p in self.splitter.finish() {
             self.piece(p, on_event);
         }
         let termination = match (&self.broken, self.finish_reason.as_deref()) {
             (Some(why), _) => Termination::Incomplete(why.clone()),
             (None, Some("length")) => Termination::Length,
-            (None, Some("stop" | "tool_calls" | "function_call" | "eos" | "end_turn")) => Termination::Complete,
+            (None, Some("stop" | "tool_calls" | "function_call" | "eos" | "end_turn")) => {
+                Termination::Complete
+            }
             (None, Some(other)) => Termination::Filtered(other.to_string()),
             (None, None) if self.done => Termination::Complete,
-            (None, None) => Termination::Incomplete("the stream ended without a finish reason".into()),
+            (None, None) => {
+                Termination::Incomplete("the stream ended without a finish reason".into())
+            }
         };
         let mut out = ChatResponse {
             content: self.content,
@@ -318,7 +356,11 @@ impl StreamState {
             .enumerate()
             .filter(|(_, c)| !c.name.is_empty())
             .map(|(i, c)| ToolCall {
-                id: if c.id.is_empty() { format!("call_{i}_{}", started.elapsed().as_micros()) } else { c.id },
+                id: if c.id.is_empty() {
+                    format!("call_{i}_{}", started.elapsed().as_micros())
+                } else {
+                    c.id
+                },
                 name: c.name,
                 arguments: c.args,
             })
@@ -351,11 +393,19 @@ fn sections(spans: &[Option<(u64, u64, usize)>; 3], completion: u32) -> Vec<Sect
         .filter_map(|(s, kind)| {
             let (first, last, chars) = (*s)?;
             let (tokens, estimated) = if completion > 0 && total > 0 {
-                ((completion as u64 * chars as u64 / total as u64) as u32, present > 1)
+                (
+                    (completion as u64 * chars as u64 / total as u64) as u32,
+                    present > 1,
+                )
             } else {
                 (chars.div_ceil(4) as u32, true)
             };
-            Some(SectionSpeed { kind: kind.into(), ms: last.saturating_sub(first), tokens, estimated })
+            Some(SectionSpeed {
+                kind: kind.into(),
+                ms: last.saturating_sub(first),
+                tokens,
+                estimated,
+            })
         })
         .collect()
 }
@@ -363,22 +413,39 @@ fn sections(spans: &[Option<(u64, u64, usize)>; 3], completion: u32) -> Vec<Sect
 /// Model list and context size from a `/models` response.
 fn parse_models(v: &Value, model: &str) -> HealthInfo {
     let list = v["data"].as_array().cloned().unwrap_or_default();
-    let models = list.iter().filter_map(|m| m["id"].as_str().map(str::to_string)).collect();
-    let entry = list.iter().find(|m| m["id"].as_str() == Some(model)).or(if list.len() == 1 { list.first() } else { None });
+    let models = list
+        .iter()
+        .filter_map(|m| m["id"].as_str().map(str::to_string))
+        .collect();
+    let entry = list
+        .iter()
+        .find(|m| m["id"].as_str() == Some(model))
+        .or(if list.len() == 1 { list.first() } else { None });
     let context = entry.and_then(|m| {
-        ["max_model_len", "context_length", "context_window", "max_context_length", "n_ctx"]
-            .iter()
-            .find_map(|k| m[*k].as_u64())
-            .or_else(|| m["meta"]["n_ctx"].as_u64())
-            .or_else(|| m["meta"]["n_ctx_train"].as_u64())
+        [
+            "max_model_len",
+            "context_length",
+            "context_window",
+            "max_context_length",
+            "n_ctx",
+        ]
+        .iter()
+        .find_map(|k| m[*k].as_u64())
+        .or_else(|| m["meta"]["n_ctx"].as_u64())
+        .or_else(|| m["meta"]["n_ctx_train"].as_u64())
     });
-    HealthInfo { models, context: context.map(|c| c.min(u32::MAX as u64) as u32) }
+    HealthInfo {
+        models,
+        context: context.map(|c| c.min(u32::MAX as u64) as u32),
+    }
 }
 
 impl Client {
     pub fn new() -> Self {
         kk_core::crypto::install();
-        Client { http: Default::default() }
+        Client {
+            http: Default::default(),
+        }
     }
 
     fn http_for(&self, engine: &EngineConfig) -> reqwest::Client {
@@ -406,8 +473,15 @@ impl Client {
 
     /// `GET /models`: online/offline indicator, and the real context size
     /// when the server reports one.
-    pub async fn health(&self, engine: &EngineConfig, key: Option<&str>) -> Result<HealthInfo, LlmError> {
-        let rb = self.http_for(engine).get(url(engine, "models")).timeout(Duration::from_secs(8));
+    pub async fn health(
+        &self,
+        engine: &EngineConfig,
+        key: Option<&str>,
+    ) -> Result<HealthInfo, LlmError> {
+        let rb = self
+            .http_for(engine)
+            .get(url(engine, "models"))
+            .timeout(Duration::from_secs(8));
         let resp = self.auth(rb, key).send().await.map_err(classify_reqwest)?;
         let status = resp.status().as_u16();
         let body = resp.text().await.map_err(classify_reqwest)?;
@@ -455,7 +529,11 @@ impl Client {
         if let Some(t) = req.temperature.or(engine.temperature) {
             body["temperature"] = json!(t);
         }
-        if let Some(r) = req.reasoning_effort.as_ref().or(engine.reasoning_effort.as_ref()) {
+        if let Some(r) = req
+            .reasoning_effort
+            .as_ref()
+            .or(engine.reasoning_effort.as_ref())
+        {
             body["reasoning_effort"] = json!(r);
         }
         if req.json_mode {
@@ -492,7 +570,10 @@ impl Client {
         let idle = Duration::from_secs(engine.idle_timeout_secs.max(1));
 
         let started = Instant::now();
-        let rb = self.http_for(engine).post(url(engine, "chat/completions")).json(&body);
+        let rb = self
+            .http_for(engine)
+            .post(url(engine, "chat/completions"))
+            .json(&body);
         let send = self.auth(rb, key).send();
         let resp = tokio::select! {
             r = tokio::time::timeout(first_token, send) => match r {
@@ -512,7 +593,10 @@ impl Client {
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.contains("event-stream"));
 
-        let mut st = StreamState { t0: Some(started), ..Default::default() };
+        let mut st = StreamState {
+            t0: Some(started),
+            ..Default::default()
+        };
         if !is_sse {
             // One body: no per-section timing.
             st.t0 = None;
@@ -533,7 +617,10 @@ impl Client {
             st.first_token_ms = Some(started.elapsed().as_millis() as u64);
             on_event(StreamEvent::Generating);
             let msg = &v["choices"][0]["message"];
-            if let Some(r) = msg["reasoning_content"].as_str().or(msg["reasoning"].as_str()) {
+            if let Some(r) = msg["reasoning_content"]
+                .as_str()
+                .or(msg["reasoning"].as_str())
+            {
                 st.reasoning(r, on_event);
             }
             if let Some(c) = msg["content"].as_str() {
@@ -543,7 +630,10 @@ impl Client {
                 for c in tc {
                     st.calls.push(PartialCall {
                         id: c["id"].as_str().unwrap_or_default().to_string(),
-                        name: c["function"]["name"].as_str().unwrap_or_default().to_string(),
+                        name: c["function"]["name"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string(),
                         args: match &c["function"]["arguments"] {
                             Value::String(s) => s.clone(),
                             other if other.is_null() => String::new(),
@@ -552,7 +642,9 @@ impl Client {
                     });
                 }
             }
-            st.finish_reason = v["choices"][0]["finish_reason"].as_str().map(str::to_string);
+            st.finish_reason = v["choices"][0]["finish_reason"]
+                .as_str()
+                .map(str::to_string);
             st.done = true;
             st.usage = parse_usage(&v["usage"]);
         } else {
@@ -561,20 +653,28 @@ impl Client {
             // be split across network chunks.
             let mut buf: Vec<u8> = Vec::new();
             'outer: loop {
-                let wait = if st.first_token_ms.is_some() { idle } else { first_token.saturating_sub(started.elapsed()) };
+                let wait = if st.first_token_ms.is_some() {
+                    idle
+                } else {
+                    first_token.saturating_sub(started.elapsed())
+                };
                 let next = tokio::select! {
                     n = tokio::time::timeout(wait, stream.next()) => n,
                     _ = cancel.cancelled() => return Err(LlmError::Cancelled),
                 };
                 let chunk = match next {
-                    Err(_) if st.first_token_ms.is_none() => return Err(LlmError::FirstTokenTimeout(first_token.as_secs())),
+                    Err(_) if st.first_token_ms.is_none() => {
+                        return Err(LlmError::FirstTokenTimeout(first_token.as_secs()))
+                    }
                     Err(_) => {
                         st.broken = Some(format!("no data for {}s", idle.as_secs()));
                         break;
                     }
                     Ok(None) => break,
                     Ok(Some(Err(e))) if st.first_token_ms.is_none() => {
-                        return Err(LlmError::Unreachable(format!("stream interrupted before any output: {e}")))
+                        return Err(LlmError::Unreachable(format!(
+                            "stream interrupted before any output: {e}"
+                        )))
                     }
                     Ok(Some(Err(e))) => {
                         st.broken = Some(format!("stream interrupted: {e}"));
@@ -587,16 +687,23 @@ impl Client {
                     let raw: Vec<u8> = buf.drain(..=pos).collect();
                     let line = String::from_utf8_lossy(&raw);
                     let line = line.trim_end_matches(['\n', '\r']);
-                    let Some(data) = line.strip_prefix("data:") else { continue };
+                    let Some(data) = line.strip_prefix("data:") else {
+                        continue;
+                    };
                     let data = data.trim();
                     if data == "[DONE]" {
                         st.done = true;
                         break 'outer;
                     }
-                    let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
+                    let Ok(v) = serde_json::from_str::<Value>(data) else {
+                        continue;
+                    };
                     if let Some(err) = v.get("error") {
                         if st.first_token_ms.is_none() {
-                            return Err(classify_status(if status >= 400 { status } else { 400 }, err.to_string()));
+                            return Err(classify_status(
+                                if status >= 400 { status } else { 400 },
+                                err.to_string(),
+                            ));
                         }
                         st.broken = Some(format!("the server reported an error mid-stream: {err}"));
                         break 'outer;
@@ -614,7 +721,10 @@ impl Client {
                         st.first_token_ms = Some(started.elapsed().as_millis() as u64);
                         on_event(StreamEvent::Generating);
                     }
-                    if let Some(r) = delta["reasoning_content"].as_str().or(delta["reasoning"].as_str()) {
+                    if let Some(r) = delta["reasoning_content"]
+                        .as_str()
+                        .or(delta["reasoning"].as_str())
+                    {
                         st.reasoning(r, on_event);
                     }
                     if let Some(c) = delta["content"].as_str() {
@@ -622,7 +732,10 @@ impl Client {
                     }
                     if let Some(tcs) = delta["tool_calls"].as_array() {
                         for tc in tcs {
-                            let idx = tc["index"].as_u64().unwrap_or(st.calls.len().saturating_sub(1) as u64) as usize;
+                            let idx = tc["index"]
+                                .as_u64()
+                                .unwrap_or(st.calls.len().saturating_sub(1) as u64)
+                                as usize;
                             while st.calls.len() <= idx {
                                 st.calls.push(PartialCall::default());
                             }
@@ -667,30 +780,48 @@ impl Client {
         for (k, v) in &engine.extra {
             body[k] = toml_to_json(v);
         }
-        let rb = self.http_for(engine).post(url(engine, "audio/speech")).json(&body).timeout(Duration::from_secs(600));
+        let rb = self
+            .http_for(engine)
+            .post(url(engine, "audio/speech"))
+            .json(&body)
+            .timeout(Duration::from_secs(600));
         let resp = self.auth(rb, key).send().await.map_err(classify_reqwest)?;
         let status = resp.status().as_u16();
         if status >= 400 {
-            return Err(classify_status(status, resp.text().await.unwrap_or_default()));
+            return Err(classify_status(
+                status,
+                resp.text().await.unwrap_or_default(),
+            ));
         }
         Ok(resp.bytes().await.map_err(classify_reqwest)?.to_vec())
     }
 
     /// `POST /images/generations` with `b64_json` — returns image bytes.
-    pub async fn image(&self, engine: &EngineConfig, key: Option<&str>, prompt: &str, size: &str) -> Result<Vec<u8>, LlmError> {
+    pub async fn image(
+        &self,
+        engine: &EngineConfig,
+        key: Option<&str>,
+        prompt: &str,
+        size: &str,
+    ) -> Result<Vec<u8>, LlmError> {
         use base64::Engine as _;
         let mut body = json!({"model": engine.model, "prompt": prompt, "size": size, "n": 1, "response_format": "b64_json"});
         for (k, v) in &engine.extra {
             body[k] = toml_to_json(v);
         }
-        let rb = self.http_for(engine).post(url(engine, "images/generations")).json(&body).timeout(Duration::from_secs(600));
+        let rb = self
+            .http_for(engine)
+            .post(url(engine, "images/generations"))
+            .json(&body)
+            .timeout(Duration::from_secs(600));
         let resp = self.auth(rb, key).send().await.map_err(classify_reqwest)?;
         let status = resp.status().as_u16();
         let text = resp.text().await.map_err(classify_reqwest)?;
         if status >= 400 {
             return Err(classify_status(status, text));
         }
-        let v: Value = serde_json::from_str(&text).map_err(|e| LlmError::Rejected(status, e.to_string()))?;
+        let v: Value =
+            serde_json::from_str(&text).map_err(|e| LlmError::Rejected(status, e.to_string()))?;
         let b64 = v["data"][0]["b64_json"]
             .as_str()
             .ok_or_else(|| LlmError::Rejected(status, "response has no data[0].b64_json".into()))?;
@@ -702,8 +833,15 @@ impl Client {
 
 fn parse_usage(v: &Value) -> Option<Usage> {
     let p = v.get("prompt_tokens")?.as_u64()? as u32;
-    let c = v.get("completion_tokens").and_then(|c| c.as_u64()).unwrap_or(0) as u32;
-    Some(Usage { prompt_tokens: p, completion_tokens: c, ..Default::default() })
+    let c = v
+        .get("completion_tokens")
+        .and_then(|c| c.as_u64())
+        .unwrap_or(0) as u32;
+    Some(Usage {
+        prompt_tokens: p,
+        completion_tokens: c,
+        ..Default::default()
+    })
 }
 
 #[cfg(test)]
@@ -739,14 +877,30 @@ mod tests {
         let c = Client::new();
         let mut deltas = Vec::new();
         let r = c
-            .chat(&engine(&base), None, &ChatRequest::default(), &mut |e| deltas.push(format!("{e:?}")), &CancellationToken::new())
+            .chat(
+                &engine(&base),
+                None,
+                &ChatRequest::default(),
+                &mut |e| deltas.push(format!("{e:?}")),
+                &CancellationToken::new(),
+            )
             .await
             .unwrap();
         assert_eq!(r.content, "Hi");
         assert_eq!(r.reasoning.as_deref(), Some("think"));
-        assert_eq!(r.tool_calls, vec![ToolCall { id: "c1".into(), name: "read_file".into(), arguments: "{\"path\":\"a\"}".into() }]);
+        assert_eq!(
+            r.tool_calls,
+            vec![ToolCall {
+                id: "c1".into(),
+                name: "read_file".into(),
+                arguments: "{\"path\":\"a\"}".into()
+            }]
+        );
         assert_eq!(r.usage.unwrap().prompt_tokens, 5);
-        assert_eq!(deltas, vec!["Generating", "Reasoning(\"think \")", "Text(\"Hi\")"]);
+        assert_eq!(
+            deltas,
+            vec!["Generating", "Reasoning(\"think \")", "Text(\"Hi\")"]
+        );
     }
 
     #[tokio::test]
@@ -754,7 +908,13 @@ mod tests {
         let body = r#"{"choices":[{"message":{"content":"<think>hmm</think>Done."},"finish_reason":"stop"}]}"#;
         let base = serve(body, "application/json").await;
         let r = Client::new()
-            .chat(&engine(&base), None, &ChatRequest::default(), &mut |_| {}, &CancellationToken::new())
+            .chat(
+                &engine(&base),
+                None,
+                &ChatRequest::default(),
+                &mut |_| {},
+                &CancellationToken::new(),
+            )
             .await
             .unwrap();
         assert_eq!(r.content, "Done.");
@@ -764,7 +924,13 @@ mod tests {
     #[tokio::test]
     async fn unreachable_is_classified() {
         let e = Client::new()
-            .chat(&engine("http://127.0.0.1:9/v1"), None, &ChatRequest::default(), &mut |_| {}, &CancellationToken::new())
+            .chat(
+                &engine("http://127.0.0.1:9/v1"),
+                None,
+                &ChatRequest::default(),
+                &mut |_| {},
+                &CancellationToken::new(),
+            )
             .await
             .unwrap_err();
         assert!(matches!(e, LlmError::Unreachable(_)), "{e:?}");
@@ -772,12 +938,21 @@ mod tests {
 
     #[test]
     fn status_classification() {
-        assert!(matches!(classify_status(503, "busy".into()), LlmError::Unreachable(_)));
         assert!(matches!(
-            classify_status(400, "This model's maximum context length is 8192 tokens".into()),
+            classify_status(503, "busy".into()),
+            LlmError::Unreachable(_)
+        ));
+        assert!(matches!(
+            classify_status(
+                400,
+                "This model's maximum context length is 8192 tokens".into()
+            ),
             LlmError::ContextTooLong(_)
         ));
-        assert!(matches!(classify_status(401, "bad key".into()), LlmError::Rejected(401, _)));
+        assert!(matches!(
+            classify_status(401, "bad key".into()),
+            LlmError::Rejected(401, _)
+        ));
     }
 
     // ------------------------------------------------ regression tests
@@ -786,7 +961,11 @@ mod tests {
 
     /// A server that records each request body and answers with `chunks`
     /// (sent separately, `gap` apart) after waiting `delay`.
-    async fn scripted(chunks: Vec<Vec<u8>>, delay: Duration, gap: Duration) -> (String, Arc<Mutex<Vec<Value>>>) {
+    async fn scripted(
+        chunks: Vec<Vec<u8>>,
+        delay: Duration,
+        gap: Duration,
+    ) -> (String, Arc<Mutex<Vec<Value>>>) {
         let seen: Arc<Mutex<Vec<Value>>> = Default::default();
         let seen2 = seen.clone();
         let app = Router::new().route(
@@ -797,11 +976,12 @@ mod tests {
                 async move {
                     seen.lock().unwrap().push(body.0);
                     tokio::time::sleep(delay).await;
-                    let stream = futures::stream::unfold(chunks.into_iter(), move |mut it| async move {
-                        let c = it.next()?;
-                        tokio::time::sleep(gap).await;
-                        Some((Ok::<_, std::io::Error>(axum::body::Bytes::from(c)), it))
-                    });
+                    let stream =
+                        futures::stream::unfold(chunks.into_iter(), move |mut it| async move {
+                            let c = it.next()?;
+                            tokio::time::sleep(gap).await;
+                            Some((Ok::<_, std::io::Error>(axum::body::Bytes::from(c)), it))
+                        });
                     (
                         [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
                         axum::body::Body::from_stream(stream),
@@ -828,14 +1008,34 @@ mod tests {
     }
 
     async fn run(base: &str, cfg: &str) -> Result<ChatResponse, LlmError> {
-        let e: EngineConfig = toml::from_str(&format!("id = \"t\"\nbase_url = \"{base}\"\nmodel = \"m\"\n{cfg}")).unwrap();
+        let e: EngineConfig = toml::from_str(&format!(
+            "id = \"t\"\nbase_url = \"{base}\"\nmodel = \"m\"\n{cfg}"
+        ))
+        .unwrap();
         e.validate().unwrap();
-        Client::new().chat(&e, None, &ChatRequest::default(), &mut |_| {}, &CancellationToken::new()).await
+        Client::new()
+            .chat(
+                &e,
+                None,
+                &ChatRequest::default(),
+                &mut |_| {},
+                &CancellationToken::new(),
+            )
+            .await
     }
 
     #[tokio::test]
     async fn engine_parameters_reach_the_server_unchanged() {
-        let (base, seen) = scripted(vec![text_chunk("ok"), sse(json!({"choices": [{"delta": {}, "finish_reason": "stop"}]})), done()], Duration::ZERO, Duration::ZERO).await;
+        let (base, seen) = scripted(
+            vec![
+                text_chunk("ok"),
+                sse(json!({"choices": [{"delta": {}, "finish_reason": "stop"}]})),
+                done(),
+            ],
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .await;
         let e: EngineConfig = toml::from_str(&format!(
             "id = \"t\"\nbase_url = \"{base}\"\nmodel = \"qwen3-coder\"\ntemperature = 0.7\nreasoning_effort = \"high\"\nmax_output_tokens = 12000\n\
              reasoning_history = \"tool_loop\"\nreasoning_field = \"reasoning\"\n\
@@ -850,16 +1050,25 @@ mod tests {
             max_tokens: Some(e.limits(None).max_output_tokens),
             ..Default::default()
         };
-        let r = Client::new().chat(&e, None, &req, &mut |_| {}, &CancellationToken::new()).await.unwrap();
+        let r = Client::new()
+            .chat(&e, None, &req, &mut |_| {}, &CancellationToken::new())
+            .await
+            .unwrap();
         assert_eq!(r.termination, Termination::Complete);
         let body = seen.lock().unwrap()[0].clone();
         assert_eq!(body["model"], "qwen3-coder");
         assert!((body["temperature"].as_f64().unwrap() - 0.7).abs() < 1e-6);
         assert_eq!(body["reasoning_effort"], "high");
-        assert_eq!(body["max_tokens"], 12000, "configured output budget is sent as is");
+        assert_eq!(
+            body["max_tokens"], 12000,
+            "configured output budget is sent as is"
+        );
         assert_eq!(body["top_k"], 20);
         assert_eq!(body["chat_template_kwargs"]["enable_thinking"], true);
-        assert_eq!(body["messages"][1]["reasoning"], "I should list files", "reasoning sent under the configured field");
+        assert_eq!(
+            body["messages"][1]["reasoning"], "I should list files",
+            "reasoning sent under the configured field"
+        );
         assert!(body["messages"][1].get("reasoning_content").is_none());
         assert!(body["messages"][0].get("reasoning").is_none());
         // What request_body builds is exactly what was sent.
@@ -868,13 +1077,26 @@ mod tests {
 
     #[test]
     fn reserved_extra_fields_are_rejected() {
-        for k in ["max_tokens", "model", "messages", "tools", "stream", "temperature"] {
-            let e: EngineConfig = toml::from_str(&format!("id = \"t\"\nbase_url = \"http://x/v1\"\n[extra]\n{k} = 1\n")).unwrap();
+        for k in [
+            "max_tokens",
+            "model",
+            "messages",
+            "tools",
+            "stream",
+            "temperature",
+        ] {
+            let e: EngineConfig = toml::from_str(&format!(
+                "id = \"t\"\nbase_url = \"http://x/v1\"\n[extra]\n{k} = 1\n"
+            ))
+            .unwrap();
             let err = e.validate().unwrap_err().to_string();
             assert!(err.contains(&format!("extra.{k}")), "{err}");
         }
         let e: EngineConfig = toml::from_str("id = \"t\"\nbase_url = \"http://x/v1\"\ncontext_window = 8192\nmax_output_tokens = 8000\n").unwrap();
-        assert!(e.validate().is_err(), "output budget must leave room for the prompt");
+        assert!(
+            e.validate().is_err(),
+            "output budget must leave room for the prompt"
+        );
     }
 
     #[test]
@@ -884,36 +1106,66 @@ mod tests {
         let spans = [Some((100, 2100, 300)), Some((2200, 3200, 100)), None];
         let s = sections(&spans, 100);
         assert_eq!(s.len(), 2);
-        assert_eq!((s[0].kind.as_str(), s[0].ms, s[0].tokens, s[0].estimated), ("thinking", 2000, 75, true));
-        assert_eq!((s[1].kind.as_str(), s[1].ms, s[1].tokens), ("reply", 1000, 25));
+        assert_eq!(
+            (s[0].kind.as_str(), s[0].ms, s[0].tokens, s[0].estimated),
+            ("thinking", 2000, 75, true)
+        );
+        assert_eq!(
+            (s[1].kind.as_str(), s[1].ms, s[1].tokens),
+            ("reply", 1000, 25)
+        );
         // One section: the server's count is exact.
         let s = sections(&[None, Some((0, 500, 40)), None], 12);
         assert_eq!((s[0].tokens, s[0].estimated), (12, false));
         // No count from the server: ~4 characters per token.
         let s = sections(&[None, None, Some((0, 10, 41))], 0);
-        assert_eq!((s[0].kind.as_str(), s[0].tokens, s[0].estimated), ("tool_calls", 11, true));
+        assert_eq!(
+            (s[0].kind.as_str(), s[0].tokens, s[0].estimated),
+            ("tool_calls", 11, true)
+        );
     }
 
     #[test]
     fn limits_are_explained() {
         let e: EngineConfig = toml::from_str("id = \"t\"\nbase_url = \"http://x/v1\"\ncontext_window = 65536\nmax_output_tokens = 16384\n").unwrap();
         let l = e.limits(None);
-        assert_eq!((l.context_window, l.max_output_tokens, l.context_source.as_str()), (65536, 16384, "configured"));
+        assert_eq!(
+            (
+                l.context_window,
+                l.max_output_tokens,
+                l.context_source.as_str()
+            ),
+            (65536, 16384, "configured")
+        );
         assert_eq!(l.prompt_budget, 65536 - 16384 - 3276);
         let l = e.limits(Some(32768));
-        assert_eq!((l.context_window, l.context_source.as_str()), (32768, "backend"));
+        assert_eq!(
+            (l.context_window, l.context_source.as_str()),
+            (32768, "backend")
+        );
         assert!(!l.notes.is_empty());
         let l = e.limits(Some(131072));
-        assert_eq!(l.context_window, 65536, "a larger backend context does not override the user's setting");
+        assert_eq!(
+            l.context_window, 65536,
+            "a larger backend context does not override the user's setting"
+        );
         // Nothing configured: the server's size, however large.
         let e: EngineConfig = toml::from_str("id = \"t\"\nbase_url = \"http://x/v1\"\n").unwrap();
         let l = e.limits(Some(1_048_576));
-        assert_eq!((l.context_window, l.context_source.as_str()), (1_048_576, "backend"));
+        assert_eq!(
+            (l.context_window, l.context_source.as_str()),
+            (1_048_576, "backend")
+        );
         let l = e.limits(None);
-        assert_eq!((l.context_window, l.context_source.as_str()), (kk_core::FALLBACK_CONTEXT, "fallback"));
+        assert_eq!(
+            (l.context_window, l.context_source.as_str()),
+            (kk_core::FALLBACK_CONTEXT, "fallback")
+        );
         assert!(!l.notes.is_empty());
         // A configured million-token context is used as is.
-        let e: EngineConfig = toml::from_str("id = \"t\"\nbase_url = \"http://x/v1\"\ncontext_window = 1048576\n").unwrap();
+        let e: EngineConfig =
+            toml::from_str("id = \"t\"\nbase_url = \"http://x/v1\"\ncontext_window = 1048576\n")
+                .unwrap();
         e.validate().unwrap();
         assert_eq!(e.limits(None).context_window, 1_048_576);
     }
@@ -924,7 +1176,14 @@ mod tests {
         assert_eq!(parse_models(&v, "a").context, Some(40960));
         assert_eq!(parse_models(&v, "m").context, Some(131072));
         assert_eq!(parse_models(&v, "zzz").context, None);
-        assert_eq!(parse_models(&json!({"data": [{"id": "x", "context_length": 8192}]}), "other").context, Some(8192));
+        assert_eq!(
+            parse_models(
+                &json!({"data": [{"id": "x", "context_length": 8192}]}),
+                "other"
+            )
+            .context,
+            Some(8192)
+        );
     }
 
     #[tokio::test]
@@ -933,7 +1192,12 @@ mod tests {
         // Split inside the multi-byte characters.
         let cut1 = full.iter().position(|b| *b == 0xC3).unwrap() + 1;
         let cut2 = full.windows(3).position(|w| w == "本".as_bytes()).unwrap() + 2;
-        let chunks = vec![full[..cut1].to_vec(), full[cut1..cut2].to_vec(), full[cut2..].to_vec(), done()];
+        let chunks = vec![
+            full[..cut1].to_vec(),
+            full[cut1..cut2].to_vec(),
+            full[cut2..].to_vec(),
+            done(),
+        ];
         let (base, _) = scripted(chunks, Duration::ZERO, Duration::from_millis(20)).await;
         let r = run(&base, "").await.unwrap();
         assert_eq!(r.content, "héllo 日本語 ✓");
@@ -943,24 +1207,50 @@ mod tests {
     async fn length_limit_is_reported_with_partial_tool_call() {
         let chunks = vec![
             text_chunk("Writing the file"),
-            sse(json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "write_file", "arguments": "{\"path\": \"a.txt\", \"content\": \"abc"}}]}, "finish_reason": "length"}]})),
+            sse(
+                json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "write_file", "arguments": "{\"path\": \"a.txt\", \"content\": \"abc"}}]}, "finish_reason": "length"}]}),
+            ),
             done(),
         ];
         let (base, _) = scripted(chunks, Duration::ZERO, Duration::ZERO).await;
         let r = run(&base, "").await.unwrap();
         assert_eq!(r.termination, Termination::Length);
         assert_eq!(r.tool_calls.len(), 1);
-        assert!(serde_json::from_str::<Value>(&r.tool_calls[0].arguments).is_err(), "arguments are incomplete");
+        assert!(
+            serde_json::from_str::<Value>(&r.tool_calls[0].arguments).is_err(),
+            "arguments are incomplete"
+        );
     }
 
     #[tokio::test]
     async fn filtered_and_incomplete_streams_are_distinguished() {
-        let (base, _) = scripted(vec![text_chunk("I can"), sse(json!({"choices": [{"delta": {}, "finish_reason": "content_filter"}]})), done()], Duration::ZERO, Duration::ZERO).await;
-        assert_eq!(run(&base, "").await.unwrap().termination, Termination::Filtered("content_filter".into()));
+        let (base, _) = scripted(
+            vec![
+                text_chunk("I can"),
+                sse(json!({"choices": [{"delta": {}, "finish_reason": "content_filter"}]})),
+                done(),
+            ],
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .await;
+        assert_eq!(
+            run(&base, "").await.unwrap().termination,
+            Termination::Filtered("content_filter".into())
+        );
         // Connection closes mid-generation: no finish reason, no [DONE].
-        let (base, _) = scripted(vec![text_chunk("partial answ")], Duration::ZERO, Duration::ZERO).await;
+        let (base, _) = scripted(
+            vec![text_chunk("partial answ")],
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .await;
         let r = run(&base, "").await.unwrap();
-        assert!(matches!(r.termination, Termination::Incomplete(_)), "{:?}", r.termination);
+        assert!(
+            matches!(r.termination, Termination::Incomplete(_)),
+            "{:?}",
+            r.termination
+        );
         assert_eq!(r.content, "partial answ");
     }
 
@@ -968,23 +1258,54 @@ mod tests {
     async fn slow_prefill_is_waited_for_then_idle_gaps_are_bounded() {
         // 1.5s before the first token: fine with a 3s first-token timeout,
         // even though it is longer than the 1s idle timeout.
-        let (base, _) = scripted(vec![text_chunk("late but fine"), sse(json!({"choices": [{"delta": {}, "finish_reason": "stop"}]})), done()], Duration::from_millis(1500), Duration::ZERO).await;
-        let r = run(&base, "first_token_timeout_secs = 3\nidle_timeout_secs = 1").await.unwrap();
+        let (base, _) = scripted(
+            vec![
+                text_chunk("late but fine"),
+                sse(json!({"choices": [{"delta": {}, "finish_reason": "stop"}]})),
+                done(),
+            ],
+            Duration::from_millis(1500),
+            Duration::ZERO,
+        )
+        .await;
+        let r = run(&base, "first_token_timeout_secs = 3\nidle_timeout_secs = 1")
+            .await
+            .unwrap();
         assert_eq!(r.content, "late but fine");
         assert!(r.first_token_ms.unwrap() >= 1400);
         // Too slow for the first-token timeout.
-        let (base, _) = scripted(vec![text_chunk("x"), done()], Duration::from_millis(2500), Duration::ZERO).await;
-        assert!(matches!(run(&base, "first_token_timeout_secs = 1").await, Err(LlmError::FirstTokenTimeout(1))));
+        let (base, _) = scripted(
+            vec![text_chunk("x"), done()],
+            Duration::from_millis(2500),
+            Duration::ZERO,
+        )
+        .await;
+        assert!(matches!(
+            run(&base, "first_token_timeout_secs = 1").await,
+            Err(LlmError::FirstTokenTimeout(1))
+        ));
         // Output started, then stalled longer than the idle timeout: keep what arrived.
-        let (base, _) = scripted(vec![text_chunk("started"), text_chunk(" never")], Duration::ZERO, Duration::from_millis(2500)).await;
-        let r = run(&base, "idle_timeout_secs = 1\nfirst_token_timeout_secs = 5").await.unwrap();
+        let (base, _) = scripted(
+            vec![text_chunk("started"), text_chunk(" never")],
+            Duration::ZERO,
+            Duration::from_millis(2500),
+        )
+        .await;
+        let r = run(&base, "idle_timeout_secs = 1\nfirst_token_timeout_secs = 5")
+            .await
+            .unwrap();
         assert!(matches!(r.termination, Termination::Incomplete(_)));
         assert_eq!(r.content, "started");
     }
 
     #[tokio::test]
     async fn think_tags_split_across_chunks() {
-        let chunks = vec![text_chunk("<thi"), text_chunk("nk>plan it</th"), text_chunk("ink>Answer"), done()];
+        let chunks = vec![
+            text_chunk("<thi"),
+            text_chunk("nk>plan it</th"),
+            text_chunk("ink>Answer"),
+            done(),
+        ];
         let (base, _) = scripted(chunks, Duration::ZERO, Duration::from_millis(5)).await;
         let r = run(&base, "").await.unwrap();
         assert_eq!(r.content, "Answer");
@@ -993,7 +1314,10 @@ mod tests {
 
     #[tokio::test]
     async fn literal_angle_brackets_are_not_swallowed() {
-        let chunks = vec![text_chunk("Use a <thead> and x < y; also <b>bold</b>"), done()];
+        let chunks = vec![
+            text_chunk("Use a <thead> and x < y; also <b>bold</b>"),
+            done(),
+        ];
         let (base, _) = scripted(chunks, Duration::ZERO, Duration::ZERO).await;
         let r = run(&base, "").await.unwrap();
         assert_eq!(r.content, "Use a <thead> and x < y; also <b>bold</b>");
@@ -1011,7 +1335,12 @@ mod tests {
         assert_eq!(r.content.trim(), "Let me look.");
         // Native call with malformed arguments: passed through unchanged for
         // the agent loop to report back to the model.
-        let chunks = vec![sse(json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c", "function": {"name": "read_file", "arguments": "{path: oops"}}]}, "finish_reason": "tool_calls"}]})), done()];
+        let chunks = vec![
+            sse(
+                json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c", "function": {"name": "read_file", "arguments": "{path: oops"}}]}, "finish_reason": "tool_calls"}]}),
+            ),
+            done(),
+        ];
         let (base, _) = scripted(chunks, Duration::ZERO, Duration::ZERO).await;
         let r = run(&base, "").await.unwrap();
         assert_eq!(r.termination, Termination::Complete);

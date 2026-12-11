@@ -9,8 +9,8 @@ pub use board::render_checklist;
 pub(crate) mod delegate;
 pub(crate) mod envs;
 mod fs;
-mod media;
 pub(crate) mod ledger;
+mod media;
 mod plan;
 mod recall;
 pub(crate) mod shell;
@@ -44,8 +44,17 @@ impl ToolCtx {
     /// Where the complete output of this call is saved when it is too long
     /// for the context (`/outputs/<call>` for the agent).
     pub fn output_path(&self, ext: &str) -> std::path::PathBuf {
-        let id: String = self.call_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').take(64).collect();
-        let id = if id.is_empty() { format!("out-{}", kk_core::now().timestamp_millis()) } else { id };
+        let id: String = self
+            .call_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .take(64)
+            .collect();
+        let id = if id.is_empty() {
+            format!("out-{}", kk_core::now().timestamp_millis())
+        } else {
+            id
+        };
         self.ws.outputs_dir().join(format!("{id}.{ext}"))
     }
 }
@@ -96,10 +105,16 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
 }
 
 pub const GROUPS: &[(&str, &str)] = &[
-    ("fs", "Read, write, edit, search, move and delete workspace files"),
+    (
+        "fs",
+        "Read, write, edit, search, move and delete workspace files",
+    ),
     ("shell", "Run shell commands in an environment"),
     ("checklist", "Maintain a step-by-step checklist"),
-    ("tasks", "Workspace task list that persists across conversations"),
+    (
+        "tasks",
+        "Workspace task list that persists across conversations",
+    ),
     ("core", "Load skills, list engines, recall earlier context"),
     ("delegate", "Hand a task to a fresh-context helper"),
     ("env", "Define, start, stop and rebuild environments"),
@@ -113,11 +128,25 @@ pub const MAIN_BASE: &[&str] = &["fs", "shell", "checklist", "tasks", "core", "d
 /// Groups a helper always has (helpers can't delegate further).
 pub const HELPER_BASE: &[&str] = &["fs", "shell", "checklist", "core"];
 /// Tools an independent reviewer may use: look and run, but not change files.
-pub const REVIEWER_TOOLS: &[&str] =
-    &["list_files", "read_file", "search_text", "run_command", "use_skill", "update_checklist", "state_get", "env_list", "recall", "ledger_search"];
+pub const REVIEWER_TOOLS: &[&str] = &[
+    "list_files",
+    "read_file",
+    "search_text",
+    "run_command",
+    "use_skill",
+    "update_checklist",
+    "state_get",
+    "env_list",
+    "recall",
+    "ledger_search",
+];
 
 /// Tools available given the unlocked groups, optionally restricted to names.
-pub async fn available(ctx: &ToolCtx, groups: &std::collections::BTreeSet<String>, only: Option<&[&str]>) -> Vec<Arc<dyn Tool>> {
+pub async fn available(
+    ctx: &ToolCtx,
+    groups: &std::collections::BTreeSet<String>,
+    only: Option<&[&str]>,
+) -> Vec<Arc<dyn Tool>> {
     let mut out = Vec::new();
     for t in all() {
         if !groups.contains(t.group()) {
@@ -138,7 +167,11 @@ pub async fn available(ctx: &ToolCtx, groups: &std::collections::BTreeSet<String
 pub fn specs(tools: &[Arc<dyn Tool>]) -> Vec<kk_llm::ToolSpec> {
     tools
         .iter()
-        .map(|t| kk_llm::ToolSpec { name: t.name().into(), description: t.description(), parameters: t.parameters() })
+        .map(|t| kk_llm::ToolSpec {
+            name: t.name().into(),
+            description: t.description(),
+            parameters: t.parameters(),
+        })
         .collect()
 }
 
@@ -148,7 +181,12 @@ pub fn text_instructions(tools: &[Arc<dyn Tool>]) -> String {
         "To call a tool, write a block exactly like this (one block per call, JSON inside):\n<tool_call>\n{\"name\": \"tool_name\", \"arguments\": {\"param\": \"value\"}}\n</tool_call>\nYou may call several tools in one reply. Results come back as `[Tool result: name]` messages. When you need no tool, just answer.\n\nAvailable tools:\n",
     );
     for t in tools {
-        s.push_str(&format!("\n### {}\n{}\nParameters (JSON schema): {}\n", t.name(), t.description(), t.parameters()));
+        s.push_str(&format!(
+            "\n### {}\n{}\nParameters (JSON schema): {}\n",
+            t.name(),
+            t.description(),
+            t.parameters()
+        ));
     }
     s
 }
@@ -166,7 +204,10 @@ pub fn parse_args(call: &ToolCall) -> Result<Value, String> {
     match v {
         Value::Object(_) => Ok(v),
         Value::Null => Ok(Value::Object(Default::default())),
-        other => Err(format!("arguments of `{}` must be a JSON object, got {other}", call.name)),
+        other => Err(format!(
+            "arguments of `{}` must be a JSON object, got {other}",
+            call.name
+        )),
     }
 }
 
@@ -179,21 +220,34 @@ pub(crate) fn s<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 pub(crate) fn opt_s<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
-    args.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
 }
 
 pub(crate) fn opt_u(args: &Value, key: &str) -> Option<u64> {
-    args.get(key).and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+    args.get(key).and_then(|v| {
+        v.as_u64()
+            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+    })
 }
 
 pub(crate) fn opt_b(args: &Value, key: &str) -> Option<bool> {
-    args.get(key).and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s == "true")))
+    args.get(key)
+        .and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s == "true")))
 }
 
 pub(crate) fn str_list(args: &Value, key: &str) -> Vec<String> {
     match args.get(key) {
-        Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
-        Some(Value::String(s)) => s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
+        Some(Value::String(s)) => s
+            .split(',')
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+            .collect(),
         _ => vec![],
     }
 }
@@ -202,7 +256,11 @@ pub(crate) fn str_list(args: &Value, key: &str) -> Vec<String> {
 pub(crate) async fn engines_of_kind(ctx: &ToolCtx, kind: EngineKind) -> Vec<kk_core::EngineConfig> {
     let engines = ctx.ws.rt.engines().await;
     let settings = ctx.ws.settings();
-    engines.engines.into_iter().filter(|e| e.kind == kind && settings.engine_allowed(e)).collect()
+    engines
+        .engines
+        .into_iter()
+        .filter(|e| e.kind == kind && settings.engine_allowed(e))
+        .collect()
 }
 
 #[cfg(test)]
@@ -218,18 +276,34 @@ mod tests {
         names.dedup();
         assert_eq!(n, names.len(), "duplicate tool names");
         for t in &tools {
-            assert!(GROUPS.iter().any(|(g, _)| *g == t.group()), "{} has unknown group", t.name());
+            assert!(
+                GROUPS.iter().any(|(g, _)| *g == t.group()),
+                "{} has unknown group",
+                t.name()
+            );
             assert_eq!(t.parameters()["type"], "object", "{}", t.name());
         }
     }
 
     #[test]
     fn args_parsing() {
-        let c = ToolCall { id: "1".into(), name: "x".into(), arguments: "{\"a\": 1,}".into() };
+        let c = ToolCall {
+            id: "1".into(),
+            name: "x".into(),
+            arguments: "{\"a\": 1,}".into(),
+        };
         assert_eq!(parse_args(&c).unwrap()["a"], 1);
-        let c = ToolCall { id: "1".into(), name: "x".into(), arguments: "".into() };
+        let c = ToolCall {
+            id: "1".into(),
+            name: "x".into(),
+            arguments: "".into(),
+        };
         assert!(parse_args(&c).unwrap().is_object());
-        let c = ToolCall { id: "1".into(), name: "x".into(), arguments: "[1]".into() };
+        let c = ToolCall {
+            id: "1".into(),
+            name: "x".into(),
+            arguments: "[1]".into(),
+        };
         assert!(parse_args(&c).is_err());
     }
 }

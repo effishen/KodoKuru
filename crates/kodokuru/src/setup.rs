@@ -42,7 +42,9 @@ fn is_root() -> bool {
 /// (non-interactive sudo when `quiet`).
 fn as_root(args: &[&str], quiet: bool) -> std::io::Result<std::process::ExitStatus> {
     if is_root() {
-        std::process::Command::new(args[0]).args(&args[1..]).status()
+        std::process::Command::new(args[0])
+            .args(&args[1..])
+            .status()
     } else {
         let mut c = std::process::Command::new("sudo");
         if quiet {
@@ -82,13 +84,25 @@ pub async fn doctor(home: &kk_home::Home, mode: Mode) -> Result<()> {
         return Ok(());
     }
     if mode == Mode::Report {
-        println!("VM prerequisites:\n{}\n\nRun `kodokuru doctor --fix` to install what's missing.", report.render());
+        println!(
+            "VM prerequisites:\n{}\n\nRun `kodokuru doctor --fix` to install what's missing.",
+            report.render()
+        );
         return Ok(());
     }
 
     // Lima: no root needed, verified download into the cache — just do it.
-    if !report.checks.iter().find(|c| c.name == "lima").is_some_and(|c| c.ok) {
-        println!("Installing Lima {} into {} …", kk_env::lima::LIMA_VERSION, home.cache.display());
+    if !report
+        .checks
+        .iter()
+        .find(|c| c.name == "lima")
+        .is_some_and(|c| c.ok)
+    {
+        println!(
+            "Installing Lima {} into {} …",
+            kk_env::lima::LIMA_VERSION,
+            home.cache.display()
+        );
         let progress = |l: String| println!("  {l}");
         if let Err(e) = kk_env::lima::install_managed(&home.cache, &progress).await {
             println!("Lima installation failed: {e:#}");
@@ -102,7 +116,13 @@ pub async fn doctor(home: &kk_home::Home, mode: Mode) -> Result<()> {
             if may_sudo(mode, &format!("Install missing packages with `{cmd}`?")) {
                 println!("Installing: {}", apt.join(" "));
                 let quiet = mode == Mode::Auto;
-                let mut args = vec!["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y"];
+                let mut args = vec![
+                    "env",
+                    "DEBIAN_FRONTEND=noninteractive",
+                    "apt-get",
+                    "install",
+                    "-y",
+                ];
                 args.extend(apt.iter().map(String::as_str));
                 match as_root(&args, quiet) {
                     Ok(s) if s.success() => {}
@@ -111,7 +131,10 @@ pub async fn doctor(home: &kk_home::Home, mode: Mode) -> Result<()> {
                 }
             }
         } else {
-            println!("Install these packages with your package manager: {}", apt.join(" "));
+            println!(
+                "Install these packages with your package manager: {}",
+                apt.join(" ")
+            );
         }
     }
 
@@ -120,7 +143,10 @@ pub async fn doctor(home: &kk_home::Home, mode: Mode) -> Result<()> {
         if std::path::Path::new("/dev/kvm").exists()
             && !user.is_empty()
             && !is_root()
-            && may_sudo(mode, &format!("Add {user} to the kvm group ({})?", k.detail))
+            && may_sudo(
+                mode,
+                &format!("Add {user} to the kvm group ({})?", k.detail),
+            )
             && matches!(as_root(&["usermod", "-aG", "kvm", &user], mode == Mode::Auto), Ok(s) if s.success())
         {
             println!("Added {user} to the kvm group. It takes effect in new logins (kodokuru.sh handles this for you).");
