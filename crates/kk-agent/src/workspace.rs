@@ -102,8 +102,26 @@ impl Workspace {
     pub fn created_at(&self) -> Timestamp {
         self.dir.manifest.created_at
     }
+    /// The settings in force. A member's workspace is confined: only shared
+    /// engines, and commands only in its VMs, whatever the stored settings
+    /// say (the host and its other workspaces belong to everyone).
     pub fn settings(&self) -> WorkspaceSettings {
-        self.manifest.read().unwrap().settings.clone()
+        let mut s = self.manifest.read().unwrap().settings.clone();
+        if self.owned_by_member() {
+            s.confined = true;
+            s.vm_only = true;
+        }
+        s
+    }
+
+    /// Id of the owning user (empty: admins only).
+    pub fn owner(&self) -> String {
+        self.manifest.read().unwrap().owner.clone()
+    }
+
+    pub fn owned_by_member(&self) -> bool {
+        let owner = self.owner();
+        !owner.is_empty() && self.rt.user(&owner).is_some_and(|u| !u.is_admin())
     }
     pub fn root(&self) -> &std::path::Path {
         &self.dir.root

@@ -15,6 +15,8 @@ export interface EngineEntry {
   max_concurrent?: number;
   context_window?: number;
   reasoning_effort?: string | null;
+  /** Members (non-admin users) may use it. */
+  shared?: boolean;
   [k: string]: unknown;
 }
 
@@ -144,6 +146,11 @@ export function Engines({ health }: { health: EngineHealth[] }) {
               <div className="engine-head">
                 <span className={`dot-s ${st?.status ?? ""}`} /> <b>{e.id}</b>
                 <span className="pill info">{typeLabel(e)}</span>
+                {e.shared && (
+                  <span className="pill" title="Members can use this engine">
+                    shared with members
+                  </span>
+                )}
                 {e.id === def && <span className="pill">default</span>}
                 {st?.transport === "plain" && (
                   <span
@@ -170,7 +177,7 @@ export function Engines({ health }: { health: EngineHealth[] }) {
                   <>
                     {e.base_url} {e.model ? `· ${e.model}` : ""}
                     {st?.limits &&
-                      ` · context ${st.limits.context_window.toLocaleString()}`}
+                      ` · context ${st.limits.context_window.toLocaleString()}${st.limits.context_source === "configured" ? "" : st.limits.context_source === "backend" ? " (from the server)" : " (assumed: set it)"}`}
                   </>
                 )}
                 {e.notes && <div>{e.notes}</div>}
@@ -313,6 +320,7 @@ function EngineForm({
     entry?.context_window ? String(entry.context_window) : "",
   );
   const [makeDefault, setMakeDefault] = useState(isDefault || !existing.length);
+  const [shared, setShared] = useState(!!entry?.shared);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const hasKey = !!entry?.api_key;
@@ -358,6 +366,7 @@ function EngineForm({
         reasoning_effort: nul(effort),
         notes: notes || null,
         cost: type === "claude_key" ? "paid" : "subscription",
+        shared: shared || null,
       };
       if (type === "claude_sub") fields.api_key = null;
     } else {
@@ -372,6 +381,7 @@ function EngineForm({
         context_window: ctx ? Number(ctx) : null,
         reasoning_effort: nul(effort),
         cost: type === "provider" ? "paid" : "local",
+        shared: shared || null,
       };
     }
     if (type === "claude_key" && !key && !hasKey)
@@ -574,16 +584,17 @@ function EngineForm({
                   onChange={(e) => setSlots(Math.max(1, +e.target.value))}
                 />
               </label>
-              {type === "local" && (
-                <label>
-                  Context window in tokens (empty = what the server reports)
-                  <input
-                    type="number"
-                    value={ctx}
-                    onChange={(e) => setCtx(e.target.value)}
-                  />
-                </label>
-              )}
+              <label>
+                Context window in tokens (empty = what the server reports, or
+                32,768 if it reports nothing)
+                <input
+                  type="number"
+                  min={2048}
+                  placeholder="e.g. 1048576"
+                  value={ctx}
+                  onChange={(e) => setCtx(e.target.value)}
+                />
+              </label>
             </>
           )}
           <label>
@@ -598,6 +609,21 @@ function EngineForm({
             />{" "}
             Default engine for workspaces that don't choose one
           </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={shared}
+              onChange={(e) => setShared(e.target.checked)}
+            />{" "}
+            Members can use this engine (admins always can)
+          </label>
+          {shared && type === "claude_sub" && (
+            <p className="warn-text small">
+              A Claude subscription is for one person. Letting other people run
+              agents on yours likely breaks Anthropic's terms; give them an API
+              key engine instead.
+            </p>
+          )}
         </div>
       )}
       {claude && !isNew && (

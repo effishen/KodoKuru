@@ -180,11 +180,11 @@ async fn claude_code_runs_in_the_sandbox_with_kodokuru_tools() {
         addr.port()
     ))
     .unwrap();
-    let (mut v, _) = UnlockedVault::create(&home.vault_path(), "password123", KdfParams::TEST).unwrap();
+    let (mut v, _) = UnlockedVault::create(&home.vault_path(), "admin", "password123", KdfParams::TEST).unwrap();
     v.set("anthropic", "sk-ant-test-dummy").unwrap();
     let rt = Runtime::new(home).unwrap();
     rt.unlock(v).await;
-    let ws = rt.create_workspace("E2E", "general").await.unwrap();
+    let ws = rt.create_workspace("E2E", "general", "").await.unwrap();
     ws.update_manifest(|m| {
         m.settings.verification = Verification::SelfCheck;
         m.settings.helper_engine = Some("local".into());

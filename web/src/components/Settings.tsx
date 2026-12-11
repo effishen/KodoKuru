@@ -16,10 +16,12 @@ import type {
   PromptProfile,
   Skill,
   SkillReport,
+  User,
   WorkspaceSettings,
 } from "../types";
 
 type Tab =
+  | "users"
   | "engines"
   | "secrets"
   | "prompts"
@@ -40,7 +42,24 @@ export function Settings({
   wsId: string | null;
   onClose: () => void;
 }) {
-  const [tab, setTab] = useState<Tab>("engines");
+  const isAdmin = app.user?.role === "admin";
+  // Members manage only their own workspaces and password.
+  const tabs: Tab[] = isAdmin
+    ? [
+        "engines",
+        "secrets",
+        "prompts",
+        "skills",
+        "evals",
+        "users",
+        "workspace",
+        "security",
+        "about",
+      ]
+    : ["workspace", "security", "about"];
+  const [tab, setTab] = useState<Tab>(
+    isAdmin ? "engines" : wsId ? "workspace" : "security",
+  );
   return (
     <div className="settings">
       <div className="settings-head">
@@ -50,18 +69,7 @@ export function Settings({
         </button>
       </div>
       <div className="tabs">
-        {(
-          [
-            "engines",
-            "secrets",
-            "prompts",
-            "skills",
-            "evals",
-            "workspace",
-            "security",
-            "about",
-          ] as Tab[]
-        ).map((t) => (
+        {tabs.map((t) => (
           <button
             key={t}
             className={tab === t ? "on" : ""}
@@ -78,7 +86,10 @@ export function Settings({
         {tab === "prompts" && <Prompts />}
         {tab === "skills" && <Skills />}
         {tab === "evals" && <Evals health={health} />}
-        {tab === "workspace" && wsId && <WorkspaceSettingsView wsId={wsId} />}
+        {tab === "users" && <Users app={app} />}
+        {tab === "workspace" && wsId && (
+          <WorkspaceSettingsView wsId={wsId} isAdmin={isAdmin} />
+        )}
         {tab === "security" && <Security app={app} />}
         {tab === "about" && <About app={app} />}
       </div>
@@ -585,21 +596,39 @@ function Evals({ health }: { health: EngineHealth[] }) {
   );
 }
 
-function WorkspaceSettingsView({ wsId }: { wsId: string }) {
+function WorkspaceSettingsView({
+  wsId,
+  isAdmin,
+}: {
+  wsId: string;
+  isAdmin: boolean;
+}) {
   const [s, setS] = useState<WorkspaceSettings | null>(null);
   const [root, setRoot] = useState("");
+  const [confined, setConfined] = useState(false);
+  const [owner, setOwner] = useState("");
+  const [users, setUsers] = useState<User[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<PromptProfile[]>([]);
   const [engines, setEngines] = useState<EnginesInfo | null>(null);
   useEffect(() => {
     api
       .get<any>(`/workspaces/${wsId}`)
-      .then((r) => (setS(r.manifest.settings), setRoot(r.root)));
+      .then(
+        (r) => (
+          setS(r.manifest.settings),
+          setRoot(r.root),
+          setConfined(!!r.confined),
+          setOwner(r.manifest.owner ?? "")
+        ),
+      );
+    if (isAdmin)
+      api.get<{ users: User[] }>("/users").then((r) => setUsers(r.users));
     api
       .get<{ profiles: PromptProfile[] }>("/prompts")
       .then((r) => setProfiles(r.profiles));
     api.get<EnginesInfo>("/engines").then(setEngines);
-  }, [wsId]);
+  }, [wsId, isAdmin]);
   if (!s) return null;
   const set = (k: keyof WorkspaceSettings, v: any) => setS({ ...s, [k]: v });
   const policy = (
@@ -616,6 +645,44 @@ function WorkspaceSettingsView({ wsId }: { wsId: string }) {
   );
   return (
     <div className="form">
+      {isAdmin && (
+        <label>
+          Owner
+          <select
+            value={owner}
+            onChange={(e) => {
+              const o = e.target.value;
+              api.put(`/workspaces/${wsId}/owner`, { owner: o }).then(
+                () => {
+                  setOwner(o);
+                  const u = users.find((x) => x.id === o);
+                  setConfined(u?.role === "member");
+                  setMsg(`Now ${u?.name ?? "someone else"}'s workspace.`);
+                },
+                (e) => setMsg(e.message),
+              );
+            }}
+          >
+            {!users.some((u) => u.id === owner) && (
+              <option value={owner}>No owner (admins only)</option>
+            )}
+            {users.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.name} ({u.role})
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {confined && (
+        <p className="note small">
+          {isAdmin
+            ? "This workspace belongs to a member, so it"
+            : "This workspace"}{" "}
+          runs commands only inside its own VMs, and can use only the engines an
+          admin has shared with members.
+        </p>
+      )}
       <label>
         Verification before a reply counts as done
         <select
@@ -674,14 +741,16 @@ function WorkspaceSettingsView({ wsId }: { wsId: string }) {
           onChange={(e) => set("prompt_extra", e.target.value)}
         />
       </label>
-      <label className="check">
-        <input
-          type="checkbox"
-          checked={s.vm_only}
-          onChange={(e) => set("vm_only", e.target.checked)}
-        />{" "}
-        Run commands only inside this workspace's VMs
-      </label>
+      {!confined && (
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={s.vm_only}
+            onChange={(e) => set("vm_only", e.target.checked)}
+          />{" "}
+          Run commands only inside this workspace's VMs
+        </label>
+      )}
       {policy("env_policy", "Creating the VMs the agent proposes")}
       {policy("command_policy", "Shell commands")}
       {policy("skill_policy", "Agent saving new skills")}
@@ -962,7 +1031,11 @@ function Security({ app }: { app: AppState }) {
   return (
     <div className="form">
       <ConnectionSecurity app={app} />
-      <h3>Change password</h3>
+      <h3>Change your password</h3>
+      <p className="muted small">
+        Logged in as <b>{app.user?.name}</b> ({app.user?.role}). Changing it
+        logs out your other browsers.
+      </p>
       <label>
         Current password{" "}
         <input
@@ -991,44 +1064,51 @@ function Security({ app }: { app: AppState }) {
       >
         Change password
       </button>
-      <h3>Recovery key</h3>
-      <p className="muted small">
-        Creates a new recovery key; the old one stops working.
-      </p>
-      <label>
-        Password{" "}
-        <input
-          type="password"
-          value={pw}
-          onChange={(e) => setPw(e.target.value)}
-        />
-      </label>
-      <button
-        className="btn"
-        disabled={!pw}
-        onClick={() =>
-          api
-            .post<{ recovery_key: string }>("/recovery-key", { password: pw })
-            .then(
-              (r) => (setKey(r.recovery_key), setPw("")),
-              (e) => setMsg(e.message),
-            )
-        }
-      >
-        New recovery key
-      </button>
-      {key && <div className="recovery-key">{key}</div>}
-      <h3>Lock</h3>
-      <p className="muted small">
-        Forget the key in memory. Agent runs pause and resume after the next
-        login.
-      </p>
-      <button
-        className="btn ghost"
-        onClick={() => api.post("/lock").then(() => location.reload())}
-      >
-        Lock now
-      </button>
+      {app.user?.role === "admin" && (
+        <>
+          <h3>Recovery key</h3>
+          <p className="muted small">
+            Creates a new recovery key; the old one stops working.
+          </p>
+          <label>
+            Password{" "}
+            <input
+              type="password"
+              value={pw}
+              onChange={(e) => setPw(e.target.value)}
+            />
+          </label>
+          <button
+            className="btn"
+            disabled={!pw}
+            onClick={() =>
+              api
+                .post<{ recovery_key: string }>("/recovery-key", {
+                  password: pw,
+                })
+                .then(
+                  (r) => (setKey(r.recovery_key), setPw("")),
+                  (e) => setMsg(e.message),
+                )
+            }
+          >
+            New recovery key
+          </button>
+          {key && <div className="recovery-key">{key}</div>}
+          <h3>Lock</h3>
+          <p className="muted small">
+            Forget the key in memory and log everyone out. Every agent pauses
+            until an admin logs in again. To leave while agents keep working,
+            use <b>Log out</b> instead.
+          </p>
+          <button
+            className="btn ghost"
+            onClick={() => api.post("/lock").then(() => location.reload())}
+          >
+            Lock now
+          </button>
+        </>
+      )}
       {msg && <div className="muted">{msg}</div>}
     </div>
   );
@@ -1046,7 +1126,15 @@ function About({ app }: { app: AppState }) {
       </p>
       <p className="muted small">Home: {app.home}</p>
       <h3>VM check</h3>
-      <VmCheck />
+      {app.user?.role === "admin" ? (
+        <VmCheck />
+      ) : (
+        <p className="muted small">
+          {app.vm_checked
+            ? "VMs work on this machine."
+            : "An admin hasn't checked VMs on this machine yet."}
+        </p>
+      )}
       <h3>VM prerequisites</h3>
       {doc && (
         <table className="health">
@@ -1242,5 +1330,202 @@ export function EngineSelect({
         {!known && <option value={value}>{value} (not configured)</option>}
       </select>
     </label>
+  );
+}
+
+/** Admins: user accounts and roles. */
+function Users({ app }: { app: AppState }) {
+  const [users, setUsers] = useState<User[]>([]);
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState("");
+  const [role, setRole] = useState<"member" | "admin">("member");
+  const [pw, setPw] = useState("");
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [resetFor, setResetFor] = useState<string | null>(null);
+  const [resetPw, setResetPw] = useState("");
+  const load = () =>
+    api.get<{ users: User[] }>("/users").then((r) => setUsers(r.users));
+  useEffect(() => {
+    load();
+  }, []);
+  const run = (p: Promise<unknown>, ok: string) =>
+    p.then(
+      () => (setMsg({ ok: true, text: ok }), load()),
+      (e) => setMsg({ ok: false, text: e.message }),
+    );
+  const me = app.user?.id;
+  return (
+    <div className="form">
+      <p className="muted small">
+        <b>Admins</b> see and manage everything: every workspace, engines,
+        secrets, skills and users. Their password can unlock KodoKuru after a
+        restart. <b>Members</b> see only their own workspaces, use only the
+        engines an admin shares with them (Settings → Engines), and their
+        workspaces run commands only inside their own VMs. A member's password
+        can't decrypt anything, so after a restart an admin logs in first.
+      </p>
+      <div className="user-list">
+        {users.map((u) => (
+          <div key={u.id} className="skill-card user-card">
+            <div className="user-row">
+              <b>{u.name}</b>
+              <span className={`pill ${u.role === "admin" ? "accent" : ""}`}>
+                {u.role}
+              </span>
+              {u.id === me && <span className="muted small">you</span>}
+              <span className="grow" />
+              <span className="muted small">
+                {u.workspaces ?? 0} workspace{u.workspaces === 1 ? "" : "s"}
+              </span>
+            </div>
+            {u.role === "admin" && !u.can_unlock && (
+              <div className="muted small">
+                Can unlock KodoKuru after their next login.
+              </div>
+            )}
+            {resetFor === u.id ? (
+              <div className="row-actions">
+                <input
+                  type="password"
+                  className="grow"
+                  placeholder="New password (8+ characters)"
+                  autoComplete="new-password"
+                  value={resetPw}
+                  onChange={(e) => setResetPw(e.target.value)}
+                />
+                <button
+                  className="btn small primary"
+                  disabled={resetPw.length < 8}
+                  onClick={() =>
+                    run(
+                      api.put(`/users/${u.id}`, { password: resetPw }),
+                      `New password set for ${u.name}; their browsers were logged out.`,
+                    ).then(() => (setResetFor(null), setResetPw("")))
+                  }
+                >
+                  Set password
+                </button>
+                <button
+                  className="btn small ghost"
+                  onClick={() => (setResetFor(null), setResetPw(""))}
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <div className="row-actions">
+                {u.id !== me && (
+                  <button
+                    className="link small"
+                    onClick={() => (setResetFor(u.id), setResetPw(""))}
+                  >
+                    reset password
+                  </button>
+                )}
+                {u.id === me && (
+                  <span className="muted small">
+                    Change your own password in Security.
+                  </span>
+                )}
+                {u.id !== me && (
+                  <button
+                    className="link small"
+                    onClick={() =>
+                      run(
+                        api.put(`/users/${u.id}`, {
+                          role: u.role === "admin" ? "member" : "admin",
+                        }),
+                        u.role === "admin"
+                          ? `${u.name} is now a member.`
+                          : `${u.name} is now an admin.`,
+                      )
+                    }
+                  >
+                    {u.role === "admin" ? "make member" : "make admin"}
+                  </button>
+                )}
+                {u.id !== me && (
+                  <button
+                    className="link small danger"
+                    onClick={() =>
+                      confirm(
+                        `Remove ${u.name}? Their workspaces stay, visible to admins, who can give them to someone else.`,
+                      ) && run(api.del(`/users/${u.id}`), `${u.name} removed.`)
+                    }
+                  >
+                    remove
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+      {msg && (
+        <div className={msg.ok ? "ok small" : "error small"}>{msg.text}</div>
+      )}
+      {!adding ? (
+        <button className="btn" onClick={() => (setAdding(true), setMsg(null))}>
+          Add a user
+        </button>
+      ) : (
+        <div className="skill-edit">
+          <h3>Add a user</h3>
+          <label>
+            User name
+            <input
+              value={name}
+              autoFocus
+              autoComplete="off"
+              placeholder="e.g. alex"
+              onChange={(e) => setName(e.target.value)}
+            />
+          </label>
+          <div className="role-choice">
+            {(["member", "admin"] as const).map((r) => (
+              <button
+                key={r}
+                type="button"
+                className={`template ${role === r ? "on" : ""}`}
+                onClick={() => setRole(r)}
+              >
+                <b>{r === "member" ? "Member" : "Admin"}</b>
+                <span className="muted small">
+                  {r === "member"
+                    ? "Their own workspaces only, with the engines you share."
+                    : "Everything, including users, secrets and every workspace."}
+                </span>
+              </button>
+            ))}
+          </div>
+          <label>
+            Password (tell them; they can change it in Settings → Security)
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={pw}
+              onChange={(e) => setPw(e.target.value)}
+            />
+          </label>
+          <div className="row-actions">
+            <button
+              className="btn primary"
+              disabled={!name.trim() || pw.length < 8}
+              onClick={() =>
+                run(
+                  api.post("/users", { name, role, password: pw }),
+                  `${name.trim().toLowerCase()} can log in now.`,
+                ).then(() => (setAdding(false), setName(""), setPw("")))
+              }
+            >
+              Add user
+            </button>
+            <button className="btn ghost" onClick={() => setAdding(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

@@ -352,6 +352,7 @@ export interface WorkspaceDetail {
     preload: string[];
     settings: WorkspaceSettings;
     workspace_prompt: string;
+    owner?: string;
   };
   root: string;
   agents: AgentView[];
@@ -375,6 +376,20 @@ export interface WorkspaceSummary {
   agents: number;
   running: number;
   approvals: number;
+  /** Owning user's id ("" = admins only). */
+  owner: string;
+  owner_name: string | null;
+}
+
+export interface User {
+  id: string;
+  name: string;
+  role: "admin" | "member";
+  created_at: string;
+  /** This user's password can unlock KodoKuru after a restart. */
+  can_unlock: boolean;
+  /** Only in the admin's user list. */
+  workspaces?: number;
 }
 
 export interface EngineHealth {
@@ -487,4 +502,5 @@ export interface AppState {
   machine: string;
   vm_checked?: boolean | null;
   tls?: TlsInfo | null;
+  user?: User | null;
 }

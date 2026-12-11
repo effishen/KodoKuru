@@ -202,7 +202,7 @@ pub(crate) fn str_list(args: &Value, key: &str) -> Vec<String> {
 pub(crate) async fn engines_of_kind(ctx: &ToolCtx, kind: EngineKind) -> Vec<kk_core::EngineConfig> {
     let engines = ctx.ws.rt.engines().await;
     let settings = ctx.ws.settings();
-    engines.engines.into_iter().filter(|e| e.kind == kind && settings.engine_allowed(&e.id)).collect()
+    engines.engines.into_iter().filter(|e| e.kind == kind && settings.engine_allowed(e)).collect()
 }
 
 #[cfg(test)]

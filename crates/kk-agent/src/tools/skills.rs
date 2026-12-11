@@ -165,7 +165,8 @@ impl Tool for ListEngines {
         let mut out = Vec::new();
         for e in &engines.engines {
             let h = health.iter().find(|h| h.id == e.id).map(|h| h.status.as_str()).unwrap_or("unknown");
-            let allowed = if settings.engine_allowed(&e.id) { "" } else { " [NOT allowed in this workspace]" };
+            let ctx_size = e.limits(health.iter().find(|h| h.id == e.id).and_then(|h| h.backend_context)).context_window;
+            let allowed = if settings.engine_allowed(e) { "" } else { " [NOT allowed in this workspace]" };
             let default = if engines.default_chat == e.id { " (default chat)" } else { "" };
             out.push(format!(
                 "- {}{default}: kind={} model={} cost={} status={h}{}{allowed}\n  {}",
@@ -173,7 +174,7 @@ impl Tool for ListEngines {
                 e.kind.as_str(),
                 if e.model.is_empty() { "-" } else { &e.model },
                 e.cost,
-                if e.kind == EngineKind::Chat { format!(" context={}", e.context_window) } else { String::new() },
+                if e.kind == EngineKind::Chat { format!(" context={ctx_size}") } else { String::new() },
                 if e.notes.is_empty() { "(no notes)" } else { &e.notes }
             ));
         }

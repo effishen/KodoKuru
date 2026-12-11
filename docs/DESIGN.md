@@ -61,8 +61,19 @@ The home and workspaces carry a **schema version**. A newer KodoKuru upgrades ol
 
 ## Security
 
-- **Vault, modelled on Proton.** A random 256-bit master key encrypts the secrets (XChaCha20-Poly1305). The master key is stored wrapped twice: once under a key derived from the **password** (Argon2id, 64 MiB, 3 passes) and once under a key derived from the **recovery key**. Only ciphertext, salts and wrapped keys are on disk. A wrong password fails authentication. Changing the password re-wraps only the master key.
-- **Locked at start.** After a (re)start the engine is locked. The first web login decrypts the master key in memory, and queued agent work resumes. Logging out ends the browser session only; **Lock** forgets the key and pauses runs. Unattended auto-unlock was deliberately left out.
+- **Vault, modelled on Proton.** A random 256-bit master key encrypts the secrets (XChaCha20-Poly1305). The master key is stored wrapped once per **admin**, under a key derived from that admin's password (Argon2id, 64 MiB, 3 passes), and once under a key derived from the **recovery key**. Only ciphertext, salts, wrapped keys and password hashes are on disk. A wrong password fails authentication. Changing a password re-wraps only the master key.
+- **Users and roles** (`vault.json` version 2; a version-1 vault becomes one admin called `admin` on first start):
+  - Every user has an Argon2id password hash. **Admins** also have their own wrap of the master key, so an admin's password unlocks KodoKuru after a restart. **Members** have no wrap: they log in only while KodoKuru is unlocked, and their password can never decrypt anything. While locked, a member's correct password gets "an admin needs to log in first".
+  - A member made admin gets their wrap at their next login (it needs their password). An admin made member loses it at once. KodoKuru always keeps at least one admin who can unlock it, and admins can't remove or demote themselves.
+  - The recovery key sets a new password for an admin. Admins reset members' passwords. A reset or password change ends that user's other sessions; removing a user ends all of theirs.
+  - Removing an admin doesn't rotate the master key: someone who kept a copy of `vault.json` and knows that admin's password can still decrypt it. After removing an admin, rotate the API keys in the vault.
+- **Workspace ownership.** `workspace.toml` records the owner's user id. Admins see every workspace, grouped by owner in the sidebar, and can give one to another user (Settings → Workspace → Owner). Members see and act only in their own: every workspace route, file download and live message checks the owner, and someone else's workspace is "not found". Workspaces with no owner, or an owner this KodoKuru doesn't know (copied from elsewhere), are for admins only.
+- **Member workspaces are confined**, whatever their stored settings say:
+  - only engines an admin marked *shared with members* (`shared = true` in `engines.toml`); members don't see other engines, keys or addresses;
+  - commands only inside the workspace's own VMs, because the host and its other workspaces belong to everyone;
+  - no saving skills to the shared library, no secrets, engines, evals, users, Lock or VM check.
+  A Claude subscription engine shouldn't be shared: the plan is for one person.
+- **Locked at start.** After a (re)start the engine is locked. The first admin login decrypts the master key in memory, and queued agent work resumes. **Log out** ends the browser session only; agents keep working. **Lock** (admins) forgets the key, logs everyone out and pauses runs until an admin logs in. Unattended auto-unlock was deliberately left out.
 - **First-run setup** needs a one-time code printed in the terminal, so nobody else on the LAN can claim the instance.
 - **Sessions:** HttpOnly + SameSite=Strict cookie. State-changing requests require an `X-KodoKuru` header (CSRF), and the WebSocket checks Origin. Login attempts back off after failures.
 - **HTTPS by default**, TLS 1.3 only, with a per-machine self-signed certificate; its SHA-256 fingerprint is printed at startup.
@@ -136,7 +147,7 @@ Robustness for local models:
 **Parameters reach the server as configured.** The request body is built in one place (`Client::request_body`), and a mock-server test asserts that model, temperature, reasoning effort, `extra` fields and the output budget arrive exactly as configured. KodoKuru omits a field rather than inventing a default (no forced temperature, no disabled thinking, no substituted model). `extra` may not set fields KodoKuru owns (`model`, `messages`, `stream`, `tools`, `tool_choice`, `max_tokens`, `max_completion_tokens`, `temperature`, `reasoning_effort`, `response_format`, `stream_options`): `engines.toml` with such an override is rejected with a pointer to the proper setting, because a hidden `max_tokens` would break the budget arithmetic below.
 
 **Effective limits** (`EngineConfig::limits`) are computed, shown and used the same way everywhere:
-- context window: the configured `context_window`, or the server's own figure from `/models` (`max_model_len`, `context_length`, …) when that is smaller;
+- context window: the configured `context_window`, or the server's own figure from `/models` (`max_model_len`, `context_length`, …) when that is smaller. With none configured, the server's figure is used however large (a 1,048,576-token model gets its full context), and 32,768 only when the server reports nothing; Settings → Engines says which;
 - output budget: `max_output_tokens`, reduced (with a note) only when it doesn't fit the context;
 - headroom: `context_headroom` (default 5%) for tokenizer estimate error;
 - prompt budget = context − output − headroom.
@@ -544,7 +555,8 @@ UI conventions (every screen follows them):
 
 ## Status
 
-Built and tested (97 automated tests, plus browser runs against a mock engine):
+Built and tested (105 automated tests, plus browser runs against a mock engine):
+- **Users and roles** (the real HTTP API, `kk-server/tests/users.rs`): members can't reach secrets, users, evals, Claude Code, Lock or engine changes; see only shared engines, without configuration; see only their own workspaces, and every route into someone else's answers "not found"; can't pick unshared engines at creation or in settings; can't unlock after a restart. Admins see everything and reassign workspaces. Password changes and resets end other sessions; removing a user ends theirs; admins can't remove or demote themselves. Vault tests cover version-1 migration, promotion and demotion, and the always-an-unlocking-admin rule.
 - **Inference** (mock OpenAI-compatible servers):
   - configured parameters reach the server unchanged;
   - reserved `extra` fields are rejected;
@@ -598,7 +610,7 @@ Not yet verified on real hardware:
 - **Workspace data at rest is not encrypted by KodoKuru**; use full-disk encryption (see the assessment above).
 - **Token figures are only as good as the server's.** When usage isn't reported, KodoKuru shows estimates as estimates and stores "unknown" in evals.
 
-Also not built yet: file upload in the UI, multi-user accounts, macOS hosts.
+Also not built yet: file upload in the UI, macOS hosts.
 
 ## Roadmap
 

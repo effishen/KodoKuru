@@ -173,6 +173,32 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
     vmChecked: vmLive,
   } = useGlobalLive(onLocked, loadWs);
   const vmChecked = vmLive === undefined ? app.vm_checked : vmLive;
+  const me = app.user ?? null;
+  const isAdmin = me?.role === "admin";
+  // Admins see everyone's workspaces, grouped by owner (their own first).
+  const groups = useMemo(() => {
+    const mine = workspaces.filter((w) => w.owner === me?.id);
+    const others = new Map<string, WorkspaceSummary[]>();
+    for (const w of workspaces) {
+      if (w.owner === me?.id) continue;
+      const k = w.owner_name ?? "";
+      others.set(k, [...(others.get(k) ?? []), w]);
+    }
+    if (!others.size)
+      return [{ key: "mine", label: "Workspaces", items: workspaces }];
+    return [
+      ...(mine.length
+        ? [{ key: "mine", label: "Your workspaces", items: mine }]
+        : []),
+      ...[...others.entries()]
+        .sort(([a], [b]) => (a === "" ? 1 : b === "" ? -1 : a.localeCompare(b)))
+        .map(([k, items]) => ({
+          key: "u:" + k,
+          label: k ? `${k}'s workspaces` : "No owner (admins only)",
+          items,
+        })),
+    ];
+  }, [workspaces, me?.id]);
   useEffect(() => {
     if (workspaces.length && (!wsId || !workspaces.some((w) => w.id === wsId)))
       setWsId(workspaces[0].id);
@@ -240,22 +266,28 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           <Plus size={15} /> New workspace
         </button>
         <div className="side-scroll">
-          <div className="side-label">Workspaces</div>
-          {workspaces.map((w) => (
-            <div key={w.id}>
-              <button
-                className={`ws-item ${w.id === wsId ? "on" : ""}`}
-                onClick={() => (setWsId(w.id), setSettings(false))}
-              >
-                <span
-                  className={`status-dot ${w.running ? "running" : "idle"}`}
-                />
-                <span className="ws-name">{w.name}</span>
-                {w.approvals > 0 && (
-                  <span className="badge warn">{w.approvals}</span>
-                )}
-                {w.running > 0 && <span className="badge">{w.running}</span>}
-              </button>
+          {groups.map((g) => (
+            <div key={g.key} className="ws-group">
+              <div className="side-label">{g.label}</div>
+              {g.items.map((w) => (
+                <div key={w.id}>
+                  <button
+                    className={`ws-item ${w.id === wsId ? "on" : ""}`}
+                    onClick={() => (setWsId(w.id), setSettings(false))}
+                  >
+                    <span
+                      className={`status-dot ${w.running ? "running" : "idle"}`}
+                    />
+                    <span className="ws-name">{w.name}</span>
+                    {w.approvals > 0 && (
+                      <span className="badge warn">{w.approvals}</span>
+                    )}
+                    {w.running > 0 && (
+                      <span className="badge">{w.running}</span>
+                    )}
+                  </button>
+                </div>
+              ))}
             </div>
           ))}
           {!workspaces.length && (
@@ -283,7 +315,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
               <span className="muted small">No engines configured</span>
             )}
           </div>
-          {vmChecked !== true && (
+          {vmChecked !== true && isAdmin && (
             <button className="vm-hint" onClick={() => setSettings(true)}>
               {vmChecked === false
                 ? "VM check failed on this machine"
@@ -299,14 +331,27 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
             >
               <Gear />
             </button>
-            <button
-              className="icon-btn"
-              title="Lock"
-              onClick={() => api.post("/lock").then(() => location.reload())}
+            {isAdmin && (
+              <button
+                className="icon-btn"
+                title="Lock: forget the vault key and pause every agent until an admin logs in again"
+                onClick={() => api.post("/lock").then(() => location.reload())}
+              >
+                <LockIcon />
+              </button>
+            )}
+            <span
+              className="me small"
+              title={me ? `Logged in as ${me.name} (${me.role})` : ""}
             >
-              <LockIcon />
-            </button>
-            <button className="link small" onClick={logout}>
+              {me?.name}
+              {isAdmin && <span className="pill">admin</span>}
+            </span>
+            <button
+              className="link small"
+              title="End this browser session; agents keep working"
+              onClick={logout}
+            >
               Log out
             </button>
             {!connected && <span className="muted small">reconnecting…</span>}
@@ -353,6 +398,16 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
                   <Menu />
                 </button>
                 <b>{detail.manifest.name}</b>
+                {detail.manifest.owner && detail.manifest.owner !== me?.id && (
+                  <span
+                    className="pill owner-pill"
+                    title="An admin is viewing another user's workspace"
+                  >
+                    {workspaces.find((w) => w.id === detail.manifest.id)
+                      ?.owner_name ?? "no owner"}
+                    's
+                  </span>
+                )}
                 <span className="muted"> · {current?.agent.name}</span>
               </div>
               <div className="topbar-right">
@@ -431,7 +486,11 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
             )}
             {tab === "tasks" && <Board tasks={detail.tasks} />}
             {tab === "skills" && (
-              <SkillsPanel wsId={detail.manifest.id} version={skillVersion} />
+              <SkillsPanel
+                wsId={detail.manifest.id}
+                version={skillVersion}
+                canPromote={isAdmin}
+              />
             )}
             {tab === "envs" && <Envs ws={detail} logs={envLogs} />}
             {tab === "files" && (

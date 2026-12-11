@@ -3,7 +3,7 @@
 
 use anyhow::{bail, Context, Result};
 use kk_core::*;
-use kk_home::vault::UnlockedVault;
+use kk_home::vault::{UnlockedVault, UserInfo};
 use kk_home::Home;
 use kk_llm::Client;
 use serde::Serialize;
@@ -96,6 +96,8 @@ pub struct Runtime {
     pub mcp: crate::mcp::Registry,
     /// Installing and signing in Claude Code from the web interface.
     pub claude: Arc<crate::claude_setup::Setup>,
+    /// User accounts (names and roles; no secrets), for ownership checks.
+    users: std::sync::RwLock<Vec<UserInfo>>,
 }
 
 impl Runtime {
@@ -105,6 +107,14 @@ impl Runtime {
             EnginesFile::default()
         });
         let (live, _) = broadcast::channel(4096);
+        let users = if kk_home::vault::exists(&home.vault_path()) {
+            kk_home::vault::users(&home.vault_path()).unwrap_or_else(|e| {
+                tracing::error!("vault.json: {e:#}");
+                Vec::new()
+            })
+        } else {
+            Vec::new()
+        };
         Ok(Arc::new(Runtime {
             home,
             client: Client::new(),
@@ -119,6 +129,7 @@ impl Runtime {
             vm_check_steps: Default::default(),
             mcp: Default::default(),
             claude: Default::default(),
+            users: std::sync::RwLock::new(users),
         }))
     }
 
@@ -132,12 +143,31 @@ impl Runtime {
         kk_home::vault::exists(&self.home.vault_path())
     }
 
+    /// All user accounts.
+    pub fn users(&self) -> Vec<UserInfo> {
+        self.users.read().unwrap().clone()
+    }
+
+    pub fn user(&self, id: &str) -> Option<UserInfo> {
+        self.users.read().unwrap().iter().find(|u| u.id == id).cloned()
+    }
+
+    /// Change user accounts through the vault, then refresh the list.
+    pub async fn with_users<T>(&self, f: impl FnOnce(&mut UnlockedVault) -> Result<T>) -> Result<T> {
+        let mut g = self.vault.write().await;
+        let v = g.as_mut().context("KodoKuru is locked")?;
+        let out = f(v);
+        *self.users.write().unwrap() = v.users();
+        out
+    }
+
     pub async fn is_locked(&self) -> bool {
         self.vault.read().await.is_none()
     }
 
     /// Install an unlocked vault and resume every workspace's agents.
     pub async fn unlock(self: &Arc<Self>, v: UnlockedVault) {
+        *self.users.write().unwrap() = v.users();
         *self.vault.write().await = Some(v);
         self.publish(None, Live::Lock { locked: false });
         let ws: Vec<_> = self.workspaces.read().await.values().cloned().collect();
@@ -162,14 +192,6 @@ impl Runtime {
         let mut g = self.vault.write().await;
         let v = g.as_mut().context("KodoKuru is locked")?;
         f(v)
-    }
-
-    pub async fn verify_password(&self, pw: &str) -> Result<bool> {
-        let g = self.vault.read().await;
-        match g.as_ref() {
-            Some(v) => v.verify_password(pw),
-            None => Ok(false),
-        }
     }
 
     /// Resolve `secret:<name>`, `env:<VAR>` or a literal key.
@@ -247,6 +269,12 @@ impl Runtime {
         Ok(())
     }
 
+    /// The context size the server reported at the last health check (non-
+    /// blocking; `None` while the health list is being updated).
+    pub fn backend_context_now(&self, id: &str) -> Option<u32> {
+        self.health.try_read().ok()?.iter().find(|h| h.id == id).and_then(|h| h.backend_context)
+    }
+
     /// The limits a run uses for an engine: its settings, narrowed by the
     /// context size the server reported at the last health check.
     pub async fn engine_limits(&self, e: &EngineConfig) -> EngineLimits {
@@ -321,11 +349,18 @@ impl Runtime {
             settings.default_engine.clone(),
             engines.default_chat.clone(),
         ];
-        // The most specific configured choice wins; a bad one is an error, not a fallback.
+        // The most specific configured choice wins; a bad one is an error, not
+        // a fallback. The global default doesn't count when this workspace
+        // may not use it (a member's workspace and an engine not shared).
+        let skip_global = engines.get(&engines.default_chat).is_some_and(|e| !settings.engine_allowed(e));
+        let candidates = if skip_global { &candidates[..2] } else { &candidates[..] };
         if let Some(id) = candidates.iter().find(|s| !s.is_empty()) {
             return match engines.get(id) {
                 Some(e) if e.kind == EngineKind::Chat => {
-                    if !settings.engine_allowed(&e.id) {
+                    if !settings.engine_allowed(e) {
+                        if settings.confined && !e.shared {
+                            bail!("engine {:?} isn't shared with members; an admin can share it in Settings → Engines", e.id);
+                        }
                         bail!("engine {:?} is not allowed in this workspace", e.id);
                     }
                     Ok(e.clone())
@@ -337,7 +372,7 @@ impl Runtime {
         engines
             .engines
             .iter()
-            .find(|e| e.kind == EngineKind::Chat && settings.engine_allowed(&e.id))
+            .find(|e| e.kind == EngineKind::Chat && settings.engine_allowed(e))
             .cloned()
             .context("no chat engine configured — add one in Settings → Engines")
     }
@@ -491,8 +526,12 @@ impl Runtime {
         self.workspaces.read().await.get(id).cloned()
     }
 
-    pub async fn create_workspace(self: &Arc<Self>, name: &str, template_id: &str) -> Result<Arc<Workspace>> {
+    /// Create a workspace belonging to `owner` (a user id).
+    pub async fn create_workspace(self: &Arc<Self>, name: &str, template_id: &str, owner: &str) -> Result<Arc<Workspace>> {
         let w = self.create_workspace_in(&self.home.workspaces_dir(), name, template_id).await?;
+        if !owner.is_empty() {
+            w.update_manifest(|m| m.owner = owner.to_string())?;
+        }
         self.workspaces.write().await.insert(w.id().to_string(), w.clone());
         self.publish(None, Live::WorkspacesChanged);
         Ok(w)
