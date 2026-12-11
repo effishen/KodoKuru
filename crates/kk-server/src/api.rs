@@ -1,6 +1,5 @@
 //! JSON API handlers.
 
-use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -16,7 +15,7 @@ use std::sync::Arc;
 use crate::auth::{clear_cookie, set_cookie, Admin, Authed};
 use crate::AppState;
 
-pub struct ApiError(StatusCode, String);
+pub struct ApiError(pub(crate) StatusCode, pub(crate) String);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -30,15 +29,15 @@ impl From<anyhow::Error> for ApiError {
     }
 }
 
-type R<T = Json<Value>> = Result<T, ApiError>;
+pub(crate) type R<T = Json<Value>> = Result<T, ApiError>;
 
-fn err(code: StatusCode, msg: impl Into<String>) -> ApiError {
+pub(crate) fn err(code: StatusCode, msg: impl Into<String>) -> ApiError {
     ApiError(code, msg.into())
 }
 
 /// A workspace this user may access. Someone else's workspace is "not
 /// found" for a member, so ids reveal nothing.
-async fn ws(st: &AppState, a: &Authed, id: &str) -> Result<Arc<Workspace>, ApiError> {
+pub(crate) async fn ws(st: &AppState, a: &Authed, id: &str) -> Result<Arc<Workspace>, ApiError> {
     st.rt
         .workspace(id)
         .await
@@ -870,76 +869,6 @@ pub async fn resolve_approval(
     let w = ws(&st, &a, &id).await?;
     w.resolve_approval(&apid, r.approved, &r.note, r.arguments)?;
     Ok(Json(json!({"ok": true})))
-}
-
-#[derive(Deserialize)]
-pub struct PathQ {
-    #[serde(default)]
-    path: String,
-}
-
-pub async fn get_files(State(st): State<AppState>, a: Authed, Path(id): Path<String>, Query(q): Query<PathQ>) -> R {
-    let w = ws(&st, &a, &id).await?;
-    let p = kk_store::resolve_in(&w.files_dir(), &q.path)?;
-    let meta = std::fs::metadata(&p).map_err(|_| err(StatusCode::NOT_FOUND, "not found"))?;
-    if meta.is_dir() {
-        let mut entries = Vec::new();
-        for e in std::fs::read_dir(&p).map_err(anyhow::Error::from)? {
-            let e = e.map_err(anyhow::Error::from)?;
-            let m = e.metadata().map_err(anyhow::Error::from)?;
-            entries.push(json!({"name": e.file_name().to_string_lossy(), "dir": m.is_dir(), "size": m.len()}));
-        }
-        entries.sort_by(|a, b| {
-            (!a["dir"].as_bool().unwrap_or(false), a["name"].as_str().unwrap_or(""))
-                .cmp(&(!b["dir"].as_bool().unwrap_or(false), b["name"].as_str().unwrap_or("")))
-        });
-        return Ok(Json(json!({"kind": "dir", "path": q.path, "entries": entries})));
-    }
-    const MAX: u64 = 1 << 20;
-    let bytes = if meta.len() <= MAX { std::fs::read(&p).map_err(anyhow::Error::from)? } else { vec![] };
-    let binary = meta.len() > MAX || bytes.iter().take(8192).any(|b| *b == 0);
-    Ok(Json(json!({
-        "kind": "file",
-        "path": q.path,
-        "size": meta.len(),
-        "binary": binary,
-        "content": if binary { Value::Null } else { Value::String(String::from_utf8_lossy(&bytes).into_owned()) },
-    })))
-}
-
-pub async fn download(State(st): State<AppState>, a: Authed, Path(id): Path<String>, Query(q): Query<PathQ>) -> Result<Response, ApiError> {
-    let w = ws(&st, &a, &id).await?;
-    let p = kk_store::resolve_in(&w.files_dir(), &q.path)?;
-    if !p.is_file() {
-        return Err(err(StatusCode::NOT_FOUND, "not a file"));
-    }
-    let f = tokio::fs::File::open(&p).await.map_err(anyhow::Error::from)?;
-    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("file").replace('"', "");
-    let mime = mime_guess::from_path(&p).first_or_octet_stream();
-    let stream = tokio_util_compat_stream(f);
-    Ok((
-        [
-            (header::CONTENT_TYPE, mime.as_ref().to_string()),
-            (header::CONTENT_DISPOSITION, format!("inline; filename=\"{name}\"")),
-        ],
-        Body::from_stream(stream),
-    )
-        .into_response())
-}
-
-fn tokio_util_compat_stream(f: tokio::fs::File) -> impl futures::Stream<Item = std::io::Result<Vec<u8>>> {
-    futures::stream::unfold(f, |mut f| async move {
-        use tokio::io::AsyncReadExt;
-        let mut buf = vec![0u8; 64 * 1024];
-        match f.read(&mut buf).await {
-            Ok(0) => None,
-            Ok(n) => {
-                buf.truncate(n);
-                Some((Ok(buf), f))
-            }
-            Err(e) => Some((Err(e), f)),
-        }
-    })
 }
 
 pub async fn get_world_state(State(st): State<AppState>, a: Authed, Path(id): Path<String>) -> R {

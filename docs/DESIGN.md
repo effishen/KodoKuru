@@ -79,6 +79,8 @@ The home and workspaces carry a **schema version**. A newer KodoKuru upgrades ol
 - **HTTPS by default**, TLS 1.3 only, with a per-machine self-signed certificate; its SHA-256 fingerprint is printed at startup.
 - **Agents never see secrets.** KodoKuru resolves `secret:<name>` itself when calling engines.
 - File tools are sandboxed to the workspace `files/` folder: `..`, absolute paths and symlink escapes are refused.
+- **File explorer** (side panel → Files, and a large window): browse, open, edit and save text files, upload (button, or drag and drop with folders), download (folders as .zip), new file or folder, rename/move, delete, with multi-select in the window. Two roots: `files` (the agent's working files) and `inputs` (material the agent can read but not change). The same path checks apply as for the agent's tools. Uploads stream to a temporary file and are renamed into place, so a broken upload never leaves half a file; there is no size limit. Saving an edit sends the file's timestamp and is refused if the file changed since it was opened (by the agent, say). Downloads of HTML, SVG and XML are forced to download with a sandboxing Content-Security-Policy, so a workspace file can never run as a page on KodoKuru's origin.
+- **Attachments in the chat box**: drop files or folders anywhere on the chat, paste (screenshots too) or use the paperclip. They upload into `inputs/` (a taken name gets " (2)"), show as chips with progress, and the message lists them as `/inputs/...` paths for the agent. Removing a chip before sending deletes the upload.
 
 ## Cryptography: post-quantum where possible
 
@@ -555,7 +557,8 @@ UI conventions (every screen follows them):
 
 ## Status
 
-Built and tested (105 automated tests, plus browser runs against a mock engine):
+Built and tested (106 automated tests, plus browser runs against a mock engine):
+- **File explorer** (the real HTTP API, `kk-server/tests/files.rs`): upload into new folders, no silent overwrite, stale saves refused, binary detection, mkdir/rename/delete, moving a folder into itself refused, the top folder and paths outside it refused, the inputs root, folder downloads as .zip, HTML forced to download, and members locked out of others' files.
 - **Users and roles** (the real HTTP API, `kk-server/tests/users.rs`): members can't reach secrets, users, evals, Claude Code, Lock or engine changes; see only shared engines, without configuration; see only their own workspaces, and every route into someone else's answers "not found"; can't pick unshared engines at creation or in settings; can't unlock after a restart. Admins see everything and reassign workspaces. Password changes and resets end other sessions; removing a user ends theirs; admins can't remove or demote themselves. Vault tests cover version-1 migration, promotion and demotion, and the always-an-unlocking-admin rule.
 - **Inference** (mock OpenAI-compatible servers):
   - configured parameters reach the server unchanged;
@@ -610,7 +613,7 @@ Not yet verified on real hardware:
 - **Workspace data at rest is not encrypted by KodoKuru**; use full-disk encryption (see the assessment above).
 - **Token figures are only as good as the server's.** When usage isn't reported, KodoKuru shows estimates as estimates and stores "unknown" in evals.
 
-Also not built yet: file upload in the UI, macOS hosts.
+Also not built yet: macOS hosts.
 
 ## Roadmap
 

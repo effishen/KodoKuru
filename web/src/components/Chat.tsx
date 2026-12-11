@@ -9,7 +9,25 @@ import type {
   ToolCall,
   WorkspaceDetail,
 } from "../types";
-import { Brain, Chevron, Send, StopIcon, Tool, Users } from "./Icons";
+import {
+  Brain,
+  Chevron,
+  Close,
+  Paperclip,
+  Send,
+  StopIcon,
+  Tool,
+  Upload,
+  Users,
+} from "./Icons";
+import {
+  dragHasFiles,
+  filesFromDrop,
+  fmtSize,
+  uploadOne,
+  type UploadItem,
+  type UploadProgress,
+} from "../upload";
 
 type Ctx = {
   ws: WorkspaceDetail;
@@ -909,6 +927,10 @@ export function Chat({
 }) {
   const main = ws.agents.find((a) => a.agent.kind === "main");
   const [text, setText] = useState("");
+  const [attachments, setAttachments] = useState<UploadProgress[]>([]);
+  const [drag, setDrag] = useState(false);
+  const dragDepth = useRef(0);
+  const pick = useRef<HTMLInputElement>(null);
   const [sending, setSending] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -929,13 +951,55 @@ export function Chat({
   }, [ws.manifest.id]);
 
   if (!main) return null;
+  const wsId = ws.manifest.id;
+  const uploading = attachments.some((a) => a.state === "uploading");
+  const ready = attachments.filter((a) => a.state === "done");
+  // Dropped or pasted files go to the workspace's inputs (the agent can
+  // read them, not change them); a name already taken gets " (2)" etc.
+  const attach = async (items: UploadItem[]) => {
+    setErr(null);
+    const set = (p: UploadProgress) =>
+      setAttachments((a) => [...a.filter((x) => x.path !== p.path), p]);
+    for (const it of items) {
+      let path = it.path;
+      for (let n = 2; ; n++) {
+        const r = await uploadOne(wsId, "inputs", { ...it, path }, false, set);
+        if (r.state !== "exists" || n > 50) break;
+        setAttachments((a) => a.filter((x) => x.path !== path));
+        const dot = it.path.lastIndexOf(".");
+        const slash = it.path.lastIndexOf("/");
+        path =
+          dot > slash + 1
+            ? `${it.path.slice(0, dot)} (${n})${it.path.slice(dot)}`
+            : `${it.path} (${n})`;
+      }
+    }
+  };
+  const unattach = (a: UploadProgress) => {
+    setAttachments((x) => x.filter((y) => y.path !== a.path));
+    if (a.state === "done")
+      api
+        .post(`/workspaces/${wsId}/files/op`, {
+          root: "inputs",
+          op: "delete",
+          path: a.path,
+        })
+        .catch(() => {});
+  };
   const send = async () => {
-    if (!text.trim()) return;
+    if ((!text.trim() && !ready.length) || uploading) return;
     setSending(true);
     setErr(null);
+    const files = ready
+      .map((a) => `- /inputs/${a.path} (${fmtSize(a.total)})`)
+      .join("\n");
+    const body = ready.length
+      ? `${text.trim()}${text.trim() ? "\n\n" : ""}Attached (read-only, in /inputs):\n${files}`
+      : text;
     try {
-      await api.post(`/workspaces/${ws.manifest.id}/messages`, { text });
+      await api.post(`/workspaces/${wsId}/messages`, { text: body });
       setText("");
+      setAttachments([]);
       stick.current = true;
     } catch (e: any) {
       setErr(e.message);
@@ -956,7 +1020,39 @@ export function Chat({
   ).length;
 
   return (
-    <div className="chat">
+    <div
+      className={`chat ${drag ? "drag" : ""}`}
+      onDragEnter={(e) => {
+        if (!dragHasFiles(e)) return;
+        e.preventDefault();
+        dragDepth.current++;
+        setDrag(true);
+      }}
+      onDragOver={(e) => {
+        if (dragHasFiles(e)) e.preventDefault();
+      }}
+      onDragLeave={() => {
+        dragDepth.current = Math.max(0, dragDepth.current - 1);
+        if (!dragDepth.current) setDrag(false);
+      }}
+      onDrop={async (e) => {
+        if (!dragHasFiles(e)) return;
+        e.preventDefault();
+        dragDepth.current = 0;
+        setDrag(false);
+        attach(await filesFromDrop(e.dataTransfer));
+      }}
+    >
+      {drag && (
+        <div className="chat-drop">
+          <Upload size={28} />
+          <b>Drop files or folders to attach</b>
+          <span className="muted small">
+            They're saved to this workspace's inputs, which the agent can read
+            but not change.
+          </span>
+        </div>
+      )}
       <div className="chat-scroll" ref={scroller} onScroll={onScroll}>
         <div className="chat-inner">
           {empty && (
@@ -995,8 +1091,73 @@ export function Chat({
       </div>
       <div className="composer-wrap">
         {err && <div className="error">{err}</div>}
+        {attachments.length > 0 && (
+          <div className="attachments">
+            {attachments.map((a) => (
+              <span
+                key={a.path}
+                className={`attachment ${a.state}`}
+                title={a.error ?? `/inputs/${a.path}`}
+              >
+                <Paperclip size={13} />
+                <span className="name">{a.path}</span>
+                <span className="muted">
+                  {a.state === "uploading"
+                    ? `${a.total ? Math.round((a.loaded / a.total) * 100) : 0}%`
+                    : a.state === "done"
+                      ? fmtSize(a.total)
+                      : "failed"}
+                </span>
+                <button
+                  className="icon-btn small"
+                  title="Remove"
+                  onClick={() => unattach(a)}
+                >
+                  <Close size={12} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
         <div className="composer">
+          <button
+            className="icon-btn attach-btn"
+            title="Attach files (or drop them anywhere on the chat, or paste)"
+            onClick={() => pick.current?.click()}
+          >
+            <Paperclip size={17} />
+          </button>
+          <input
+            ref={pick}
+            type="file"
+            multiple
+            hidden
+            onChange={(e) => {
+              const fs = Array.from(e.target.files ?? []);
+              e.target.value = "";
+              attach(fs.map((f) => ({ path: f.name, file: f })));
+            }}
+          />
           <textarea
+            onPaste={(e) => {
+              const fs = Array.from(e.clipboardData.files);
+              if (!fs.length) return;
+              e.preventDefault();
+              const stamp = new Date()
+                .toISOString()
+                .slice(0, 19)
+                .replace(/[T:]/g, "-");
+              attach(
+                fs.map((f, i) => ({
+                  // Pasted screenshots are all called "image.png".
+                  path:
+                    f.name === "image.png"
+                      ? `pasted-${stamp}${i ? `-${i}` : ""}.png`
+                      : f.name,
+                  file: f,
+                })),
+              );
+            }}
             value={text}
             rows={1}
             placeholder={`Message ${main.agent.name}…`}
@@ -1025,8 +1186,10 @@ export function Chat({
             )}
             <button
               className="send"
-              title="Send (Enter)"
-              disabled={!text.trim() || sending}
+              title={
+                uploading ? "Waiting for uploads to finish" : "Send (Enter)"
+              }
+              disabled={(!text.trim() && !ready.length) || sending || uploading}
               onClick={send}
             >
               <Send size={16} />
