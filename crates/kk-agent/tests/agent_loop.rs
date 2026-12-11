@@ -1535,6 +1535,71 @@ async fn time_summary_follows_the_setting() {
 }
 
 #[tokio::test]
+async fn attach_file_puts_a_result_in_the_conversation() {
+    let s = script(
+        vec![
+            tool_call(
+                "write_file",
+                json!({"path": "out/report.md", "content": "# Report"}),
+            ),
+            tool_call(
+                "attach_file",
+                json!({"path": "/workspace/out/report.md", "caption": "The report"}),
+            ),
+            tool_call("attach_file", json!({"path": "/inputs/x.txt"})),
+            tool_call("attach_file", json!({"path": "nope.txt"})),
+            text("Done, report attached."),
+        ],
+        vec![],
+    );
+    let (_d, rt) = setup(s.clone(), 1).await;
+    let ws = rt.create_workspace("Attach", "general", "").await.unwrap();
+    ws.update_manifest(|m| m.settings.verification = Verification::Off)
+        .unwrap();
+    let main = ws.main_agent().unwrap();
+    ws.send_user_message("write and attach a report").unwrap();
+    wait_idle(&ws, &main.id, 1).await;
+    let ev = ws.store().agent_events(&main.id, 0).unwrap();
+    let att: Vec<_> = ev
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::Attachment {
+                root,
+                path,
+                caption,
+                is_dir,
+                size,
+            } => Some((root.clone(), path.clone(), caption.clone(), *is_dir, *size)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        att,
+        vec![(
+            "files".to_string(),
+            "out/report.md".to_string(),
+            "The report".to_string(),
+            false,
+            8
+        )]
+    );
+    let errors: Vec<_> = ev
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::ToolResult {
+                name,
+                output,
+                is_error: true,
+                ..
+            } if name == "attach_file" => Some(output.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors[0].contains("can't be attached") && errors[1].contains("no such file"));
+}
+
+#[tokio::test]
 async fn ledger_survives_compaction_and_reaches_reviewers() {
     let s = script(
         vec![

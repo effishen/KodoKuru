@@ -2857,3 +2857,201 @@ a.icon-btn {
   margin: 2px 0;
   padding-left: 18px;
 }
+
+/* Confirmations (replace the browser's confirm/alert) */
+.dialog-bg {
+  z-index: 90;
+}
+.modal.dialog h2 {
+  font-size: 20px;
+  margin-bottom: 8px;
+}
+.dialog-msg {
+  line-height: 1.5;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.dialog-msg p {
+  margin: 0 0 8px;
+}
+.dialog-msg .muted {
+  font-size: 13px;
+}
+
+/* VM start/stop progress; the raw log is collapsed */
+.vm-progress {
+  margin-top: 10px;
+}
+.vm-progress-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+.vm-progress-label .muted {
+  margin-left: auto;
+  font-size: 12px;
+}
+.bar {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+  margin-bottom: 6px;
+}
+.bar > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.6s ease;
+}
+.bar.indeterminate > span {
+  width: 35% !important;
+  animation: bar-slide 1.3s ease-in-out infinite;
+}
+@keyframes bar-slide {
+  from {
+    left: -35%;
+  }
+  to {
+    left: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bar.indeterminate > span {
+    animation: none;
+    left: 0;
+    width: 100% !important;
+    opacity: 0.4;
+  }
+}
+.env-log-box {
+  margin-top: 8px;
+  font-size: 13px;
+}
+.env-log-box summary {
+  cursor: pointer;
+  color: var(--muted);
+  user-select: none;
+}
+.env-log-box[open] summary {
+  margin-bottom: 6px;
+}
+.pill.env-stopped,
+.pill.env-absent {
+  background: var(--bubble);
+  color: var(--muted);
+}
+
+/* A file the agent attached to the conversation */
+.attach-card {
+  border: 1px solid var(--border);
+  background: var(--card);
+  border-radius: 12px;
+  overflow: hidden;
+  max-width: 560px;
+}
+.attach-preview {
+  display: block;
+  width: 100%;
+  border: 0;
+  padding: 0;
+  background: var(--code-bg);
+  cursor: zoom-in;
+}
+.attach-preview img {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  margin: 0 auto;
+  object-fit: contain;
+}
+.attach-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  flex-wrap: wrap;
+}
+.attach-icon {
+  color: var(--accent);
+  display: flex;
+}
+.attach-text {
+  flex: 1;
+  min-width: 140px;
+}
+.attach-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.attach-caption {
+  font-size: 13px;
+  margin-top: 2px;
+}
+.attach-actions {
+  display: flex;
+  gap: 6px;
+}
+.attach-actions .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  text-decoration: none;
+}
+
+/* Settings → Export */
+.export-presets {
+  align-self: flex-start;
+  margin: 4px 0 6px;
+}
+.export-box {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 14px 12px;
+  margin: 0;
+}
+.export-box legend {
+  font-weight: 600;
+  padding: 0 6px;
+}
+.export-ws {
+  display: flex;
+  flex-direction: column;
+  padding-left: 24px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.export-part {
+  align-items: flex-start !important;
+}
+.export-part > span {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.export-part > span .pill {
+  margin-left: 6px;
+  vertical-align: 1px;
+}
+.export-part.sub {
+  padding-left: 24px;
+}
+.warn-pill {
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 11px;
+}
+.btn.disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+a.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: none;
+}

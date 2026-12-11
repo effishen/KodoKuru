@@ -205,6 +205,17 @@ impl Runtime {
     }
 
     /// Resolve `secret:<name>`, `env:<VAR>` or a literal key.
+    /// Every secret's (name, value), to scrub them out of exports. Empty
+    /// while locked.
+    pub async fn secret_values(&self) -> Vec<(String, String)> {
+        let g = self.vault.read().await;
+        let Some(v) = g.as_ref() else { return vec![] };
+        v.names()
+            .into_iter()
+            .filter_map(|n| v.get(&n).map(|x| (n.clone(), x.to_string())))
+            .collect()
+    }
+
     pub async fn resolve_key(&self, spec: &str) -> Result<Option<String>> {
         if spec.is_empty() {
             return Ok(None);

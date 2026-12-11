@@ -4,6 +4,7 @@
 pub mod activity;
 mod api;
 pub mod auth;
+pub mod export;
 mod files;
 pub mod tls;
 
@@ -57,6 +58,7 @@ pub fn router(state: AppState) -> Router {
         .route("/engines", get(get_engines).put(put_engines))
         .route("/engines/check", post(check_engines))
         .route("/engines/entry", post(upsert_engine))
+        .route("/engines/models", post(list_models))
         .route("/engines/entry/{id}", axum::routing::delete(delete_engine))
         .route("/claude", get(claude_status))
         .route("/claude/latest", get(claude_latest))
@@ -78,6 +80,7 @@ pub fn router(state: AppState) -> Router {
         .route("/prompts/{name}", put(save_prompt).delete(delete_prompt))
         .route("/workspaces/{id}/inspector", get(inspector))
         .route("/workspaces/{id}/diagnostics", get(diagnostics))
+        .route("/export", get(export::export))
         .route("/workspaces/{id}/ledger", get(get_ledger).post(put_ledger))
         .route(
             "/workspaces/{id}/checkpoints",

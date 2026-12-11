@@ -483,6 +483,45 @@ pub async fn upsert_engine(
     ))
 }
 
+#[derive(Deserialize)]
+pub struct ModelsReq {
+    base_url: String,
+    /// A key typed into the form (not stored yet).
+    #[serde(default)]
+    key: Option<String>,
+    /// An engine being edited: use its stored key when none was typed.
+    #[serde(default)]
+    engine: Option<String>,
+}
+
+/// The models a server offers, for the engine form's model list.
+pub async fn list_models(State(st): State<AppState>, _a: Admin, Json(r): Json<ModelsReq>) -> R {
+    let u = r.base_url.trim();
+    if !(u.starts_with("http://") || u.starts_with("https://")) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "enter the server address first, starting with http:// or https://",
+        ));
+    }
+    let key = match r.key.filter(|k| !k.trim().is_empty()) {
+        Some(k) => Some(k),
+        None => match &r.engine {
+            Some(id) => match st.rt.engines().await.engines.iter().find(|e| &e.id == id) {
+                Some(e) => st.rt.resolve_key(&e.api_key).await?,
+                None => None,
+            },
+            None => None,
+        },
+    };
+    match st.rt.client.list_models(u, key.as_deref()).await {
+        Ok(models) => Ok(Json(json!({"models": models}))),
+        Err(e) => Err(err(
+            StatusCode::BAD_GATEWAY,
+            format!("couldn't list the models: {e}"),
+        )),
+    }
+}
+
 pub async fn delete_engine(State(st): State<AppState>, _a: Admin, Path(id): Path<String>) -> R {
     st.rt.remove_engine(&id).await?;
     Ok(Json(
@@ -1279,7 +1318,7 @@ pub async fn inspector(State(st): State<AppState>, a: Authed, Path(id): Path<Str
     Ok(Json(v))
 }
 
-fn llm_calls(w: &kk_agent::Workspace, limit: usize) -> anyhow::Result<Vec<Value>> {
+pub(crate) fn llm_calls(w: &kk_agent::Workspace, limit: usize) -> anyhow::Result<Vec<Value>> {
     let agents = w.agents()?;
     let mut calls: Vec<Value> = Vec::new();
     for a in &agents {
@@ -1310,7 +1349,21 @@ pub async fn diagnostics(State(st): State<AppState>, a: Authed, Path(id): Path<S
             o.remove("error"); // can quote server responses
         }
     }
-    let engines: Vec<Value> = st
+    let engines = engines_info(&st).await;
+    Ok(Json(json!({
+        "kodokuru": env!("CARGO_PKG_VERSION"),
+        "exported_at": kk_core::now(),
+        "note": "No prompts, file contents, conversation text or secrets are included.",
+        "engines": engines,
+        "health": st.rt.health().await,
+        "workspace_settings": w.settings(),
+        "llm_calls": calls,
+    })))
+}
+
+/// Engine settings without keys (whether one is configured, not its value).
+pub(crate) async fn engines_info(st: &AppState) -> Vec<Value> {
+    st
         .rt
         .engines()
         .await
@@ -1323,16 +1376,7 @@ pub async fn diagnostics(State(st): State<AppState>, a: Authed, Path(id): Path<S
                    "timeouts": {"connect": e.connect_timeout_secs, "first_token": e.first_token_timeout_secs, "idle": e.idle_timeout_secs},
                    "reasoning_history": e.reasoning_history, "tool_call_mode": e.tool_call_mode})
         })
-        .collect();
-    Ok(Json(json!({
-        "kodokuru": env!("CARGO_PKG_VERSION"),
-        "exported_at": kk_core::now(),
-        "note": "No prompts, file contents, conversation text or secrets are included.",
-        "engines": engines,
-        "health": st.rt.health().await,
-        "workspace_settings": w.settings(),
-        "llm_calls": calls,
-    })))
+        .collect()
 }
 
 // ------------------------------------------------- ledger, checkpoints, history

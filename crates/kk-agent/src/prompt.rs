@@ -37,6 +37,7 @@ pub const CONVENTIONS: &str = r#"
 ## Conventions
 - File paths are relative to the workspace files folder. Inside VM environments the same folder is mounted at `/workspace`. The workspace's read-only inputs (material the user provides) are at `/inputs` in VMs and readable with the file tools as `/inputs/...`; complete output of long commands is saved under `/outputs/...`.
 - `[KodoKuru]` messages come from the harness itself (reminders, checks, review findings); treat them as instructions about the current task.
+- When the work produced files the user asked for (a report, a document, an image, a build), attach the main ones with `attach_file` before your final report, so they can open them from the conversation. Don't attach scratch or intermediate files.
 - Tool results can be long; read only what you need (use offsets, search, or `head`/`tail`). Earlier context that was compacted can be read back with `recall`.
 "#;
 

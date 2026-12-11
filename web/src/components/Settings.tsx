@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { api, live } from "../api";
 import { VmCheck } from "./VmCheck";
-import { Close } from "./Icons";
+import { Close, Download } from "./Icons";
+import { confirmDialog } from "./Dialog";
 import {
   Engines,
   engineList,
@@ -29,6 +30,7 @@ type Tab =
   | "skills"
   | "evals"
   | "security"
+  | "export"
   | "about";
 
 /** KodoKuru-wide settings (the cogwheel). A workspace's own settings open
@@ -37,10 +39,13 @@ export function Settings({
   app,
   health,
   onClose,
+  initial,
 }: {
   app: AppState;
   health: EngineHealth[];
   onClose: () => void;
+  /** Open on this tab (e.g. "export"), optionally for one workspace. */
+  initial?: { tab?: string; ws?: string };
 }) {
   const isAdmin = app.user?.role === "admin";
   // Members manage only their own workspaces and password.
@@ -53,10 +58,17 @@ export function Settings({
         "evals",
         "users",
         "security",
+        "export",
         "about",
       ]
-    : ["security", "about"];
-  const [tab, setTab] = useState<Tab>(isAdmin ? "engines" : "security");
+    : ["security", "export", "about"];
+  const [tab, setTab] = useState<Tab>(
+    tabs.includes(initial?.tab as Tab)
+      ? (initial!.tab as Tab)
+      : isAdmin
+        ? "engines"
+        : "security",
+  );
   return (
     <div className="settings">
       <div className="settings-head">
@@ -84,7 +96,219 @@ export function Settings({
         {tab === "evals" && <Evals health={health} />}
         {tab === "users" && <Users app={app} />}
         {tab === "security" && <Security app={app} />}
+        {tab === "export" && <Export isAdmin={isAdmin} only={initial?.ws} />}
         {tab === "about" && <About app={app} />}
+      </div>
+    </div>
+  );
+}
+
+type Part = {
+  id: string;
+  label: string;
+  what: string;
+  sensitive?: boolean;
+  admin?: boolean;
+  under?: string;
+};
+const PARTS: Part[] = [
+  {
+    id: "calls",
+    label: "Model-call record",
+    what: "When each model call ran, which engine, token counts, speed and errors. No text.",
+  },
+  {
+    id: "conversation",
+    label: "Conversations",
+    what: "Your messages, the agents' replies, their tool calls, notices and checks, as a readable transcript and raw events.",
+    sensitive: true,
+  },
+  {
+    id: "thinking",
+    label: "The models' thinking",
+    what: "Reasoning shown in the Thought process sections.",
+    under: "conversation",
+  },
+  {
+    id: "tool_results",
+    label: "Tool results",
+    what: "What commands printed and what the agents read. Can quote file contents.",
+    sensitive: true,
+    under: "conversation",
+  },
+  {
+    id: "prompts",
+    label: "Prompts",
+    what: "Prompt profiles and each workspace's extra instructions.",
+  },
+  {
+    id: "skills",
+    label: "Skills",
+    what: "The skill library and each workspace's skills.",
+  },
+  {
+    id: "ledger",
+    label: "Ledger, tasks and checklists",
+    what: "Requirements, decisions, known failures and tests the agents recorded.",
+  },
+  {
+    id: "evals",
+    label: "Evals",
+    what: "Eval cases and results.",
+    admin: true,
+  },
+  {
+    id: "requests",
+    label: "Saved request bodies",
+    what: "Everything sent to the model, file contents included. Only exists for workspaces that save request bodies (a debugging setting).",
+    sensitive: true,
+  },
+];
+const PRESETS: Record<string, string[]> = {
+  review: [
+    "calls",
+    "conversation",
+    "thinking",
+    "tool_results",
+    "prompts",
+    "skills",
+    "ledger",
+    "evals",
+  ],
+  diagnostics: ["calls"],
+};
+
+/** One .zip to share for review or a bug report; the user picks what goes in. */
+function Export({ isAdmin, only }: { isAdmin: boolean; only?: string }) {
+  const [spaces, setSpaces] = useState<{ id: string; name: string }[]>([]);
+  const [all, setAll] = useState(!only);
+  const [chosen, setChosen] = useState<Set<string>>(
+    new Set(only ? [only] : []),
+  );
+  const [inc, setInc] = useState<Set<string>>(
+    new Set(only ? PRESETS.diagnostics : PRESETS.review),
+  );
+  useEffect(() => {
+    api
+      .get<{ workspaces: { id: string; name: string }[] }>("/workspaces")
+      .then((r) => setSpaces(r.workspaces));
+  }, []);
+  const parts = PARTS.filter((p) => isAdmin || !p.admin);
+  const on = (id: string) =>
+    inc.has(id) &&
+    (!PARTS.find((p) => p.id === id)?.under ||
+      inc.has(PARTS.find((p) => p.id === id)!.under!));
+  const toggle = (id: string) => {
+    const n = new Set(inc);
+    if (n.has(id)) n.delete(id);
+    else n.add(id);
+    setInc(n);
+  };
+  const known = (v: Iterable<string>) =>
+    new Set([...v].filter((x) => parts.some((p) => p.id === x)));
+  const same = (v: string[]) => {
+    const x = known(v);
+    const y = known(inc);
+    return x.size === y.size && [...x].every((k) => y.has(k));
+  };
+  const preset = Object.keys(PRESETS).find((k) => same(PRESETS[k]));
+  const ids = all ? "all" : [...chosen].join(",");
+  const effective = parts.filter((p) => on(p.id)).map((p) => p.id);
+  const href = `/api/export?${new URLSearchParams({ ws: ids, inc: effective.join(",") })}`;
+  const none = !all && !chosen.size;
+  return (
+    <div className="form export">
+      <p className="muted">
+        Download one .zip to share for a review of how KodoKuru and its agents
+        work, or with a problem report. You choose what goes in. Settings,
+        engines (without keys) and versions are always included.
+      </p>
+      <div className="seg export-presets" role="group" aria-label="Presets">
+        <button
+          className={preset === "review" ? "on" : ""}
+          onClick={() => setInc(new Set(PRESETS.review))}
+        >
+          Everything for review
+        </button>
+        <button
+          className={preset === "diagnostics" ? "on" : ""}
+          onClick={() => setInc(new Set(PRESETS.diagnostics))}
+        >
+          Diagnostics only
+        </button>
+      </div>
+      <fieldset className="export-box">
+        <legend>Workspaces</legend>
+        <label className="check">
+          <input type="radio" checked={all} onChange={() => setAll(true)} /> All
+          the workspaces you can see ({spaces.length})
+        </label>
+        <label className="check">
+          <input type="radio" checked={!all} onChange={() => setAll(false)} />{" "}
+          Only these:
+        </label>
+        {!all && (
+          <div className="export-ws">
+            {spaces.map((w) => (
+              <label key={w.id} className="check">
+                <input
+                  type="checkbox"
+                  checked={chosen.has(w.id)}
+                  onChange={() => {
+                    const n = new Set(chosen);
+                    if (n.has(w.id)) n.delete(w.id);
+                    else n.add(w.id);
+                    setChosen(n);
+                  }}
+                />{" "}
+                {w.name}
+              </label>
+            ))}
+          </div>
+        )}
+      </fieldset>
+      <fieldset className="export-box">
+        <legend>What to include</legend>
+        {parts.map((p) => (
+          <label
+            key={p.id}
+            className={`check export-part ${p.under ? "sub" : ""}`}
+          >
+            <input
+              type="checkbox"
+              checked={on(p.id)}
+              disabled={!!p.under && !inc.has(p.under)}
+              onChange={() => toggle(p.id)}
+            />
+            <span>
+              <span>
+                {p.label}
+                {p.sensitive && (
+                  <span className="pill warn-pill">sensitive</span>
+                )}
+              </span>
+              <span className="muted small">{p.what}</span>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+      <p className="muted small">
+        Never included: the workspace files, attachments, command outputs,
+        checkpoints, VM disks, the vault and API keys. Any secret value that
+        appears in the text is replaced by «secret:NAME».
+        {!isAdmin && " As a member, you export only your own workspaces."}
+      </p>
+      <div className="row-actions">
+        <a
+          className={`btn primary ${none ? "disabled" : ""}`}
+          href={none ? undefined : href}
+          aria-disabled={none}
+        >
+          <Download size={15} /> Download .zip
+        </a>
+        {none && (
+          <span className="muted small">Choose at least one workspace.</span>
+        )}
       </div>
     </div>
   );
@@ -124,9 +348,14 @@ function Secrets() {
             <code>secret:{n}</code>
             <button
               className="link danger"
-              onClick={() =>
-                confirm(`Delete secret ${n}?`) &&
-                api.del(`/secrets/${n}`).then(load)
+              onClick={async () =>
+                (await confirmDialog({
+                  title: `Delete secret ${n}?`,
+                  message:
+                    "Engines or VMs that use it stop working until you add it again.",
+                  ok: "Delete",
+                  danger: true,
+                })) && api.del(`/secrets/${n}`).then(load)
               }
             >
               delete
@@ -311,13 +540,24 @@ function Skills() {
             {r.source && r.source !== "builtin" && (
               <button
                 className="link danger small"
-                onClick={(e) => {
+                onClick={async (e) => {
                   e.stopPropagation();
                   if (
-                    confirm(
+                    await confirmDialog(
                       r.source === "override"
-                        ? "Remove your version and restore the built-in skill?"
-                        : "Delete this skill from the library?",
+                        ? {
+                            title: `Restore the built-in ${r.skill.name}?`,
+                            message: "Your version of this skill is removed.",
+                            ok: "Restore built-in",
+                            danger: true,
+                          }
+                        : {
+                            title: `Delete ${r.skill.name}?`,
+                            message:
+                              "It's removed from the skill library. Workspaces that already use it keep their copy.",
+                            ok: "Delete",
+                            danger: true,
+                          },
                     )
                   )
                     api.del(`/skills/${r.skill.name}`).then(load);
@@ -1482,10 +1722,15 @@ function Users({ app }: { app: AppState }) {
                 {u.id !== me && (
                   <button
                     className="link small danger"
-                    onClick={() =>
-                      confirm(
-                        `Remove ${u.name}? Their workspaces stay, visible to admins, who can give them to someone else.`,
-                      ) && run(api.del(`/users/${u.id}`), `${u.name} removed.`)
+                    onClick={async () =>
+                      (await confirmDialog({
+                        title: `Remove ${u.name}?`,
+                        message:
+                          "They can no longer log in. Their workspaces stay, visible to admins, who can give them to someone else.",
+                        ok: "Remove",
+                        danger: true,
+                      })) &&
+                      run(api.del(`/users/${u.id}`), `${u.name} removed.`)
                     }
                   >
                     remove

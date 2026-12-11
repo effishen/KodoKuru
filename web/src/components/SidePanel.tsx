@@ -1,11 +1,23 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
-import type { ChecklistItem, SkillReport, Task, TaskStatus, WorkspaceDetail } from "../types";
+import type {
+  ChecklistItem,
+  SkillReport,
+  Task,
+  TaskStatus,
+  WorkspaceDetail,
+} from "../types";
 import { Check } from "./Icons";
 import { Markdown } from "./Markdown";
+import { confirmDialog } from "./Dialog";
 
 export function ChecklistView({ items }: { items: ChecklistItem[] }) {
-  if (!items.length) return <p className="muted small">No checklist yet. Agents write one when they plan a task.</p>;
+  if (!items.length)
+    return (
+      <p className="muted small">
+        No checklist yet. Agents write one when they plan a task.
+      </p>
+    );
   const done = items.filter((i) => i.status === "completed").length;
   return (
     <div>
@@ -18,7 +30,13 @@ export function ChecklistView({ items }: { items: ChecklistItem[] }) {
       <ul className="checklist">
         {items.map((i, n) => (
           <li key={n} className={i.status}>
-            <span className="box">{i.status === "completed" ? <Check size={12} /> : i.status === "in_progress" ? <span className="dot" /> : null}</span>
+            <span className="box">
+              {i.status === "completed" ? (
+                <Check size={12} />
+              ) : i.status === "in_progress" ? (
+                <span className="dot" />
+              ) : null}
+            </span>
             <span>{i.content}</span>
           </li>
         ))}
@@ -37,7 +55,13 @@ const COLUMNS: { id: TaskStatus; label: string }[] = [
 
 export function Board({ tasks }: { tasks: Task[] }) {
   const [open, setOpen] = useState<string | null>(null);
-  if (!tasks.length) return <p className="muted small">No tasks. The agent records work here when it spans more than one conversation.</p>;
+  if (!tasks.length)
+    return (
+      <p className="muted small">
+        No tasks. The agent records work here when it spans more than one
+        conversation.
+      </p>
+    );
   return (
     <div className="board">
       {COLUMNS.map((c) => {
@@ -46,10 +70,15 @@ export function Board({ tasks }: { tasks: Task[] }) {
         return (
           <div key={c.id} className="board-col">
             <div className="board-col-head">
-              <span className={`pill ${c.id}`}>{c.label}</span> <span className="muted small">{ts.length}</span>
+              <span className={`pill ${c.id}`}>{c.label}</span>{" "}
+              <span className="muted small">{ts.length}</span>
             </div>
             {ts.map((t) => (
-              <div key={t.id} className="task" onClick={() => setOpen(open === t.id ? null : t.id)}>
+              <div
+                key={t.id}
+                className="task"
+                onClick={() => setOpen(open === t.id ? null : t.id)}
+              >
                 <div className="task-title">
                   <span className="muted">{t.id}</span> {t.title}
                 </div>
@@ -64,7 +93,15 @@ export function Board({ tasks }: { tasks: Task[] }) {
                     )}
                     {t.notes.map((n, i) => (
                       <div key={i} className="task-note">
-                        <b>{n.by.kind === "user" ? "You" : n.by.kind === "agent" ? "Agent" : "KodoKuru"}:</b> {n.text}
+                        <b>
+                          {n.by.kind === "user"
+                            ? "You"
+                            : n.by.kind === "agent"
+                              ? "Agent"
+                              : "KodoKuru"}
+                          :
+                        </b>{" "}
+                        {n.text}
                       </div>
                     ))}
                   </div>
@@ -78,17 +115,137 @@ export function Board({ tasks }: { tasks: Task[] }) {
   );
 }
 
-export function Envs({ ws, logs }: { ws: WorkspaceDetail; logs: Record<string, string[]> }) {
-  const [busy, setBusy] = useState<string | null>(null);
+/** Where a VM start has got to, read from its log (Lima's own lines and
+ *  KodoKuru's), as steps for a progress bar. */
+const VM_STEPS = [
+  "Preparing",
+  "Downloading the image",
+  "Creating the VM",
+  "Booting",
+  "Connecting",
+  "Running setup",
+  "Finishing",
+] as const;
+
+export function vmProgress(lines: string[]): {
+  step: number;
+  label: string;
+  fraction: number;
+  creating: boolean;
+} {
+  let step = 0;
+  let within = 0;
+  let creating = false;
+  let detail = "";
+  for (const raw of lines) {
+    const m = /msg="((?:[^"\\]|\\.)*)"/.exec(raw);
+    const l = (m ? m[1] : raw).toLowerCase();
+    const of = /requirement (\d+) of (\d+)/.exec(l);
+    const pct = /(\d{1,3}(?:\.\d+)?)\s*%/.exec(l);
+    if (l.startsWith("creating vm")) {
+      creating = true;
+      step = Math.max(step, 2);
+    }
+    if (/download/.test(l) && /image|\.img|\.qcow2|iso/.test(l)) {
+      creating = true;
+      step = Math.max(step, 1);
+      if (pct) within = Math.min(1, parseFloat(pct[1]) / 100);
+    } else if (/downloaded the image|image.*(cached|already)/.test(l)) {
+      step = Math.max(step, 2);
+    }
+    if (
+      l.startsWith("starting vm") ||
+      /starting qemu|starting the instance|starting vz/.test(l)
+    )
+      step = Math.max(step, 3);
+    if (/essential requirement/.test(l)) {
+      step = Math.max(step, 4);
+      if (of) {
+        within =
+          (parseInt(of[1]) - (/satisfied/.test(l) ? 0 : 1)) / parseInt(of[2]);
+        detail = `check ${of[1]} of ${of[2]}`;
+      }
+    }
+    if (
+      /optional requirement|final requirement|provision|boot scripts/.test(l)
+    ) {
+      step = Math.max(step, 5);
+      if (of)
+        within =
+          (parseInt(of[1]) - (/satisfied/.test(l) ? 0 : 1)) / parseInt(of[2]);
+    }
+    if (/^ready|network isolation|local_dirs/.test(l)) step = Math.max(step, 6);
+  }
+  const stepsCount = VM_STEPS.length;
+  const base = step + Math.max(0, Math.min(within, 0.95));
+  return {
+    step,
+    label: VM_STEPS[step] + (detail && step === 4 ? ` (${detail})` : ""),
+    fraction: Math.min(0.98, Math.max(0.03, base / stepsCount)),
+    creating,
+  };
+}
+
+const VM_STATE: Record<string, string> = {
+  absent: "not created",
+  stopped: "stopped",
+  starting: "starting",
+  running: "running",
+  broken: "problem",
+  ready: "ready",
+  not_applicable: "",
+};
+
+export function Envs({
+  ws,
+  logs,
+}: {
+  ws: WorkspaceDetail;
+  logs: Record<string, string[]>;
+}) {
+  const [busy, setBusy] = useState<{ name: string; action: string } | null>(
+    null,
+  );
   const [err, setErr] = useState<string | null>(null);
-  const act = async (name: string, action: string) => {
-    if (action === "rebuild" && !confirm(`Delete the VM "${name}" so it is rebuilt from its recipe on next start? Changes made inside the VM (outside /workspace) are lost.`)) return;
-    setBusy(name + action);
+  const act = async (
+    recipe: WorkspaceDetail["envs"][number]["recipe"],
+    action: string,
+  ) => {
+    const name = recipe.name;
+    const absent =
+      ws.envs.find((e) => e.recipe.name === name)?.status.state === "absent";
+    const ok = await confirmDialog(
+      action === "start"
+        ? {
+            title: `Start VM “${name}”?`,
+            message: absent
+              ? `It isn't created yet: KodoKuru downloads its image and builds it from the recipe first, which can take several minutes. It then runs with ${recipe.cpus} CPU and ${recipe.memory} of memory.`
+              : `It boots with ${recipe.cpus} CPU and ${recipe.memory} of memory.`,
+            ok: "Start",
+          }
+        : action === "stop"
+          ? {
+              title: `Stop VM “${name}”?`,
+              message:
+                "Anything running in it is cut off, including the agent's commands. Files in /workspace are kept, and so is the VM's own disk.",
+              ok: "Stop",
+              danger: true,
+            }
+          : {
+              title: `Rebuild VM “${name}”?`,
+              message:
+                "The VM is deleted and built again from its recipe on the next start. Changes made inside the VM (outside /workspace) are lost. Workspace files are kept.",
+              ok: "Delete and rebuild",
+              danger: true,
+            },
+    );
+    if (!ok) return;
+    setBusy({ name, action });
     setErr(null);
     try {
       await api.post(`/workspaces/${ws.manifest.id}/envs/${name}/${action}`);
     } catch (e: any) {
-      setErr(e.message);
+      setErr(`${name}: ${e.message}`);
     } finally {
       setBusy(null);
     }
@@ -96,46 +253,138 @@ export function Envs({ ws, logs }: { ws: WorkspaceDetail; logs: Record<string, s
   if (!ws.envs.length)
     return (
       <p className="muted small">
-        No VMs yet. The agent proposes the VMs this work needs (usually while designing) and creates them once you approve. Until then it only has file tools.
+        No VMs yet. The agent proposes the VMs this work needs (usually while
+        designing) and creates them once you approve. Until then it only has
+        file tools.
       </p>
     );
   return (
     <div className="envs">
       {err && <div className="error">{err}</div>}
-      {ws.envs.map(({ recipe, status }) => (
-        <div key={recipe.name} className="env">
-          <div className="env-head">
-            <b>{recipe.name}</b> <span className="muted small">{recipe.kind}</span>
-            <span className={`pill env-${status.state}`}>{status.state.replace("_", " ")}</span>
+      {ws.envs.map(({ recipe, status }) => {
+        const mine = busy?.name === recipe.name ? busy.action : null;
+        const state = mine === "start" ? "starting" : status.state;
+        const starting = state === "starting";
+        const stopping = mine === "stop";
+        const lines = logs[recipe.name] ?? [];
+        const prog = vmProgress(lines);
+        return (
+          <div key={recipe.name} className="env">
+            <div className="env-head">
+              <b>{recipe.name}</b>{" "}
+              <span className="muted small">{recipe.kind}</span>
+              <span className={`pill env-${state}`}>
+                {stopping
+                  ? "stopping"
+                  : (VM_STATE[state] ?? state.replace("_", " "))}
+              </span>
+            </div>
+            {recipe.description && (
+              <div className="muted small">{recipe.description}</div>
+            )}
+            {recipe.kind === "lima" && (
+              <div className="muted small">
+                {recipe.cpus} CPU · {recipe.memory} · {recipe.disk} disk, stored
+                in the workspace
+                {!!recipe.local_dirs?.length && (
+                  <> · on VM disk: {recipe.local_dirs.join(", ")}</>
+                )}
+              </div>
+            )}
+            {(starting || stopping) && (
+              <div className="vm-progress" role="status">
+                <div className="vm-progress-label">
+                  <span className="spinner" />
+                  {stopping
+                    ? "Stopping…"
+                    : lines.length
+                      ? `${prog.label}…`
+                      : "Starting…"}
+                  {starting && lines.length > 0 && (
+                    <span className="muted">
+                      step {prog.step + 1} of {VM_STEPS.length}
+                    </span>
+                  )}
+                </div>
+                <div
+                  className={`bar ${stopping || !lines.length ? "indeterminate" : ""}`}
+                >
+                  <span
+                    style={{ width: `${Math.round(prog.fraction * 100)}%` }}
+                  />
+                </div>
+                {starting && prog.creating && (
+                  <div className="muted small">
+                    The first start builds the VM: this can take several
+                    minutes.
+                  </div>
+                )}
+              </div>
+            )}
+            {status.state === "broken" && status.message && (
+              <div className="error small">{status.message}</div>
+            )}
+            {recipe.kind === "lima" && (
+              <div className="env-actions">
+                <button
+                  className="btn small"
+                  disabled={!!busy || starting || state === "running"}
+                  onClick={() => act(recipe, "start")}
+                >
+                  Start
+                </button>
+                <button
+                  className="btn small ghost"
+                  disabled={!!busy || state === "stopped" || state === "absent"}
+                  onClick={() => act(recipe, "stop")}
+                >
+                  Stop
+                </button>
+                <button
+                  className="btn small ghost"
+                  disabled={!!busy || starting || state === "absent"}
+                  onClick={() => act(recipe, "rebuild")}
+                >
+                  Rebuild
+                </button>
+              </div>
+            )}
+            {lines.length > 0 && <EnvLog lines={lines} />}
           </div>
-          {recipe.description && <div className="muted small">{recipe.description}</div>}
-          {recipe.kind === "lima" && (
-            <div className="muted small">
-              {recipe.cpus} CPU · {recipe.memory} · {recipe.disk} disk, stored in the workspace
-              {!!recipe.local_dirs?.length && <> · on VM disk: {recipe.local_dirs.join(", ")}</>}
-            </div>
-          )}
-          {status.message && <div className="error small">{status.message}</div>}
-          {recipe.kind === "lima" && (
-            <div className="env-actions">
-              <button className="btn small" disabled={!!busy} onClick={() => act(recipe.name, "start")}>
-                Start
-              </button>
-              <button className="btn small ghost" disabled={!!busy} onClick={() => act(recipe.name, "stop")}>
-                Stop
-              </button>
-              <button className="btn small ghost" disabled={!!busy} onClick={() => act(recipe.name, "rebuild")}>
-                Rebuild
-              </button>
-            </div>
-          )}
-          {logs[recipe.name]?.length ? <pre className="env-log">{logs[recipe.name].slice(-40).join("\n")}</pre> : null}
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
 
+/** The raw VM log, collapsed until asked for; follows the end while open. */
+function EnvLog({ lines }: { lines: string[] }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLPreElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (el && open) el.scrollTop = el.scrollHeight;
+  }, [lines.length, open]);
+  return (
+    <details
+      className="env-log-box"
+      open={open}
+      onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}
+    >
+      <summary>
+        Log{" "}
+        <span className="muted">
+          ({lines.length} line{lines.length === 1 ? "" : "s"})
+        </span>
+      </summary>
+      {open && (
+        <pre ref={ref} className="env-log">
+          {lines.join("\n")}
+        </pre>
+      )}
+    </details>
+  );
+}
 
 export function SkillsPanel({
   wsId,
@@ -148,13 +397,18 @@ export function SkillsPanel({
   canPromote?: boolean;
 }) {
   const [skills, setSkills] = useState<SkillReport[]>([]);
-  const [available, setAvailable] = useState<{ name: string; description: string }[]>([]);
+  const [available, setAvailable] = useState<
+    { name: string; description: string }[]
+  >([]);
   const [open, setOpen] = useState<string | null>(null);
   const [add, setAdd] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const load = () =>
     api
-      .get<{ skills: SkillReport[]; available: { name: string; description: string }[] }>(`/workspaces/${wsId}/skills`)
+      .get<{
+        skills: SkillReport[];
+        available: { name: string; description: string }[];
+      }>(`/workspaces/${wsId}/skills`)
       .then((r) => (setSkills(r.skills), setAvailable(r.available)))
       .catch((e) => setErr(e.message));
   useEffect(() => {
@@ -162,24 +416,39 @@ export function SkillsPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wsId, version]);
   const act = (name: string, action: string) =>
-    api.post(`/workspaces/${wsId}/skills/${name}/${action}`).then(load, (e) => setErr(e.message));
+    api
+      .post(`/workspaces/${wsId}/skills/${name}/${action}`)
+      .then(load, (e) => setErr(e.message));
   return (
     <div className="skills-panel">
-      <p className="muted small">The agent sees each skill's description and loads the instructions only when a task needs them.</p>
+      <p className="muted small">
+        The agent sees each skill's description and loads the instructions only
+        when a task needs them.
+      </p>
       {err && <div className="error small">{err}</div>}
       {skills.map((r) => (
-        <div key={r.skill.name} className="skill-card" onClick={() => setOpen(open === r.skill.name ? null : r.skill.name)}>
+        <div
+          key={r.skill.name}
+          className="skill-card"
+          onClick={() => setOpen(open === r.skill.name ? null : r.skill.name)}
+        >
           <div className="skill-head">
             <b>{r.skill.name}</b>
-            <span className="muted small">{r.uses ? `used ${r.uses}×` : "not used yet"}</span>
+            <span className="muted small">
+              {r.uses ? `used ${r.uses}×` : "not used yet"}
+            </span>
           </div>
           <div className="muted small">{r.skill.description}</div>
-          {r.flags.filter((f) => f !== "never used" && f !== "no evals").length > 0 && (
+          {r.flags.filter((f) => f !== "never used" && f !== "no evals")
+            .length > 0 && (
             <div className="flags">
               {r.flags
                 .filter((f) => f !== "never used" && f !== "no evals")
                 .map((f) => (
-                  <span key={f} className={`pill ${f === "never used" || f === "no evals" || f === "only in this workspace" ? "info" : "warn"}`}>
+                  <span
+                    key={f}
+                    className={`pill ${f === "never used" || f === "no evals" || f === "only in this workspace" ? "info" : "warn"}`}
+                  >
                     {f}
                   </span>
                 ))}
@@ -188,27 +457,48 @@ export function SkillsPanel({
           {open === r.skill.name && (
             <div className="skill-detail" onClick={(e) => e.stopPropagation()}>
               <div className="muted small">
-                ~{r.tokens} tokens{r.skill.tools.length ? ` · unlocks ${r.skill.tools.join(", ")}` : ""} · {r.evals} eval{r.evals === 1 ? "" : "s"}
+                ~{r.tokens} tokens
+                {r.skill.tools.length
+                  ? ` · unlocks ${r.skill.tools.join(", ")}`
+                  : ""}{" "}
+                · {r.evals} eval{r.evals === 1 ? "" : "s"}
               </div>
               <pre className="skill-body">{r.skill.body}</pre>
               <div className="env-actions">
-                {canPromote && (r.flags.includes("only in this workspace") || r.flags.includes("differs from library")) && (
-                  <>
-                    {r.evals > 0 && (
+                {canPromote &&
+                  (r.flags.includes("only in this workspace") ||
+                    r.flags.includes("differs from library")) && (
+                    <>
+                      {r.evals > 0 && (
+                        <button
+                          className="btn small"
+                          title="Run the skill's evals with the library version and this one; promote only if this one does at least as well"
+                          onClick={() => act(r.skill.name, "evaluate-promote")}
+                        >
+                          Evaluate & promote
+                        </button>
+                      )}
                       <button
-                        className="btn small"
-                        title="Run the skill's evals with the library version and this one; promote only if this one does at least as well"
-                        onClick={() => act(r.skill.name, "evaluate-promote")}
+                        className="btn small ghost"
+                        onClick={() => act(r.skill.name, "promote")}
                       >
-                        Evaluate & promote
+                        Save to library
+                        {r.evals > 0 ? " without evaluating" : ""}
                       </button>
-                    )}
-                    <button className="btn small ghost" onClick={() => act(r.skill.name, "promote")}>
-                      Save to library{r.evals > 0 ? " without evaluating" : ""}
-                    </button>
-                  </>
-                )}
-                <button className="btn small ghost" onClick={() => confirm(`Remove ${r.skill.name} from this workspace?`) && act(r.skill.name, "remove")}>
+                    </>
+                  )}
+                <button
+                  className="btn small ghost"
+                  onClick={async () =>
+                    (await confirmDialog({
+                      title: `Remove ${r.skill.name} from this workspace?`,
+                      message:
+                        "The agent can't use it here any more. The skill library keeps its own copy.",
+                      ok: "Remove",
+                      danger: true,
+                    })) && act(r.skill.name, "remove")
+                  }
+                >
                   Remove
                 </button>
               </div>
@@ -226,7 +516,11 @@ export function SkillsPanel({
               </option>
             ))}
           </select>
-          <button className="btn small" disabled={!add} onClick={() => act(add, "add").then(() => setAdd(""))}>
+          <button
+            className="btn small"
+            disabled={!add}
+            onClick={() => act(add, "add").then(() => setAdd(""))}
+          >
             Add
           </button>
         </div>

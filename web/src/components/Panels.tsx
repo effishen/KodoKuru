@@ -2,6 +2,12 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { KEvent, LedgerItem, LedgerKind, LlmCall } from "../types";
 
+/** Open Settings → Export for this workspace. */
+const exportFor = (ws: string) =>
+  window.dispatchEvent(
+    new CustomEvent("kk-open-settings", { detail: { tab: "export", ws } }),
+  );
+
 const KINDS: { kind: LedgerKind; label: string }[] = [
   { kind: "requirement", label: "Requirements" },
   { kind: "constraint", label: "Constraints" },
@@ -314,13 +320,10 @@ export function Inspector({
         {d.settings.capture_requests
           ? "Full request bodies are being saved in the workspace's debug/requests folder."
           : "Saving full request bodies is off (workspace settings)."}{" "}
-        <a
-          href={`/api/workspaces/${wsId}/diagnostics`}
-          download={`kodokuru-diagnostics-${wsId}.json`}
-        >
-          Download diagnostics
-        </a>{" "}
-        (settings, limits and this table; no prompts, files or secrets).
+        <button className="link small" onClick={() => exportFor(wsId)}>
+          Export diagnostics
+        </button>{" "}
+        (Settings → Export: you choose what goes in).
       </p>
       <div className="calls-wrap">
         <table className="calls">
@@ -486,12 +489,9 @@ function ClaudeInspector({ d, wsId }: { d: any; wsId: string }) {
       <p className="muted small">
         One row per Claude Code run (a turn can include many model calls and
         tools). Tokens are as Claude Code reports them.{" "}
-        <a
-          href={`/api/workspaces/${wsId}/diagnostics`}
-          download={`kodokuru-diagnostics-${wsId}.json`}
-        >
-          Download diagnostics
-        </a>
+        <button className="link small" onClick={() => exportFor(wsId)}>
+          Export diagnostics
+        </button>
       </p>
       <div className="calls-wrap">
         <table className="calls">

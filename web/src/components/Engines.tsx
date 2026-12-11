@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import { confirmDialog } from "./Dialog";
 import type { EngineHealth } from "../types";
 
 /** An engine as stored in engines.toml (only the fields the UI uses). */
@@ -220,10 +221,14 @@ export function Engines({ health }: { health: EngineHealth[] }) {
                 )}
                 <button
                   className="link danger small"
-                  onClick={() =>
-                    confirm(
-                      `Remove engine “${e.id}”? Workspaces using it fall back to the default.`,
-                    ) && act(() => api.del(`/engines/entry/${e.id}`))
+                  onClick={async () =>
+                    (await confirmDialog({
+                      title: `Remove engine “${e.id}”?`,
+                      message:
+                        "Workspaces that use it fall back to the default engine.",
+                      ok: "Remove",
+                      danger: true,
+                    })) && act(() => api.del(`/engines/entry/${e.id}`))
                   }
                 >
                   Remove
@@ -360,6 +365,40 @@ function EngineForm({
             ? 2
             : 3;
   const showRest = ccStep === 0 || ccStep === 3;
+  // The server's models, fetched once an address (and key) is filled in.
+  const [models, setModels] = useState<{
+    state: "idle" | "loading" | "ok" | "error";
+    list: { id: string; context?: number | null }[];
+    error?: string;
+  }>({ state: "idle", list: [] });
+  const [typeModel, setTypeModel] = useState(false);
+  const [modelsTry, setModelsTry] = useState(0);
+  useEffect(() => {
+    if (agentProgram || !/^https?:\/\/[^/]+/.test(url.trim())) {
+      setModels({ state: "idle", list: [] });
+      return;
+    }
+    let gone = false;
+    setModels((m) => ({ ...m, state: "loading" }));
+    const t = window.setTimeout(() => {
+      api
+        .post<{ models: { id: string; context?: number | null }[] }>(
+          "/engines/models",
+          { base_url: url, key: key || null, engine: isNew ? null : id },
+        )
+        .then(
+          (r) => !gone && setModels({ state: "ok", list: r.models }),
+          (e) =>
+            !gone &&
+            setModels({ state: "error", list: [], error: String(e.message) }),
+        );
+    }, 600);
+    return () => {
+      gone = true;
+      window.clearTimeout(t);
+    };
+  }, [url, key, agentProgram, isNew, id, modelsTry]);
+  const listed = models.list.find((m) => m.id === model);
   const pickType = (t: EngineType) => {
     setType(t);
     if (isNew) {
@@ -585,6 +624,34 @@ function EngineForm({
                 onChange={(e) => setModel(e.target.value)}
               />
             </label>
+          ) : models.state === "ok" &&
+            models.list.length > 0 &&
+            !typeModel &&
+            (!model || listed) ? (
+            <label>
+              Model
+              <select value={model} onChange={(e) => setModel(e.target.value)}>
+                <option value="">the server's default</option>
+                {models.list.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.id}
+                    {m.context
+                      ? ` · context ${m.context.toLocaleString()}`
+                      : ""}
+                  </option>
+                ))}
+              </select>
+              <span className="muted small">
+                {models.list.length} model{models.list.length === 1 ? "" : "s"}{" "}
+                on this server.{" "}
+                <button
+                  className="link small"
+                  onClick={() => setTypeModel(true)}
+                >
+                  Type a name instead
+                </button>
+              </span>
+            </label>
           ) : (
             <label>
               Model (empty = the server's default)
@@ -595,6 +662,36 @@ function EngineForm({
                 }
                 onChange={(e) => setModel(e.target.value)}
               />
+              <span className="muted small models-hint">
+                {models.state === "loading" ? (
+                  "Looking up the server's models…"
+                ) : models.state === "error" ? (
+                  <>
+                    {models.error}
+                    {type !== "local" && !key && !hasKey
+                      ? " (enter the API key below first)"
+                      : ""}{" "}
+                    <button
+                      className="link small"
+                      onClick={() => setModelsTry((n) => n + 1)}
+                    >
+                      Try again
+                    </button>
+                  </>
+                ) : models.state === "ok" && models.list.length ? (
+                  <button
+                    className="link small"
+                    onClick={() => setTypeModel(false)}
+                  >
+                    Choose from the server's {models.list.length} model
+                    {models.list.length === 1 ? "" : "s"}
+                  </button>
+                ) : models.state === "ok" ? (
+                  "The server lists no models; type the name."
+                ) : (
+                  "Fill in the server address to choose from its models."
+                )}
+              </span>
             </label>
           )}
           <label>
@@ -881,9 +978,14 @@ export function ClaudeCodePanel({
               <button
                 className="btn small ghost"
                 disabled={busy}
-                onClick={() =>
-                  confirm("Sign Claude Code out on this machine?") &&
-                  run(() => api.post("/claude/logout").then(() => {}))
+                onClick={async () =>
+                  (await confirmDialog({
+                    title: "Sign Claude Code out?",
+                    message:
+                      "Claude engines on this machine stop working until you sign in again.",
+                    ok: "Sign out",
+                    danger: true,
+                  })) && run(() => api.post("/claude/logout").then(() => {}))
                 }
               >
                 Sign out
@@ -1104,9 +1206,14 @@ export function CodexPanel({
               <button
                 className="btn small ghost"
                 disabled={busy}
-                onClick={() =>
-                  confirm("Sign Codex out on this machine?") &&
-                  run(() => api.post("/codex/logout").then(() => {}))
+                onClick={async () =>
+                  (await confirmDialog({
+                    title: "Sign Codex out?",
+                    message:
+                      "ChatGPT engines on this machine stop working until you sign in again.",
+                    ok: "Sign out",
+                    danger: true,
+                  })) && run(() => api.post("/codex/logout").then(() => {}))
                 }
               >
                 Sign out
