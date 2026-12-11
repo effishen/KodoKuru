@@ -182,16 +182,6 @@ impl Runtime {
         tokio::spawn(async move { me.check_health().await });
     }
 
-    /// Forget the master key and pause runs (they resume on unlock).
-    pub async fn lock(&self) {
-        let ws: Vec<_> = self.workspaces.read().await.values().cloned().collect();
-        for w in ws {
-            w.pause_all_for_lock().await;
-        }
-        *self.vault.write().await = None;
-        self.publish(None, Live::Lock { locked: true });
-    }
-
     pub async fn with_vault<T>(&self, f: impl FnOnce(&mut UnlockedVault) -> Result<T>) -> Result<T> {
         let mut g = self.vault.write().await;
         let v = g.as_mut().context("KodoKuru is locked")?;

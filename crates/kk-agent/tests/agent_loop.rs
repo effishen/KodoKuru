@@ -413,11 +413,17 @@ async fn resume_marks_interrupted_tool_calls() {
 
 #[tokio::test]
 async fn locked_runtime_does_not_run() {
+    // As after a restart: the vault exists but nobody has logged in.
     let s = script(vec![text("hello")], vec![]);
-    let (_d, rt) = setup(s.clone(), 1).await;
+    let (d, rt) = setup(s.clone(), 1).await;
+    drop(rt);
+    let home = Home::open(&d.path().join("home2"), &d.path().join("cache2")).unwrap();
+    std::fs::copy(d.path().join("home").join("engines.toml"), home.root.join("engines.toml")).unwrap();
+    UnlockedVault::create(&home.vault_path(), "admin", "password123", KdfParams::TEST).unwrap();
+    let rt = Runtime::new(home).unwrap();
+    assert!(rt.is_locked().await);
     let ws = rt.create_workspace("Locked", "general", "").await.unwrap();
     let main = ws.main_agent().unwrap();
-    rt.lock().await;
     ws.send_user_message("hi").unwrap();
     wait_for(|| ws.store().run_state(&main.id).unwrap() == Some(RunState::Locked)).await;
     assert!(s.log.lock().unwrap().is_empty());

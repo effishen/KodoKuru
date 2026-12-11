@@ -1095,18 +1095,6 @@ function Security({ app }: { app: AppState }) {
             New recovery key
           </button>
           {key && <div className="recovery-key">{key}</div>}
-          <h3>Lock</h3>
-          <p className="muted small">
-            Forget the key in memory and log everyone out. Every agent pauses
-            until an admin logs in again. To leave while agents keep working,
-            use <b>Log out</b> instead.
-          </p>
-          <button
-            className="btn ghost"
-            onClick={() => api.post("/lock").then(() => location.reload())}
-          >
-            Lock now
-          </button>
         </>
       )}
       {msg && <div className="muted">{msg}</div>}

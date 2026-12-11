@@ -65,7 +65,6 @@ pub async fn run(ws: Arc<Workspace>, agent_id: String, ctl: RunCtl) {
                 ws.set_run_state(&agent_id, RunState::Stopped);
                 ws.notice(Some(&agent_id), "info", "Stopped by the user.");
             }
-            StopReason::Lock => ws.set_run_state(&agent_id, RunState::Locked),
             // Leave the state as it was so the run resumes next start.
             StopReason::Shutdown | StopReason::None => {}
         },

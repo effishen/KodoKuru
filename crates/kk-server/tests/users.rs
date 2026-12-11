@@ -38,7 +38,6 @@ async fn admins_see_everything_members_only_their_own() {
     for p in ["/secrets", "/users", "/evals", "/claude", "/codex"] {
         assert_eq!(api.get(&bob, p).await.0, StatusCode::FORBIDDEN, "{p}");
     }
-    assert_eq!(api.post(Some(&bob), "/lock", json!({})).await.0, StatusCode::FORBIDDEN);
     assert_eq!(api.post(Some(&bob), "/users", json!({"name": "eve", "role": "admin", "password": "eve-password"})).await.0, StatusCode::FORBIDDEN);
     assert_eq!(
         api.post(Some(&bob), "/engines/entry", json!({"engine": {"id": "x", "base_url": "http://x/v1"}})).await.0,
@@ -105,15 +104,6 @@ async fn admins_see_everything_members_only_their_own() {
     assert_eq!(api.delete(&root, &format!("/users/{root_id}")).await, StatusCode::BAD_REQUEST);
     assert_eq!(api.put(&root, &format!("/users/{root_id}"), json!({"role": "member"})).await.0, StatusCode::BAD_REQUEST);
 
-    // Lock: members' passwords can't unlock.
-    assert_eq!(api.post(Some(&root), "/lock", json!({})).await.0, StatusCode::OK);
-    assert_eq!(api.login("bob", "reset-by-root").await.0, StatusCode::LOCKED);
-    assert_eq!(api.login("bob", "wrong-password").await.0, StatusCode::UNAUTHORIZED);
-    let (s, root) = api.login("root", "root-password").await;
-    assert_eq!(s, StatusCode::OK);
-    let root = root.unwrap();
-    assert_eq!(api.login("bob", "reset-by-root").await.0, StatusCode::OK);
-
     // Removing a user ends their sessions; their workspaces stay with admins.
     let (_, bob) = api.login("bob", "reset-by-root").await;
     let bob = bob.unwrap();
@@ -143,4 +133,17 @@ async fn member_workspaces_are_confined() {
     let w = rt.workspace(v["id"].as_str().unwrap()).await.unwrap();
     w.update_manifest(|m| m.settings.vm_only = false).unwrap();
     assert!(!w.settings().confined && !w.settings().vm_only);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_restart_only_admins_unlock() {
+    let (d, api, _rt) = start().await;
+    let (_, _, root) = api.post(None, "/setup", json!({"code": "123456", "name": "root", "password": "root-password"})).await;
+    api.post(root.as_ref(), "/users", json!({"name": "bob", "role": "member", "password": "bob-password"})).await;
+    // A second server on the same home, as after a restart: locked.
+    let api = restart(&d).await;
+    assert_eq!(api.login("bob", "bob-password").await.0, StatusCode::LOCKED);
+    assert_eq!(api.login("bob", "wrong-password").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(api.login("root", "root-password").await.0, StatusCode::OK);
+    assert_eq!(api.login("bob", "bob-password").await.0, StatusCode::OK);
 }
