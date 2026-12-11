@@ -137,7 +137,7 @@ async fn setup_cfg(script: Script, engine_cfg: &str) -> (tempfile::TempDir, Arc<
         "default_chat = \"mock\"\n[[engine]]\nid = \"mock\"\nbase_url = \"http://{addr}/v1\"\nmodel = \"m\"\napi_key = \"secret:mock\"\n{engine_cfg}\n"
     ))
     .unwrap();
-    let (mut v, _) = UnlockedVault::create(&home.vault_path(), "password123", KdfParams::TEST).unwrap();
+    let (mut v, _) = UnlockedVault::create(&home.vault_path(), "admin", "password123", KdfParams::TEST).unwrap();
     v.set("mock", "sk-test").unwrap();
     let rt = Runtime::new(home).unwrap();
     rt.unlock(v).await;
@@ -208,7 +208,7 @@ async fn single_agent_checklist_nudge_and_files() {
         vec![],
     );
     let (_d, rt) = setup(s.clone(), 1).await;
-    let ws = rt.create_workspace("Test", "general").await.unwrap();
+    let ws = rt.create_workspace("Test", "general", "").await.unwrap();
     let main = ws.main_agent().unwrap();
     assert_eq!(main.name, "KodoKuru");
     ws.send_user_message("write hello.txt").unwrap();
@@ -242,7 +242,7 @@ async fn skills_load_on_demand_and_unlock_tools() {
         vec![],
     );
     let (_d, rt) = setup(s.clone(), 1).await;
-    let ws = rt.create_workspace("Skills", "general").await.unwrap();
+    let ws = rt.create_workspace("Skills", "general", "").await.unwrap();
     let main = ws.main_agent().unwrap();
     ws.send_user_message("set up a vm").unwrap();
     wait_idle(&ws, &main.id, 1).await;
@@ -284,7 +284,7 @@ async fn delegations_run_in_parallel_and_return_results() {
         vec![],
     );
     let (_d, rt) = setup(s.clone(), 2).await;
-    let ws = rt.create_workspace("Parallel", "general").await.unwrap();
+    let ws = rt.create_workspace("Parallel", "general", "").await.unwrap();
     let main = ws.main_agent().unwrap();
     ws.send_user_message("do both parts").unwrap();
     wait_idle(&ws, &main.id, 1).await;
@@ -332,7 +332,7 @@ async fn reviewer_failure_sends_agent_back_to_work() {
         vec![text("Checked add.py.\nVERDICT: FAIL\n- no tests were written"), text("Tests exist now.\nVERDICT: PASS")],
     );
     let (_d, rt) = setup(s.clone(), 1).await;
-    let ws = rt.create_workspace("Reviewed", "general").await.unwrap();
+    let ws = rt.create_workspace("Reviewed", "general", "").await.unwrap();
     ws.update_manifest(|m| m.settings.verification = Verification::Reviewer).unwrap();
     let main = ws.main_agent().unwrap();
     ws.send_user_message("write add() with tests").unwrap();
@@ -378,7 +378,7 @@ async fn saving_a_skill_waits_for_approval() {
         vec![],
     );
     let (_d, rt) = setup(s.clone(), 1).await;
-    let ws = rt.create_workspace("Skillful", "general").await.unwrap();
+    let ws = rt.create_workspace("Skillful", "general", "").await.unwrap();
     let main = ws.main_agent().unwrap();
     ws.send_user_message("make a release skill").unwrap();
     wait_for(|| !ws.pending_approvals().is_empty()).await;
@@ -396,7 +396,7 @@ async fn saving_a_skill_waits_for_approval() {
 async fn resume_marks_interrupted_tool_calls() {
     let s = script(vec![text("Checked state; resuming is fine.")], vec![]);
     let (_d, rt) = setup(s.clone(), 1).await;
-    let ws = rt.create_workspace("Resume", "general").await.unwrap();
+    let ws = rt.create_workspace("Resume", "general", "").await.unwrap();
     let main = ws.main_agent().unwrap();
     ws.emit(Some(&main.id), EventKind::Message { to: main.id.clone(), from: Sender::User, text: "go".into(), kind: MessageKind::Chat }).unwrap();
     ws.emit(Some(&main.id), EventKind::Assistant {
@@ -415,7 +415,7 @@ async fn resume_marks_interrupted_tool_calls() {
 async fn locked_runtime_does_not_run() {
     let s = script(vec![text("hello")], vec![]);
     let (_d, rt) = setup(s.clone(), 1).await;
-    let ws = rt.create_workspace("Locked", "general").await.unwrap();
+    let ws = rt.create_workspace("Locked", "general", "").await.unwrap();
     let main = ws.main_agent().unwrap();
     rt.lock().await;
     ws.send_user_message("hi").unwrap();
@@ -530,7 +530,7 @@ async fn proposed_vms_are_approved_edited_created_and_used() {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(bin.join("limactl"), std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    let ws = rt.create_workspace("VMs", "software-dev").await.unwrap();
+    let ws = rt.create_workspace("VMs", "software-dev", "").await.unwrap();
     assert!(ws.settings().vm_only, "workspaces are VM-only by default");
     assert!(ws.env_recipes().unwrap().is_empty(), "templates don't predefine VMs any more");
     let main = ws.main_agent().unwrap();
@@ -599,7 +599,7 @@ async fn inputs_are_read_only_and_vm_budget_is_enforced() {
         vec![],
     );
     let (_d, rt) = setup(s, 1).await;
-    let ws = rt.create_workspace("Inputs", "reverse-engineering").await.unwrap();
+    let ws = rt.create_workspace("Inputs", "reverse-engineering", "").await.unwrap();
     std::fs::write(ws.inputs_dir().join("sample.bin.txt"), "MAGIC 1234").unwrap();
     let main = ws.main_agent().unwrap();
     ws.send_user_message("look at the sample").unwrap();
@@ -635,7 +635,7 @@ async fn cut_off_replies_never_run_partial_tool_calls() {
         vec![],
     );
     let (_d, rt) = setup(s.clone(), 1).await;
-    let ws = rt.create_workspace("Cut", "general").await.unwrap();
+    let ws = rt.create_workspace("Cut", "general", "").await.unwrap();
     ws.update_manifest(|m| m.settings.verification = Verification::Off).unwrap();
     let main = ws.main_agent().unwrap();
     ws.send_user_message("write big.txt").unwrap();
@@ -662,7 +662,7 @@ async fn cut_off_replies_never_run_partial_tool_calls() {
 async fn repeated_cut_offs_pause_instead_of_finishing() {
     let s = script(vec![cut_text("The answer is"), cut_text(" still going"), text("never reached")], vec![]);
     let (_d, rt) = setup(s, 1).await;
-    let ws = rt.create_workspace("Cut2", "general").await.unwrap();
+    let ws = rt.create_workspace("Cut2", "general", "").await.unwrap();
     ws.update_manifest(|m| m.settings.max_continuations = 1).unwrap();
     let main = ws.main_agent().unwrap();
     ws.send_user_message("explain").unwrap();
@@ -686,7 +686,7 @@ async fn large_files_and_long_outputs_are_fully_reachable() {
         vec![],
     );
     let (_d, rt) = setup(s, 1).await;
-    let ws = rt.create_workspace("Big", "general").await.unwrap();
+    let ws = rt.create_workspace("Big", "general", "").await.unwrap();
     ws.update_manifest(|m| {
         m.settings.verification = Verification::Off;
         m.settings.tool_output_limit = 4000;
@@ -726,7 +726,7 @@ async fn compaction_keeps_requirements_and_originals() {
     main.push(text("Done."));
     let s = script(main, vec![]);
     let (_d, rt) = setup_cfg(s.clone(), "context_window = 16384\nmax_output_tokens = 1024").await;
-    let ws = rt.create_workspace("Compact", "general").await.unwrap();
+    let ws = rt.create_workspace("Compact", "general", "").await.unwrap();
     ws.update_manifest(|m| m.settings.verification = Verification::Off).unwrap();
     let main_agent = ws.main_agent().unwrap();
     ws.send_user_message("REQ-ALPHA: every part file must be exactly 3000 bytes of y. Do not use tabs.").unwrap();
@@ -768,7 +768,7 @@ async fn engine_settings_survive_the_agent_loop() {
         "temperature = 0.6\nreasoning_effort = \"high\"\nmax_output_tokens = 3000\ncontext_window = 65536\n[engine.extra]\ntop_k = 20\nchat_template_kwargs = { enable_thinking = true }",
     )
     .await;
-    let ws = rt.create_workspace("Fidelity", "general").await.unwrap();
+    let ws = rt.create_workspace("Fidelity", "general", "").await.unwrap();
     let main = ws.main_agent().unwrap();
     ws.send_user_message("hi").unwrap();
     wait_idle(&ws, &main.id, 1).await;
@@ -812,7 +812,7 @@ async fn plan_first_blocks_changes_until_the_plan_is_approved() {
         vec![],
     );
     let (_d, rt) = setup(s.clone(), 1).await;
-    let ws = rt.create_workspace("Plan", "general").await.unwrap();
+    let ws = rt.create_workspace("Plan", "general", "").await.unwrap();
     ws.update_manifest(|m| {
         m.settings.approval_mode = ApprovalMode::PlanFirst;
         m.settings.verification = Verification::Off;
@@ -846,7 +846,7 @@ async fn plan_first_blocks_changes_until_the_plan_is_approved() {
 async fn reviewers_are_read_only_by_construction() {
     let s = script(vec![], vec![]);
     let (_d, rt) = setup(s, 1).await;
-    let ws = rt.create_workspace("RO", "general").await.unwrap();
+    let ws = rt.create_workspace("RO", "general", "").await.unwrap();
     let main = ws.main_agent().unwrap();
     let reviewer = ws.create_helper_with(&main, "Independent review", Some("review".into()), None, true).unwrap();
     assert!(ws.restriction(&reviewer).unwrap().is_some());
@@ -881,7 +881,7 @@ async fn verification_never_fails_open() {
         vec![text("VERDICT: FAIL\n- a.txt is wrong"), text("VERDICT: FAIL\n- still wrong")],
     );
     let (_d, rt) = setup(s, 1).await;
-    let ws = rt.create_workspace("V1", "general").await.unwrap();
+    let ws = rt.create_workspace("V1", "general", "").await.unwrap();
     ws.update_manifest(|m| m.settings.verification = Verification::Reviewer).unwrap();
     let main = ws.main_agent().unwrap();
     ws.send_user_message("write a.txt").unwrap();
@@ -894,7 +894,7 @@ async fn verification_never_fails_open() {
     // 2. Unclear verdict: INCONCLUSIVE, not a pass.
     let s = script(vec![tool_call("write_file", json!({"path": "b.txt", "content": "1"})), text("Done.")], vec![text("Looks reasonable overall.")]);
     let (_d2, rt) = setup(s, 1).await;
-    let ws = rt.create_workspace("V2", "general").await.unwrap();
+    let ws = rt.create_workspace("V2", "general", "").await.unwrap();
     ws.update_manifest(|m| m.settings.verification = Verification::Reviewer).unwrap();
     let main = ws.main_agent().unwrap();
     ws.send_user_message("write b.txt").unwrap();
@@ -904,7 +904,7 @@ async fn verification_never_fails_open() {
     // 3. Reviewer cannot run (missing skill): UNAVAILABLE.
     let s = script(vec![tool_call("write_file", json!({"path": "c.txt", "content": "1"})), text("Done.")], vec![]);
     let (_d3, rt) = setup(s, 1).await;
-    let ws = rt.create_workspace("V3", "general").await.unwrap();
+    let ws = rt.create_workspace("V3", "general", "").await.unwrap();
     ws.update_manifest(|m| {
         m.settings.verification = Verification::Reviewer;
         m.settings.reviewer_skill = "no-such-skill".into();
@@ -920,7 +920,7 @@ async fn verification_never_fails_open() {
     // 4. Explicit PASS: the only verified outcome.
     let s = script(vec![tool_call("write_file", json!({"path": "d.txt", "content": "1"})), text("Done.")], vec![text("Checked d.txt.\nVERDICT: PASS")]);
     let (_d4, rt) = setup(s, 1).await;
-    let ws = rt.create_workspace("V4", "general").await.unwrap();
+    let ws = rt.create_workspace("V4", "general", "").await.unwrap();
     ws.update_manifest(|m| m.settings.verification = Verification::Reviewer).unwrap();
     let main = ws.main_agent().unwrap();
     ws.send_user_message("write d.txt").unwrap();
@@ -941,7 +941,7 @@ async fn rewind_restores_files_and_conversation_and_can_be_undone() {
         vec![],
     );
     let (_d, rt) = setup(s.clone(), 1).await;
-    let ws = rt.create_workspace("Rewind", "general").await.unwrap();
+    let ws = rt.create_workspace("Rewind", "general", "").await.unwrap();
     ws.update_manifest(|m| m.settings.verification = Verification::Off).unwrap();
     std::fs::write(ws.files_dir().join("app.txt"), "v1 (good)").unwrap();
     let main = ws.main_agent().unwrap();
@@ -984,7 +984,7 @@ async fn ledger_survives_compaction_and_reaches_reviewers() {
         vec![text("Checked.\nVERDICT: PASS")],
     );
     let (_d, rt) = setup(s.clone(), 1).await;
-    let ws = rt.create_workspace("Ledger", "general").await.unwrap();
+    let ws = rt.create_workspace("Ledger", "general", "").await.unwrap();
     ws.update_manifest(|m| m.settings.verification = Verification::Reviewer).unwrap();
     let main = ws.main_agent().unwrap();
     ws.send_user_message("write x.txt; output must be utf-8").unwrap();

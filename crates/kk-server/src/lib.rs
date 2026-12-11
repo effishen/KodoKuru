@@ -2,7 +2,7 @@
 //! embedded web UI.
 
 mod api;
-mod auth;
+pub mod auth;
 pub mod activity;
 pub mod tls;
 
@@ -15,6 +15,7 @@ use axum::routing::{get, post, put};
 use axum::Router;
 use kk_agent::Runtime;
 use std::net::SocketAddr;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 pub use auth::Sessions;
@@ -50,6 +51,9 @@ pub fn router(state: AppState) -> Router {
         .route("/lock", post(lock))
         .route("/password", post(change_password))
         .route("/recovery-key", post(rotate_recovery))
+        .route("/users", get(list_users).post(add_user))
+        .route("/users/{id}", put(update_user).delete(delete_user))
+        .route("/workspaces/{id}/owner", put(set_owner))
         .route("/engines", get(get_engines).put(put_engines))
         .route("/engines/check", post(check_engines))
         .route("/engines/entry", post(upsert_engine))
@@ -128,9 +132,9 @@ async fn static_handler(uri: Uri) -> Response {
 }
 
 async fn ws_handler(State(st): State<AppState>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
-    if st.sessions.check(&headers).is_none() {
+    let Some((token, uid)) = st.sessions.check(&headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
-    }
+    };
     // Refuse cross-site WebSocket connections.
     if let (Some(origin), Some(host)) = (headers.get(header::ORIGIN), headers.get(header::HOST)) {
         let o = origin.to_str().unwrap_or("");
@@ -139,12 +143,50 @@ async fn ws_handler(State(st): State<AppState>, headers: HeaderMap, ws: WebSocke
             return StatusCode::FORBIDDEN.into_response();
         }
     }
-    ws.on_upgrade(move |socket| live(socket, st))
+    ws.on_upgrade(move |socket| live(socket, st, token, uid))
 }
 
-async fn live(mut socket: WebSocket, st: AppState) {
+/// Whether a live message may go to this user: admins get everything;
+/// members get their own workspaces' messages and the global ones that
+/// aren't admin business. The role is looked up per message, so a change
+/// applies at once.
+async fn visible(st: &AppState, uid: &str, owners: &mut HashMap<String, String>, m: &kk_agent::LiveMsg) -> Option<serde_json::Value> {
+    let user = st.rt.user(uid)?;
+    let mut v = serde_json::to_value(m).ok()?;
+    if user.is_admin() {
+        return Some(v);
+    }
+    match &m.workspace_id {
+        Some(id) => {
+            if !owners.contains_key(id) {
+                let owner = st.rt.workspace(id).await.map(|w| w.owner()).unwrap_or_default();
+                owners.insert(id.clone(), owner);
+            }
+            (owners[id] == uid).then_some(v)
+        }
+        None => match &m.body {
+            kk_agent::Live::Eval { .. } => None,
+            kk_agent::Live::EngineHealth { health } => {
+                let shared: Vec<String> = st.rt.engines().await.engines.into_iter().filter(|e| e.shared).map(|e| e.id).collect();
+                let h: Vec<_> = health.iter().filter(|h| shared.contains(&h.id)).collect();
+                v["health"] = serde_json::to_value(h).ok()?;
+                Some(v)
+            }
+            _ => Some(v),
+        },
+    }
+}
+
+async fn live(mut socket: WebSocket, st: AppState, token: String, uid: String) {
     let mut rx = st.rt.live.subscribe();
-    let hello = serde_json::json!({"live": "hello", "locked": st.rt.is_locked().await, "health": st.rt.health().await});
+    let mut owners: HashMap<String, String> = HashMap::new();
+    let is_admin = st.rt.user(&uid).is_some_and(|u| u.is_admin());
+    let mut health = st.rt.health().await;
+    if !is_admin {
+        let shared: Vec<String> = st.rt.engines().await.engines.into_iter().filter(|e| e.shared).map(|e| e.id).collect();
+        health.retain(|h| shared.contains(&h.id));
+    }
+    let hello = serde_json::json!({"live": "hello", "locked": st.rt.is_locked().await, "health": health});
     if socket.send(Message::Text(hello.to_string().into())).await.is_err() {
         return;
     }
@@ -152,8 +194,11 @@ async fn live(mut socket: WebSocket, st: AppState) {
         tokio::select! {
             msg = rx.recv() => match msg {
                 Ok(m) => {
-                    let Ok(text) = serde_json::to_string(&m) else { continue };
-                    if socket.send(Message::Text(text.into())).await.is_err() { break; }
+                    // The session may have ended (logout, removed user, lock).
+                    if st.sessions.peek(&token).is_none() { break; }
+                    if matches!(m.body, kk_agent::Live::WorkspacesChanged) { owners.clear(); }
+                    let Some(v) = visible(&st, &uid, &mut owners, &m).await else { continue };
+                    if socket.send(Message::Text(v.to_string().into())).await.is_err() { break; }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                     // The UI re-fetches events after this.

@@ -57,6 +57,7 @@ impl WorkspaceDir {
             preload: template.preload.clone(),
             workspace_prompt: template.workspace_prompt.clone(),
             settings: template.settings.clone(),
+            owner: String::new(),
         };
         fsutil::write_toml(&root.join("workspace.toml"), &manifest)?;
         for name in &template.skills {

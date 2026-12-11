@@ -53,8 +53,24 @@ function RecoveryKey({ value }: { value: string }) {
   );
 }
 
+const lastName = () => {
+  try {
+    return localStorage.getItem("kk.user") ?? "";
+  } catch {
+    return "";
+  }
+};
+const rememberName = (n: string) => {
+  try {
+    localStorage.setItem("kk.user", n.trim().toLowerCase());
+  } catch {
+    /* storage unavailable */
+  }
+};
+
 export function Setup({ onDone }: { onDone: () => void }) {
   const [code, setCode] = useState("");
+  const [name, setName] = useState("admin");
   const [pw, setPw] = useState("");
   const [pw2, setPw2] = useState("");
   const [busy, setBusy] = useState(false);
@@ -118,8 +134,10 @@ export function Setup({ onDone }: { onDone: () => void }) {
     try {
       const r = await api.post<{ recovery_key: string }>("/setup", {
         code,
+        name,
         password: pw,
       });
+      rememberName(name);
       setRecovery(r.recovery_key);
     } catch (e: any) {
       setErr(e.message);
@@ -131,7 +149,7 @@ export function Setup({ onDone }: { onDone: () => void }) {
   return (
     <Shell
       title="Set up KodoKuru"
-      subtitle="Choose the password that logs you in and decrypts your secrets. Enter the setup code shown in the terminal where you started KodoKuru."
+      subtitle="Create the first admin account. Its password logs you in and decrypts your secrets. Enter the setup code shown in the terminal where you started KodoKuru."
     >
       <form onSubmit={submit} className="form">
         <label>
@@ -141,6 +159,14 @@ export function Setup({ onDone }: { onDone: () => void }) {
             onChange={(e) => setCode(e.target.value)}
             placeholder="0000-0000"
             autoFocus
+          />
+        </label>
+        <label>
+          Your user name (admin)
+          <input
+            value={name}
+            autoComplete="username"
+            onChange={(e) => setName(e.target.value)}
           />
         </label>
         <label>
@@ -164,7 +190,7 @@ export function Setup({ onDone }: { onDone: () => void }) {
         {err && <div className="error">{err}</div>}
         <button
           className="btn primary wide"
-          disabled={busy || !code || pw.length < 8}
+          disabled={busy || !code || !name.trim() || pw.length < 8}
         >
           {busy ? "Creating vault…" : "Create"}
         </button>
@@ -180,6 +206,7 @@ export function Login({
   onDone: () => void;
   locked: boolean;
 }) {
+  const [name, setName] = useState(lastName);
   const [pw, setPw] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -193,8 +220,13 @@ export function Login({
     setErr(null);
     try {
       if (recover)
-        await api.post("/recover", { recovery_key: key, new_password: npw });
-      else await api.post("/login", { password: pw });
+        await api.post("/recover", {
+          name,
+          recovery_key: key,
+          new_password: npw,
+        });
+      else await api.post("/login", { name, password: pw });
+      rememberName(name);
       onDone();
     } catch (e: any) {
       setErr(e.message);
@@ -207,9 +239,17 @@ export function Login({
     return (
       <Shell
         title="Recover access"
-        subtitle="Enter your recovery key and choose a new password."
+        subtitle="The recovery key sets a new password for an admin. Members who forget theirs: ask an admin to reset it."
       >
         <form onSubmit={submit} className="form">
+          <label>
+            Admin user name
+            <input
+              value={name}
+              autoComplete="username"
+              onChange={(e) => setName(e.target.value)}
+            />
+          </label>
           <label>
             Recovery key
             <input
@@ -231,7 +271,7 @@ export function Login({
           {err && <div className="error">{err}</div>}
           <button
             className="btn primary wide"
-            disabled={busy || !key || npw.length < 8}
+            disabled={busy || !name.trim() || !key || npw.length < 8}
           >
             {busy ? "Unlocking…" : "Recover"}
           </button>
@@ -252,26 +292,39 @@ export function Login({
       title={locked ? "Unlock KodoKuru" : "Log in"}
       subtitle={
         locked
-          ? "Your password decrypts the vault. Queued agent work resumes once unlocked."
+          ? "KodoKuru was restarted. An admin's password unlocks it; then everyone can log in and queued agent work resumes."
           : undefined
       }
     >
       <form onSubmit={submit} className="form">
         <label>
+          User name
+          <input
+            value={name}
+            autoComplete="username"
+            autoFocus={!name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
+        <label>
           Password
           <input
             type="password"
             value={pw}
+            autoComplete="current-password"
             onChange={(e) => setPw(e.target.value)}
-            autoFocus
+            autoFocus={!!name}
           />
         </label>
         {err && <div className="error">{err}</div>}
-        <button className="btn primary wide" disabled={busy || !pw}>
+        <button
+          className="btn primary wide"
+          disabled={busy || !name.trim() || !pw}
+        >
           {busy ? "Unlocking…" : locked ? "Unlock" : "Log in"}
         </button>
         <button type="button" className="link" onClick={() => setRecover(true)}>
-          Forgot password? Use your recovery key
+          Forgot an admin password? Use the recovery key
         </button>
       </form>
     </Shell>

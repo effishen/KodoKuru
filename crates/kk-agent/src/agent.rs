@@ -233,7 +233,9 @@ async fn prepare(
     let ws = &tctx.ws;
     let agent = &tctx.agent;
     let settings = ws.settings();
-    let manifest = ws.manifest();
+    // The prompt describes the settings in force (a member's workspace is
+    // confined whatever its stored settings say).
+    let manifest = WorkspaceManifest { settings: settings.clone(), ..ws.manifest() };
     let envs = ws.env_recipes().unwrap_or_default();
     let catalog = ws.skills().unwrap_or_default();
     let text_mode = engine.tool_call_mode == ToolCallMode::Text;
@@ -759,7 +761,7 @@ fn record_call(ws: &Workspace, agent_id: &str, engine: &EngineConfig, req: &Chat
             tools: req.tools.len() as u32,
             prompt_chars,
             est_prompt_tokens: (prompt_chars * 2 / 7) as u32,
-            context_window: engine.context_window,
+            context_window: engine.limits(ws.rt.backend_context_now(&engine.id)).context_window,
             prompt_tokens: usage.as_ref().and_then(|u| known(u.prompt_tokens)),
             completion_tokens: usage.as_ref().and_then(|u| known(u.completion_tokens)),
             finish_reason,

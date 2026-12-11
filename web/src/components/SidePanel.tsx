@@ -213,7 +213,16 @@ function fmtSize(n: number) {
   return `${n} B`;
 }
 
-export function SkillsPanel({ wsId, version }: { wsId: string; version: number }) {
+export function SkillsPanel({
+  wsId,
+  version,
+  canPromote = true,
+}: {
+  wsId: string;
+  version: number;
+  /** Saving to the shared library is for admins. */
+  canPromote?: boolean;
+}) {
   const [skills, setSkills] = useState<SkillReport[]>([]);
   const [available, setAvailable] = useState<{ name: string; description: string }[]>([]);
   const [open, setOpen] = useState<string | null>(null);
@@ -259,7 +268,7 @@ export function SkillsPanel({ wsId, version }: { wsId: string; version: number }
               </div>
               <pre className="skill-body">{r.skill.body}</pre>
               <div className="env-actions">
-                {(r.flags.includes("only in this workspace") || r.flags.includes("differs from library")) && (
+                {canPromote && (r.flags.includes("only in this workspace") || r.flags.includes("differs from library")) && (
                   <>
                     {r.evals > 0 && (
                       <button

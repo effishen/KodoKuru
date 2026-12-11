@@ -846,6 +846,17 @@ mod tests {
         assert!(!l.notes.is_empty());
         let l = e.limits(Some(131072));
         assert_eq!(l.context_window, 65536, "a larger backend context does not override the user's setting");
+        // Nothing configured: the server's size, however large.
+        let e: EngineConfig = toml::from_str("id = \"t\"\nbase_url = \"http://x/v1\"\n").unwrap();
+        let l = e.limits(Some(1_048_576));
+        assert_eq!((l.context_window, l.context_source.as_str()), (1_048_576, "backend"));
+        let l = e.limits(None);
+        assert_eq!((l.context_window, l.context_source.as_str()), (kk_core::FALLBACK_CONTEXT, "fallback"));
+        assert!(!l.notes.is_empty());
+        // A configured million-token context is used as is.
+        let e: EngineConfig = toml::from_str("id = \"t\"\nbase_url = \"http://x/v1\"\ncontext_window = 1048576\n").unwrap();
+        e.validate().unwrap();
+        assert_eq!(e.limits(None).context_window, 1_048_576);
     }
 
     #[test]

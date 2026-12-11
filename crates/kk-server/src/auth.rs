@@ -1,5 +1,6 @@
-//! Browser sessions. Single user: the vault password is the login.
-//! Sessions live in memory; after a restart the first login also unlocks.
+//! Browser sessions. Each session belongs to one user account (see
+//! `kk_home::vault`). Sessions live in memory; after a restart the first
+//! admin login also unlocks.
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
@@ -10,12 +11,18 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::AppState;
+use kk_home::vault::UserInfo;
 
 pub const COOKIE: &str = "kk_session";
 const SESSION_IDLE: Duration = Duration::from_secs(30 * 24 * 3600);
 
+struct Session {
+    user: String,
+    last: Instant,
+}
+
 pub struct Sessions {
-    map: Mutex<HashMap<String, Instant>>,
+    map: Mutex<HashMap<String, Session>>,
     setup_code: Mutex<Option<String>>,
     failures: Mutex<(u32, Option<Instant>)>,
 }
@@ -25,21 +32,23 @@ impl Sessions {
         Self { map: Default::default(), setup_code: Mutex::new(setup_code), failures: Mutex::new((0, None)) }
     }
 
-    pub fn create(&self) -> String {
+    /// A new session for a user id; returns the token.
+    pub fn create(&self, user: &str) -> String {
         let mut b = [0u8; 32];
         rand::thread_rng().fill_bytes(&mut b);
         let t = hex::encode(b);
-        self.map.lock().unwrap().insert(t.clone(), Instant::now());
+        self.map.lock().unwrap().insert(t.clone(), Session { user: user.to_string(), last: Instant::now() });
         t
     }
 
-    pub fn check(&self, headers: &HeaderMap) -> Option<String> {
+    /// The session's token and user id.
+    pub fn check(&self, headers: &HeaderMap) -> Option<(String, String)> {
         let token = cookie(headers, COOKIE)?;
         let mut m = self.map.lock().unwrap();
         match m.get_mut(&token) {
-            Some(last) if last.elapsed() < SESSION_IDLE => {
-                *last = Instant::now();
-                Some(token)
+            Some(s) if s.last.elapsed() < SESSION_IDLE => {
+                s.last = Instant::now();
+                Some((token, s.user.clone()))
             }
             Some(_) => {
                 m.remove(&token);
@@ -49,12 +58,22 @@ impl Sessions {
         }
     }
 
+    /// The user of a live session, without refreshing it.
+    pub fn peek(&self, token: &str) -> Option<String> {
+        self.map.lock().unwrap().get(token).filter(|s| s.last.elapsed() < SESSION_IDLE).map(|s| s.user.clone())
+    }
+
     pub fn remove(&self, token: &str) {
         self.map.lock().unwrap().remove(token);
     }
 
     pub fn clear(&self) {
         self.map.lock().unwrap().clear();
+    }
+
+    /// End every session of one user (removed, or password reset).
+    pub fn clear_user(&self, user: &str, except: Option<&str>) {
+        self.map.lock().unwrap().retain(|t, s| s.user != user || Some(t.as_str()) == except);
     }
 
     /// Consume the setup code; constant-time compare.
@@ -118,17 +137,43 @@ pub fn clear_cookie(secure: bool) -> String {
 /// `X-KodoKuru: 1`, which cross-site forms cannot send (CSRF protection).
 pub struct Authed {
     pub token: String,
+    pub user: UserInfo,
+}
+
+impl Authed {
+    /// May this user see and act in a workspace? Admins: every one.
+    /// Members: only their own.
+    pub fn can_access(&self, owner: &str) -> bool {
+        self.user.is_admin() || (!owner.is_empty() && owner == self.user.id)
+    }
 }
 
 impl FromRequestParts<AppState> for Authed {
     type Rejection = (StatusCode, &'static str);
 
     async fn from_request_parts(parts: &mut Parts, st: &AppState) -> Result<Self, Self::Rejection> {
-        let token = st.sessions.check(&parts.headers).ok_or((StatusCode::UNAUTHORIZED, "log in first"))?;
+        let (token, uid) = st.sessions.check(&parts.headers).ok_or((StatusCode::UNAUTHORIZED, "log in first"))?;
         if parts.method != Method::GET && parts.headers.get("x-kodokuru").is_none() {
             return Err((StatusCode::FORBIDDEN, "missing X-KodoKuru header"));
         }
-        Ok(Authed { token })
+        // The account may have been removed since this session began.
+        let user = st.rt.user(&uid).ok_or((StatusCode::UNAUTHORIZED, "log in first"))?;
+        Ok(Authed { token, user })
+    }
+}
+
+/// Extractor: a logged-in admin.
+pub struct Admin(pub Authed);
+
+impl FromRequestParts<AppState> for Admin {
+    type Rejection = (StatusCode, &'static str);
+
+    async fn from_request_parts(parts: &mut Parts, st: &AppState) -> Result<Self, Self::Rejection> {
+        let a = Authed::from_request_parts(parts, st).await?;
+        if !a.user.is_admin() {
+            return Err((StatusCode::FORBIDDEN, "only admins can do this"));
+        }
+        Ok(Admin(a))
     }
 }
 

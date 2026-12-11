@@ -80,7 +80,10 @@ pub struct EngineConfig {
     /// `secret:<name>` reference into the vault, `env:<VAR>`, or empty.
     #[serde(default)]
     pub api_key: String,
-    #[serde(default = "default_context_window")]
+    /// Context size in tokens. 0 (unset) means what the server reports, or
+    /// 32768 if it reports nothing. When set and the server reports less,
+    /// the server's value wins.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub context_window: u32,
     #[serde(default = "default_max_output")]
     pub max_output_tokens: u32,
@@ -94,6 +97,10 @@ pub struct EngineConfig {
     pub reasoning_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
+    /// Members (users who aren't admins) may use this engine in their
+    /// workspaces. Admins can use every engine.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
     /// Free text the lead agent reads when choosing engines.
     #[serde(default)]
     pub notes: String,
@@ -174,7 +181,7 @@ pub const RESERVED_EXTRA: &[(&str, &str)] = &[
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct EngineLimits {
     pub context_window: u32,
-    /// `configured` or `backend` (the server reported a smaller context).
+    /// `configured`, `backend` (what the server reports) or `fallback`.
     pub context_source: String,
     pub max_output_tokens: u32,
     pub headroom_tokens: u32,
@@ -217,13 +224,20 @@ impl EngineConfig {
             "engine `{}`: context_headroom must be between 0 and 0.5",
             self.id
         );
-        anyhow::ensure!(self.context_window >= 2048, "engine `{}`: context_window must be at least 2048", self.id);
         anyhow::ensure!(
-            self.max_output_tokens >= 256 && self.max_output_tokens <= self.context_window.saturating_sub(1024),
-            "engine `{}`: max_output_tokens must be between 256 and context_window - 1024 ({})",
-            self.id,
-            self.context_window.saturating_sub(1024)
+            self.context_window == 0 || self.context_window >= 2048,
+            "engine `{}`: context_window must be at least 2048 (or left out to use what the server reports)",
+            self.id
         );
+        anyhow::ensure!(self.max_output_tokens >= 256, "engine `{}`: max_output_tokens must be at least 256", self.id);
+        if self.context_window > 0 {
+            anyhow::ensure!(
+                self.max_output_tokens <= self.context_window.saturating_sub(1024),
+                "engine `{}`: max_output_tokens must be at most context_window - 1024 ({})",
+                self.id,
+                self.context_window.saturating_sub(1024)
+            );
+        }
         anyhow::ensure!(
             self.connect_timeout_secs > 0 && self.first_token_timeout_secs > 0 && self.idle_timeout_secs > 0,
             "engine `{}`: timeouts must be positive",
@@ -234,17 +248,24 @@ impl EngineConfig {
     }
 
     /// Effective limits, given the context size the backend reports (if any).
+    /// A configured size wins unless the server reports a smaller one; with
+    /// none configured, the server's size is used, else [`FALLBACK_CONTEXT`].
     pub fn limits(&self, backend_context: Option<u32>) -> EngineLimits {
         let mut notes = Vec::new();
-        let (context, source) = match backend_context {
-            Some(b) if b > 0 && b < self.context_window => {
+        let backend = backend_context.filter(|b| *b > 0);
+        let (context, source) = match (self.context_window, backend) {
+            (0, Some(b)) => (b, "backend"),
+            (0, None) => {
                 notes.push(format!(
-                    "The server reports a {b}-token context, smaller than the configured {}; using {b}.",
-                    self.context_window
+                    "No context size is set and the server didn't report one; assuming {FALLBACK_CONTEXT}. Set it in the engine's settings."
                 ));
+                (FALLBACK_CONTEXT, "fallback")
+            }
+            (c, Some(b)) if b < c => {
+                notes.push(format!("The server reports a {b}-token context, smaller than the configured {c}; using {b}."));
                 (b, "backend")
             }
-            _ => (self.context_window, "configured"),
+            (c, _) => (c, "configured"),
         };
         let mut output = self.max_output_tokens;
         if output > context.saturating_sub(1024) {
@@ -267,8 +288,11 @@ impl EngineConfig {
     }
 }
 
-fn default_context_window() -> u32 {
-    32_768
+/// Context size assumed when none is configured and the server reports none.
+pub const FALLBACK_CONTEXT: u32 = 32_768;
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
 }
 fn default_headroom() -> f32 {
     0.05
@@ -438,6 +462,11 @@ pub struct WorkspaceSettings {
     /// Engine ids the agent may use. Empty means all.
     #[serde(default)]
     pub allowed_engines: Vec<String>,
+    /// Set at run time, never stored: the workspace belongs to a member, so
+    /// only engines shared with members may be used, and commands run only
+    /// in VMs (the host is shared with other users).
+    #[serde(skip)]
+    pub confined: bool,
     #[serde(default = "default_max_steps")]
     pub max_steps_per_run: u32,
     /// Helpers that may run at once (also bounded by engine capacity).
@@ -569,8 +598,8 @@ impl Default for WorkspaceSettings {
 }
 
 impl WorkspaceSettings {
-    pub fn engine_allowed(&self, id: &str) -> bool {
-        self.allowed_engines.is_empty() || self.allowed_engines.iter().any(|e| e == id)
+    pub fn engine_allowed(&self, e: &EngineConfig) -> bool {
+        (self.allowed_engines.is_empty() || self.allowed_engines.iter().any(|id| *id == e.id)) && (!self.confined || e.shared)
     }
 }
 
@@ -590,6 +619,11 @@ pub struct WorkspaceManifest {
     pub workspace_prompt: String,
     #[serde(default)]
     pub settings: WorkspaceSettings,
+    /// Id of the user the workspace belongs to. Empty, or a user this
+    /// KodoKuru doesn't know (a workspace copied from elsewhere): only
+    /// admins see it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub owner: String,
 }
 
 // ----------------------------------------------------------- environments
@@ -757,6 +791,11 @@ mod tests {
         assert_eq!(s.verification, Verification::SelfCheck);
         assert_eq!(s.paid_engine_policy, Policy::Ask);
         assert_eq!(s.reviewer_skill, "review");
-        assert!(s.engine_allowed("anything"));
+        let e: EngineConfig = toml::from_str("id = \"anything\"\nbase_url = \"http://x/v1\"").unwrap();
+        assert!(s.engine_allowed(&e));
+        // A member's workspace may use only shared engines.
+        let confined = WorkspaceSettings { confined: true, ..WorkspaceSettings::default() };
+        assert!(!confined.engine_allowed(&e));
+        assert!(confined.engine_allowed(&EngineConfig { shared: true, ..e }));
     }
 }

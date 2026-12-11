@@ -2170,3 +2170,52 @@ ol.steps li.done .step-n {
   color: var(--ok, var(--accent));
   border-color: transparent;
 }
+
+/* ---- Users and ownership ---- */
+.note {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bubble);
+  border: 1px solid var(--border);
+}
+.user-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.user-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.user-card .row-actions {
+  margin-top: 6px;
+}
+.role-choice {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.pill.accent {
+  background: var(--accent);
+  color: #fff;
+}
+.side-foot .me {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  color: var(--muted);
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.owner-pill {
+  margin-left: 8px;
+  vertical-align: middle;
+}
+.ws-group + .ws-group {
+  margin-top: 10px;
+}
