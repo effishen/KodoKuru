@@ -510,7 +510,7 @@ The base image stays cached for the first real VM. The result is stored per mach
   5. rebuilds the web UI and binary when sources changed;
   6. starts it.
 
-  **When it is already running, a plain run changes nothing.** The binary's `start` prints the instance, what is in progress, whether a newer build is waiting, and the two next steps:
+  **When it is already running, a plain run asks before changing anything.** It prints `kodokuru status` (the instance, what is in progress, whether a newer build is waiting), then asks "restart now?" and, only if `git fetch` finds new commits, "update?" (worded "update first?" after a yes to restarting). Both default to no. The answers map onto the flags below and run through the same code; they are also passed on if the update replaces the launcher and it re-executes itself. No to both changes nothing. With no terminal on stdin and stderr, nothing is asked or changed: the binary's `start` prints the report and the flags. The flags:
   - `--update`: pull and build only; the running instance keeps the old program.
   - `--force-restart`: `kodokuru restart`, optionally combined with `--update`.
 
