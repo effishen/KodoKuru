@@ -49,7 +49,6 @@ pub fn router(state: AppState) -> Router {
         .route("/login", post(login))
         .route("/recover", post(recover))
         .route("/logout", post(logout))
-        .route("/lock", post(lock))
         .route("/password", post(change_password))
         .route("/recovery-key", post(rotate_recovery))
         .route("/users", get(list_users).post(add_user))
@@ -207,7 +206,7 @@ async fn live(mut socket: WebSocket, st: AppState, token: String, uid: String) {
         tokio::select! {
             msg = rx.recv() => match msg {
                 Ok(m) => {
-                    // The session may have ended (logout, removed user, lock).
+                    // The session may have ended (logout, removed user).
                     if st.sessions.peek(&token).is_none() { break; }
                     if matches!(m.body, kk_agent::Live::WorkspacesChanged) { owners.clear(); }
                     let Some(v) = visible(&st, &uid, &mut owners, &m).await else { continue };

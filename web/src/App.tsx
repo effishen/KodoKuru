@@ -5,15 +5,7 @@ import { useGlobalLive, useLocalStorage, useWorkspace } from "./hooks";
 import type { AppState, Template, WorkspaceSummary } from "./types";
 import { Login, Setup } from "./components/Auth";
 import { Chat, stateLabel } from "./components/Chat";
-import {
-  Close,
-  Gear,
-  LockIcon,
-  Logo,
-  Panel,
-  Plus,
-  Menu,
-} from "./components/Icons";
+import { Close, Gear, Logo, Panel, Plus, Menu } from "./components/Icons";
 import {
   Board,
   ChecklistView,
@@ -332,15 +324,6 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
             >
               <Gear />
             </button>
-            {isAdmin && (
-              <button
-                className="icon-btn"
-                title="Lock: forget the vault key and pause every agent until an admin logs in again"
-                onClick={() => api.post("/lock").then(() => location.reload())}
-              >
-                <LockIcon />
-              </button>
-            )}
             <span
               className="me small"
               title={me ? `Logged in as ${me.name} (${me.role})` : ""}

@@ -62,12 +62,22 @@ impl Api {
 
 pub async fn start() -> (tempfile::TempDir, Api, Arc<Runtime>) {
     let d = tempfile::tempdir().unwrap();
+    let (api, rt) = serve(&d).await;
+    (d, api, rt)
+}
+
+/// A second server on the same home, as after a restart (locked).
+pub async fn restart(d: &tempfile::TempDir) -> Api {
+    serve(d).await.0
+}
+
+async fn serve(d: &tempfile::TempDir) -> (Api, Arc<Runtime>) {
     let home = Home::open(&d.path().join("home"), &d.path().join("cache")).unwrap();
     let rt = Runtime::new(home).unwrap();
     let state = AppState { rt: rt.clone(), sessions: Arc::new(Sessions::new(Some("123456".into()))), tls: false, evals: Default::default() };
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(l, router(state)).await.unwrap() });
-    (d, Api { base: format!("http://{addr}"), http: reqwest::Client::new() }, rt)
+    (Api { base: format!("http://{addr}"), http: reqwest::Client::new() }, rt)
 }
 

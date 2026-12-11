@@ -71,9 +71,9 @@ The home and workspaces carry a **schema version**. A newer KodoKuru upgrades ol
 - **Member workspaces are confined**, whatever their stored settings say:
   - only engines an admin marked *shared with members* (`shared = true` in `engines.toml`); members don't see other engines, keys or addresses;
   - commands only inside the workspace's own VMs, because the host and its other workspaces belong to everyone;
-  - no saving skills to the shared library, no secrets, engines, evals, users, Lock or VM check.
+  - no saving skills to the shared library, no secrets, engines, evals, users or VM check.
   A Claude subscription engine shouldn't be shared: the plan is for one person.
-- **Locked at start.** After a (re)start the engine is locked. The first admin login decrypts the master key in memory, and queued agent work resumes. **Log out** ends the browser session only; agents keep working. **Lock** (admins) forgets the key, logs everyone out and pauses runs until an admin logs in. Unattended auto-unlock was deliberately left out.
+- **Locked at start.** After a (re)start the engine is locked. The first admin login decrypts the master key in memory, and queued agent work resumes. **Log out** ends the browser session only; agents keep working. There is no lock button: the key is forgotten only when KodoKuru stops (it is never written to disk), and someone who can read the machine's memory could equally read the files or catch the password at the next login, so a lock would add little. Unattended auto-unlock was deliberately left out.
 - **First-run setup** needs a one-time code printed in the terminal, so nobody else on the LAN can claim the instance.
 - **Sessions:** HttpOnly + SameSite=Strict cookie. State-changing requests require an `X-KodoKuru` header (CSRF), and the WebSocket checks Origin. Login attempts back off after failures.
 - **HTTPS by default**, TLS 1.3 only, with a per-machine self-signed certificate; its SHA-256 fingerprint is printed at startup.
@@ -570,9 +570,9 @@ UI conventions (every screen follows them):
 
 ## Status
 
-Built and tested (112 automated tests, plus browser runs against a mock engine):
+Built and tested (113 automated tests, plus browser runs against a mock engine):
 - **File explorer** (the real HTTP API, `kk-server/tests/files.rs`): upload into new folders, no silent overwrite, stale saves refused, binary detection, mkdir/rename/delete, moving a folder into itself refused, the top folder and paths outside it refused, the inputs root, folder downloads as .zip, HTML forced to download, and members locked out of others' files.
-- **Users and roles** (the real HTTP API, `kk-server/tests/users.rs`): members can't reach secrets, users, evals, Claude Code, Lock or engine changes; see only shared engines, without configuration; see only their own workspaces, and every route into someone else's answers "not found"; can't pick unshared engines at creation or in settings; can't unlock after a restart. Admins see everything and reassign workspaces. Password changes and resets end other sessions; removing a user ends theirs; admins can't remove or demote themselves. Vault tests cover version-1 migration, promotion and demotion, and the always-an-unlocking-admin rule.
+- **Users and roles** (the real HTTP API, `kk-server/tests/users.rs`): members can't reach secrets, users, evals, Claude Code, Codex or engine changes; see only shared engines, without configuration; see only their own workspaces, and every route into someone else's answers "not found"; can't pick unshared engines at creation or in settings; can't unlock after a restart (tested with a second server on the same home). Admins see everything and reassign workspaces. Password changes and resets end other sessions; removing a user ends theirs; admins can't remove or demote themselves. Vault tests cover version-1 migration, promotion and demotion, and the always-an-unlocking-admin rule.
 - **Inference** (mock OpenAI-compatible servers):
   - configured parameters reach the server unchanged;
   - reserved `extra` fields are rejected;

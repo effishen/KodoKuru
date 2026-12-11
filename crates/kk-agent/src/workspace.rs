@@ -20,8 +20,6 @@ pub enum StopReason {
     None,
     /// The user pressed stop.
     User,
-    /// Vault locked: resume on unlock.
-    Lock,
     /// Process shutting down: resume next start.
     Shutdown,
 }
@@ -443,10 +441,6 @@ impl Workspace {
             *ctl.reason.lock().unwrap() = reason;
             ctl.cancel.cancel();
         }
-    }
-
-    pub async fn pause_all_for_lock(&self) {
-        self.cancel_all(StopReason::Lock);
     }
 
     pub async fn shutdown(&self) {

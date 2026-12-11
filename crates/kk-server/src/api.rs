@@ -213,12 +213,6 @@ pub async fn logout(State(st): State<AppState>, a: Authed) -> Response {
     res
 }
 
-pub async fn lock(State(st): State<AppState>, _a: Admin) -> R {
-    st.rt.lock().await;
-    st.sessions.clear();
-    Ok(Json(json!({"ok": true})))
-}
-
 #[derive(Deserialize)]
 pub struct PasswordReq {
     current: String,
