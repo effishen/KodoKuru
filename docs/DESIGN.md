@@ -135,6 +135,8 @@ Form changes go through `toml_edit`, so comments and hand-written keys stay. Key
 
  **Chat** engines are an agent's brain; other kinds (TTS, image) are capabilities the agent can use through the `media` tools once a skill unlocks them. Each engine has `max_concurrent`, and the scheduler holds one inference slot per request. With one slot (one Mac running oMLX), agents take turns, request by request.
 
+**Speeds.** While a reply streams, KodoKuru notes when each part (thinking, reply, tool calls) starts and ends and how long it is. Under each turn the chat shows tokens, time and tokens/s for each part, the prompt's size and processing time (time to the first token, with prefill tokens/s), and the total. The server's completion count is shared out between the parts by length (marked `~`); when it reports none, ~4 characters per token. Spans shorter than 250 ms show no speed.
+
 A background loop checks `GET /models` on every engine every 20 s, and the UI shows online/offline/busy. When an engine is unreachable, runs move to *waiting for engine* and retry with backoff (3 s → 60 s); they don't fail.
 
 Robustness for local models:
@@ -557,7 +559,7 @@ UI conventions (every screen follows them):
 
 ## Status
 
-Built and tested (106 automated tests, plus browser runs against a mock engine):
+Built and tested (107 automated tests, plus browser runs against a mock engine):
 - **File explorer** (the real HTTP API, `kk-server/tests/files.rs`): upload into new folders, no silent overwrite, stale saves refused, binary detection, mkdir/rename/delete, moving a folder into itself refused, the top folder and paths outside it refused, the inputs root, folder downloads as .zip, HTML forced to download, and members locked out of others' files.
 - **Users and roles** (the real HTTP API, `kk-server/tests/users.rs`): members can't reach secrets, users, evals, Claude Code, Lock or engine changes; see only shared engines, without configuration; see only their own workspaces, and every route into someone else's answers "not found"; can't pick unshared engines at creation or in settings; can't unlock after a restart. Admins see everything and reassign workspaces. Password changes and resets end other sessions; removing a user ends theirs; admins can't remove or demote themselves. Vault tests cover version-1 migration, promotion and demotion, and the always-an-unlocking-admin rule.
 - **Inference** (mock OpenAI-compatible servers):

@@ -88,11 +88,7 @@ type EventBody =
       content: string;
       reasoning?: string | null;
       tool_calls: ToolCall[];
-      usage?: {
-        prompt_tokens: number;
-        completion_tokens: number;
-        elapsed_ms: number;
-      } | null;
+      usage?: Usage | null;
       engine: string;
       finish_reason?: string | null;
       cut_off?: { reason: string; dropped_calls: string[] } | null;
@@ -379,6 +375,22 @@ export interface WorkspaceSummary {
   /** Owning user's id ("" = admins only). */
   owner: string;
   owner_name: string | null;
+}
+
+/** One part of a streamed reply and how long it took. */
+export interface SectionSpeed {
+  kind: "thinking" | "reply" | "tool_calls";
+  ms: number;
+  tokens: number;
+  estimated?: boolean;
+}
+
+export interface Usage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  elapsed_ms: number;
+  first_token_ms?: number | null;
+  sections?: SectionSpeed[];
 }
 
 export interface User {

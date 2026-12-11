@@ -4,7 +4,7 @@
 pub mod parse;
 
 use futures::StreamExt;
-use kk_core::{EngineConfig, ToolCall, Usage};
+use kk_core::{EngineConfig, SectionSpeed, ToolCall, Usage};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
@@ -249,9 +249,23 @@ struct StreamState {
     done: bool,
     /// Why the stream broke after output had started.
     broken: Option<String>,
+    /// When the request was sent, for section timings.
+    t0: Option<Instant>,
+    /// thinking, reply, tool calls: (first ms, last ms, characters).
+    spans: [Option<(u64, u64, usize)>; 3],
 }
 
+const SECTIONS: [&str; 3] = ["thinking", "reply", "tool_calls"];
+
 impl StreamState {
+    /// Note that `chars` characters of section `i` arrived now.
+    fn mark(&mut self, i: usize, chars: usize) {
+        let (Some(t0), true) = (self.t0, chars > 0) else { return };
+        let now = t0.elapsed().as_millis() as u64;
+        let s = self.spans[i].get_or_insert((now, now, 0));
+        s.1 = now;
+        s.2 += chars;
+    }
     fn text(&mut self, t: &str, on_event: &mut (dyn FnMut(StreamEvent) + Send)) {
         for p in self.splitter.push(t) {
             self.piece(p, on_event);
@@ -261,6 +275,7 @@ impl StreamState {
         if !r.is_empty() {
             on_event(StreamEvent::Reasoning(r.to_string()));
             self.reasoning.push_str(r);
+            self.mark(0, r.chars().count());
         }
     }
     fn piece(&mut self, p: Piece, on_event: &mut (dyn FnMut(StreamEvent) + Send)) {
@@ -268,10 +283,12 @@ impl StreamState {
             Piece::Text(t) => {
                 on_event(StreamEvent::Text(t.clone()));
                 self.content.push_str(&t);
+                self.mark(1, t.chars().count());
             }
             Piece::Reasoning(r) => {
                 on_event(StreamEvent::Reasoning(r.clone()));
                 self.reasoning.push_str(&r);
+                self.mark(0, r.chars().count());
             }
         }
     }
@@ -315,12 +332,32 @@ impl StreamState {
             out.reasoning = Some(self.reasoning.trim().to_string());
         }
         let elapsed = started.elapsed().as_millis() as u64;
-        match &mut out.usage {
-            Some(u) => u.elapsed_ms = elapsed,
-            None => out.usage = Some(Usage { elapsed_ms: elapsed, ..Default::default() }),
-        }
+        let u = out.usage.get_or_insert_with(Usage::default);
+        u.elapsed_ms = elapsed;
+        u.first_token_ms = self.first_token_ms;
+        u.sections = sections(&self.spans, u.completion_tokens);
         out
     }
+}
+
+/// Section timings with token counts: the server's completion count shared
+/// out by length when it gave one, else ~4 characters per token.
+fn sections(spans: &[Option<(u64, u64, usize)>; 3], completion: u32) -> Vec<SectionSpeed> {
+    let total: usize = spans.iter().flatten().map(|s| s.2).sum();
+    let present = spans.iter().flatten().count();
+    spans
+        .iter()
+        .zip(SECTIONS)
+        .filter_map(|(s, kind)| {
+            let (first, last, chars) = (*s)?;
+            let (tokens, estimated) = if completion > 0 && total > 0 {
+                ((completion as u64 * chars as u64 / total as u64) as u32, present > 1)
+            } else {
+                (chars.div_ceil(4) as u32, true)
+            };
+            Some(SectionSpeed { kind: kind.into(), ms: last.saturating_sub(first), tokens, estimated })
+        })
+        .collect()
 }
 
 /// Model list and context size from a `/models` response.
@@ -475,8 +512,10 @@ impl Client {
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.contains("event-stream"));
 
-        let mut st = StreamState::default();
+        let mut st = StreamState { t0: Some(started), ..Default::default() };
         if !is_sse {
+            // One body: no per-section timing.
+            st.t0 = None;
             // Server ignored `stream: true`; parse a normal response.
             let left = first_token.saturating_sub(started.elapsed());
             let text = tokio::select! {
@@ -596,11 +635,14 @@ impl Client {
                             if let Some(n) = tc["function"]["name"].as_str() {
                                 pc.name.push_str(n);
                             }
+                            let before = pc.args.len();
                             match &tc["function"]["arguments"] {
                                 Value::String(a) => pc.args.push_str(a),
                                 Value::Null => {}
                                 other => pc.args.push_str(&other.to_string()),
                             }
+                            let added = st.calls[idx].args.len() - before;
+                            st.mark(2, added);
                         }
                     }
                     if let Some(f) = choice["finish_reason"].as_str() {
@@ -661,7 +703,7 @@ impl Client {
 fn parse_usage(v: &Value) -> Option<Usage> {
     let p = v.get("prompt_tokens")?.as_u64()? as u32;
     let c = v.get("completion_tokens").and_then(|c| c.as_u64()).unwrap_or(0) as u32;
-    Some(Usage { prompt_tokens: p, completion_tokens: c, elapsed_ms: 0 })
+    Some(Usage { prompt_tokens: p, completion_tokens: c, ..Default::default() })
 }
 
 #[cfg(test)]
@@ -833,6 +875,23 @@ mod tests {
         }
         let e: EngineConfig = toml::from_str("id = \"t\"\nbase_url = \"http://x/v1\"\ncontext_window = 8192\nmax_output_tokens = 8000\n").unwrap();
         assert!(e.validate().is_err(), "output budget must leave room for the prompt");
+    }
+
+    #[test]
+    fn section_speeds() {
+        // 300 chars of thinking over 2 s, 100 chars of reply over 1 s; the
+        // server counted 100 completion tokens: shared out by length.
+        let spans = [Some((100, 2100, 300)), Some((2200, 3200, 100)), None];
+        let s = sections(&spans, 100);
+        assert_eq!(s.len(), 2);
+        assert_eq!((s[0].kind.as_str(), s[0].ms, s[0].tokens, s[0].estimated), ("thinking", 2000, 75, true));
+        assert_eq!((s[1].kind.as_str(), s[1].ms, s[1].tokens), ("reply", 1000, 25));
+        // One section: the server's count is exact.
+        let s = sections(&[None, Some((0, 500, 40)), None], 12);
+        assert_eq!((s[0].tokens, s[0].estimated), (12, false));
+        // No count from the server: ~4 characters per token.
+        let s = sections(&[None, None, Some((0, 10, 41))], 0);
+        assert_eq!((s[0].kind.as_str(), s[0].tokens, s[0].estimated), ("tool_calls", 11, true));
     }
 
     #[test]
