@@ -67,7 +67,7 @@ fn under_system(p: &Path) -> bool {
     SYSTEM.iter().any(|s| p.starts_with(s))
 }
 
-fn which(name: &str) -> Option<PathBuf> {
+pub(crate) fn which(name: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|paths| {
         std::env::split_paths(&paths).map(|d| d.join(name)).find(|p| p.is_file())
     })
@@ -133,51 +133,68 @@ pub struct Sandbox {
 impl Sandbox {
     /// bubblewrap arguments: an empty root with only what is listed here.
     pub fn bwrap_args(&self) -> Vec<OsString> {
-        let mut a: Vec<OsString> = Vec::new();
+        let mut a = sandbox_head(&self.program, &self.files, &self.inputs, &self.outputs, self.read_only, &self.bridge, &self.socket);
         let mut push = |xs: &[&dyn AsRef<std::ffi::OsStr>]| a.extend(xs.iter().map(|x| x.as_ref().to_os_string()));
-        push(&[&"--tmpfs", &"/"]);
-        for d in ["/usr", "/etc", "/opt", "/nix", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"] {
-            let p = Path::new(d);
-            match std::fs::symlink_metadata(p) {
-                Ok(m) if m.file_type().is_symlink() => {
-                    if let Ok(t) = std::fs::read_link(p) {
-                        push(&[&"--symlink", &t, &d]);
-                    }
-                }
-                Ok(m) if m.is_dir() => push(&[&"--ro-bind", &d, &d]),
-                _ => {}
-            }
-        }
-        // DNS on systemd-resolved systems (/etc/resolv.conf points here).
-        push(&[&"--ro-bind-try", &"/run/systemd/resolve", &"/run/systemd/resolve"]);
-        push(&[&"--proc", &"/proc", &"--dev", &"/dev", &"--tmpfs", &"/tmp", &"--dir", &"/kk/home"]);
-        for d in &self.program.extra_ro {
-            push(&[&"--ro-bind", d, d]);
-        }
-        let rw = if self.read_only { "--ro-bind" } else { "--bind" };
-        push(&[&rw, &self.files, &"/workspace"]);
-        push(&[&"--ro-bind", &self.inputs, &"/inputs"]);
-        push(&[&rw, &self.outputs, &"/outputs"]);
         push(&[&"--bind", &self.config, &"/kk/claude"]);
         push(&[&"--bind", &self.projects, &"/kk/claude/projects"]);
         push(&[&"--ro-bind", &self.plugin, &"/kk/plugin"]);
         push(&[&"--ro-bind", &self.skills, &"/kk/plugin/skills"]);
-        push(&[&"--ro-bind", &self.bridge, &"/kk/bin/kodokuru"]);
-        push(&[&"--bind", &self.socket, &"/kk/mcp.sock"]);
-        push(&[
-            &"--unshare-pid",
-            &"--unshare-ipc",
-            &"--unshare-uts",
-            &"--unshare-cgroup-try",
-            &"--cap-drop",
-            &"ALL",
-            &"--die-with-parent",
-            &"--new-session",
-            &"--chdir",
-            &"/workspace",
-        ]);
+        a.extend(sandbox_tail());
         a
     }
+}
+
+/// The part of an agent program's sandbox every program shares: an empty
+/// root, system folders read-only, the program, the workspace's files,
+/// inputs and outputs, and KodoKuru's MCP bridge with its socket.
+pub(crate) fn sandbox_head(program: &Program, files: &Path, inputs: &Path, outputs: &Path, read_only: bool, bridge: &Path, socket: &Path) -> Vec<OsString> {
+    let mut a: Vec<OsString> = Vec::new();
+    let mut push = |xs: &[&dyn AsRef<std::ffi::OsStr>]| a.extend(xs.iter().map(|x| x.as_ref().to_os_string()));
+    push(&[&"--tmpfs", &"/"]);
+    for d in ["/usr", "/etc", "/opt", "/nix", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"] {
+        let p = Path::new(d);
+        match std::fs::symlink_metadata(p) {
+            Ok(m) if m.file_type().is_symlink() => {
+                if let Ok(t) = std::fs::read_link(p) {
+                    push(&[&"--symlink", &t, &d]);
+                }
+            }
+            Ok(m) if m.is_dir() => push(&[&"--ro-bind", &d, &d]),
+            _ => {}
+        }
+    }
+    // DNS on systemd-resolved systems (/etc/resolv.conf points here).
+    push(&[&"--ro-bind-try", &"/run/systemd/resolve", &"/run/systemd/resolve"]);
+    push(&[&"--proc", &"/proc", &"--dev", &"/dev", &"--tmpfs", &"/tmp", &"--dir", &"/kk/home"]);
+    for d in &program.extra_ro {
+        push(&[&"--ro-bind", d, d]);
+    }
+    let rw = if read_only { "--ro-bind" } else { "--bind" };
+    push(&[&rw, &files, &"/workspace"]);
+    push(&[&"--ro-bind", &inputs, &"/inputs"]);
+    push(&[&rw, &outputs, &"/outputs"]);
+    push(&[&"--ro-bind", &bridge, &"/kk/bin/kodokuru"]);
+    push(&[&"--bind", &socket, &"/kk/mcp.sock"]);
+    a
+}
+
+/// Namespaces, no capabilities, and the working folder.
+pub(crate) fn sandbox_tail() -> Vec<OsString> {
+    [
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--unshare-uts",
+        "--unshare-cgroup-try",
+        "--cap-drop",
+        "ALL",
+        "--die-with-parent",
+        "--new-session",
+        "--chdir",
+        "/workspace",
+    ]
+    .iter()
+    .map(OsString::from)
+    .collect()
 }
 
 /// Environment for Claude Code inside the sandbox: nothing inherited from
@@ -564,7 +581,7 @@ fn system_append(ws: &Workspace, agent: &AgentInfo, helper_engine: Option<&Engin
 
 /// Current context the agent needs each turn (the system prompt is fixed
 /// for a Claude Code session).
-fn context_block(ws: &Workspace, agent: &AgentInfo) -> String {
+pub(crate) fn context_block(ws: &Workspace, agent: &AgentInfo) -> String {
     let mut s = String::from("[KodoKuru context — current; replaces earlier copies]\n");
     match ws.restriction(agent) {
         Ok(Some(why)) => s.push_str(&format!("Permissions: you may only investigate {why}; changes are blocked until then.\n")),
@@ -594,7 +611,7 @@ fn context_block(ws: &Workspace, agent: &AgentInfo) -> String {
 /// The latest Claude Code session of this agent on this engine, if it can
 /// still be continued (a conversation rewind after it started means it
 /// remembers things the agent should no longer see).
-fn current_session(ws: &Workspace, agent_id: &str, engine_id: &str) -> Result<(Option<String>, i64)> {
+pub(crate) fn current_session(ws: &Workspace, agent_id: &str, engine_id: &str) -> Result<(Option<String>, i64)> {
     let events = ws.store().agent_events(agent_id, 0)?;
     let mut latest: Option<(String, i64)> = None;
     let mut started: HashMap<String, i64> = HashMap::new();
@@ -718,7 +735,7 @@ async fn invoke(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, c
         Some(s) => SessionArg::Resume(s.clone()),
         None => SessionArg::New(uuid_v4()),
     };
-    let registration = Registry::register(rt, McpSession { ws: ws.clone(), agent: agent.clone(), ctl: ctl.clone(), only });
+    let registration = Registry::register(rt, McpSession { ws: ws.clone(), agent: agent.clone(), ctl: ctl.clone(), only, all_tools: false });
     let args = claude_args(engine, read_only, &session_arg, &system_append(ws, agent, helper_engine.as_ref(), read_only), &registration.token);
 
     let mut cmd = tokio::process::Command::new("bwrap");
@@ -862,7 +879,7 @@ fn record_call(ws: &Workspace, agent_id: &str, engine: &EngineConfig, s: &Stream
     );
 }
 
-fn uuid_v4() -> String {
+pub(crate) fn uuid_v4() -> String {
     use rand::Rng;
     let mut b: [u8; 16] = rand::thread_rng().gen();
     b[6] = (b[6] & 0x0f) | 0x40;
@@ -873,21 +890,26 @@ fn uuid_v4() -> String {
 
 /// Wait for a usage limit to reset (cancellable). Err = pause instead.
 async fn wait_for_reset(ws: &Workspace, agent_id: &str, engine: &EngineConfig, ctl: &RunCtl, resets: Option<i64>) -> Result<(), Abort> {
+    wait_for_limit(ws, agent_id, engine, ctl, resets, "Claude").await
+}
+
+/// Wait for a plan's usage limit to reset (cancellable). Err = pause instead.
+pub(crate) async fn wait_for_limit(ws: &Workspace, agent_id: &str, engine: &EngineConfig, ctl: &RunCtl, resets: Option<i64>, plan: &str) -> Result<(), Abort> {
     let now = chrono::Utc::now().timestamp();
     let Some(at) = resets.filter(|t| *t > now - 3600) else {
-        return exit_paused(format!("the Claude usage limit of engine `{}` was reached and no reset time was given; send a message to try again later", engine.id));
+        return exit_paused(format!("the {plan} usage limit of engine `{}` was reached and no reset time was given; send a message to try again later", engine.id));
     };
     let secs = (at - now).max(0) as u64 + 60;
     let limit = ws.settings().engine_wait_minutes;
     if limit > 0 && secs > limit as u64 * 60 {
         return exit_paused(format!(
-            "the Claude usage limit was reached; it resets at {} UTC, later than this workspace waits ({limit} min)",
+            "the {plan} usage limit was reached; it resets at {} UTC, later than this workspace waits ({limit} min)",
             chrono::DateTime::from_timestamp(at, 0).map(|t| t.format("%a %H:%M").to_string()).unwrap_or_default()
         ));
     }
     let when = chrono::DateTime::from_timestamp(at + 60, 0).map(|t| t.format("%a %H:%M UTC").to_string()).unwrap_or_default();
-    ws.notice(Some(agent_id), "warn", format!("Claude usage limit reached; continuing automatically at {when}."));
-    ws.set_run_state(agent_id, RunState::WaitingEngine { engine: engine.id.clone(), reason: format!("Claude usage limit reached; continuing at {when}") });
+    ws.notice(Some(agent_id), "warn", format!("{plan} usage limit reached; continuing automatically at {when}."));
+    ws.set_run_state(agent_id, RunState::WaitingEngine { engine: engine.id.clone(), reason: format!("{plan} usage limit reached; continuing at {when}") });
     tokio::select! {
         _ = tokio::time::sleep(Duration::from_secs(secs)) => Ok(()),
         _ = ctl.cancel.cancelled() => agent::exit_cancelled(),
@@ -921,7 +943,7 @@ pub(crate) async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunC
         match inv.end {
             End::Done(text) => {
                 failures = 0;
-                match agent::gate_final(ws, agent, ctl, mode, &mut gate, &text, did_work, Checker::Claude { engine }).await? {
+                match agent::gate_final(ws, agent, ctl, mode, &mut gate, &text, did_work, Checker::Program { engine }).await? {
                     Gated::Accept => return Ok(text),
                     Gated::Again => continue,
                 }
@@ -984,7 +1006,7 @@ pub async fn inspect(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConf
     }))
 }
 
-async fn rt_helper(ws: &Workspace, settings: &WorkspaceSettings) -> Option<EngineConfig> {
+pub(crate) async fn rt_helper(ws: &Workspace, settings: &WorkspaceSettings) -> Option<EngineConfig> {
     settings.helper_engine.as_ref()?;
     ws.rt.chat_engine(settings, settings.helper_engine.as_deref()).await.ok()
 }

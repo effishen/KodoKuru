@@ -35,12 +35,16 @@ pub const PERMISSION_TOOL: &str = "permission";
 /// the same inside the sandbox (files) or Claude Code loads skills itself.
 const NATIVE: &[&str] = &["list_files", "read_file", "write_file", "edit_file", "search_text", "use_skill"];
 
-/// What one registered Claude Code run may act for.
+/// What one registered agent-program run (Claude Code, Codex) may act for.
 pub struct McpSession {
     pub ws: Arc<Workspace>,
     pub agent: AgentInfo,
     pub ctl: RunCtl,
     pub only: Option<&'static [&'static str]>,
+    /// Include KodoKuru's file tools and `use_skill` (Codex: it gets no shell
+    /// and a read-only view of the files, so all reading and changing goes
+    /// through KodoKuru). Claude Code uses its own file tools instead.
+    pub all_tools: bool,
 }
 
 #[derive(Default)]
@@ -175,6 +179,11 @@ fn tctx(s: &McpSession) -> ToolCtx {
 
 /// The KodoKuru tools this agent gets in Claude Code.
 pub(crate) async fn tools_for(ctx: &ToolCtx, only: Option<&'static [&'static str]>) -> Vec<Arc<dyn Tool>> {
+    tools_for_program(ctx, only, false).await
+}
+
+/// The KodoKuru tools an agent program gets (`all`: file tools included).
+pub(crate) async fn tools_for_program(ctx: &ToolCtx, only: Option<&'static [&'static str]>, all: bool) -> Vec<Arc<dyn Tool>> {
     let groups: BTreeSet<String> = if ctx.agent.is_main() {
         tools::GROUPS.iter().map(|(g, _)| g.to_string()).collect()
     } else {
@@ -186,7 +195,7 @@ pub(crate) async fn tools_for(ctx: &ToolCtx, only: Option<&'static [&'static str
         }
         g
     };
-    tools::available(ctx, &groups, only).await.into_iter().filter(|t| !NATIVE.contains(&t.name())).collect()
+    tools::available(ctx, &groups, only).await.into_iter().filter(|t| all || !NATIVE.contains(&t.name())).collect()
 }
 
 async fn handle(s: &McpSession, msg: &Value) -> Result<Value> {
@@ -201,16 +210,19 @@ async fn handle(s: &McpSession, msg: &Value) -> Result<Value> {
         "ping" => Ok(json!({})),
         "tools/list" => {
             let ctx = tctx(s);
-            let mut list: Vec<Value> = tools_for(&ctx, s.only)
+            let mut list: Vec<Value> = tools_for_program(&ctx, s.only, s.all_tools)
                 .await
                 .iter()
                 .map(|t| json!({"name": t.name(), "description": t.description(), "inputSchema": t.parameters()}))
                 .collect();
+            // The permission gate is Claude Code's (--permission-prompt-tool).
+            if !s.all_tools {
             list.push(json!({
                 "name": PERMISSION_TOOL,
                 "description": "Internal: KodoKuru's permission gate for Claude Code's built-in tools. Not for direct use.",
                 "inputSchema": {"type": "object", "properties": {"tool_name": {"type": "string"}, "input": {"type": "object"}, "tool_use_id": {"type": "string"}}, "required": ["tool_name"]},
             }));
+            }
             Ok(json!({"tools": list}))
         }
         "tools/call" => {
@@ -221,7 +233,7 @@ async fn handle(s: &McpSession, msg: &Value) -> Result<Value> {
                 return Ok(json!({"content": [{"type": "text", "text": decision.to_string()}]}));
             }
             let ctx = tctx(s);
-            let tools = tools_for(&ctx, s.only).await;
+            let tools = tools_for_program(&ctx, s.only, s.all_tools).await;
             let call = ToolCall { id: format!("mcp-{}", short_id("c")), name: name.clone(), arguments: args.to_string() };
             let (text, is_error) = match agent::execute_tool(&s.ws, &ctx, &tools, &call).await {
                 Ok(r) => r,

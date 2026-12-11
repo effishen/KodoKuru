@@ -35,7 +35,7 @@ async fn admins_see_everything_members_only_their_own() {
     let bob = bob.unwrap();
 
     // Members can't reach admin business.
-    for p in ["/secrets", "/users", "/evals", "/claude"] {
+    for p in ["/secrets", "/users", "/evals", "/claude", "/codex"] {
         assert_eq!(api.get(&bob, p).await.0, StatusCode::FORBIDDEN, "{p}");
     }
     assert_eq!(api.post(Some(&bob), "/lock", json!({})).await.0, StatusCode::FORBIDDEN);

@@ -493,6 +493,68 @@ pub async fn claude_logout(State(st): State<AppState>, _a: Admin) -> R {
     Ok(Json(json!({"ok": true})))
 }
 
+/// Codex on this machine: installed version, install job, sign-in.
+pub async fn codex_status(State(st): State<AppState>, _a: Admin) -> R {
+    let root = &st.rt.home.root;
+    let engine = st.rt.codex_engine().await;
+    let program = kk_agent::codex::program(&engine, root).ok();
+    let auth = match &program {
+        Some(_) => kk_agent::codex::auth_status(root, &engine, false).await.unwrap_or_else(|e| json!({"error": format!("{e:#}")})),
+        None => Value::Null,
+    };
+    Ok(Json(json!({
+        "installed": program.as_ref().map(|p| json!({
+            "path": p.path.display().to_string(),
+            "managed": kk_agent::codex_setup::managed_program(root).is_some_and(|m| m.canonicalize().ok().as_ref() == Some(&p.path)),
+            "version": auth["version"],
+        })),
+        "bubblewrap": std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("bwrap").is_file())),
+        "job": st.rt.codex.job(),
+        "auth": auth,
+        "login": st.rt.codex.login_state(),
+    })))
+}
+
+pub async fn codex_latest(_st: State<AppState>, _a: Admin) -> R {
+    Ok(Json(json!({"version": kk_agent::codex_setup::latest_version().await?})))
+}
+
+pub async fn codex_install(State(st): State<AppState>, _a: Admin) -> R {
+    st.rt.codex.start_install(st.rt.home.root.clone())?;
+    Ok(Json(json!({"job": st.rt.codex.job()})))
+}
+
+/// Start a device-code sign-in: the link and code to show the user.
+pub async fn codex_login(State(st): State<AppState>, _a: Admin) -> R {
+    let engine = st.rt.codex_engine().await;
+    let login = st.rt.codex.start_login(&st.rt.home.root, &engine).await?;
+    let rt = st.rt.clone();
+    // Recheck engines once the sign-in has had time to finish.
+    tokio::spawn(async move {
+        for _ in 0..90 {
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            if rt.codex.login_state().state != "waiting" {
+                rt.check_health().await;
+                break;
+            }
+        }
+    });
+    Ok(Json(json!({"login": login})))
+}
+
+pub async fn codex_login_cancel(State(st): State<AppState>, _a: Admin) -> R {
+    st.rt.codex.cancel_login().await;
+    Ok(Json(json!({"ok": true})))
+}
+
+pub async fn codex_logout(State(st): State<AppState>, _a: Admin) -> R {
+    let engine = st.rt.codex_engine().await;
+    kk_agent::codex_setup::logout(&st.rt.home.root, &engine)?;
+    let rt = st.rt.clone();
+    tokio::spawn(async move { rt.check_health().await });
+    Ok(Json(json!({"ok": true})))
+}
+
 pub async fn list_secrets(State(st): State<AppState>, _a: Admin) -> R {
     let names = st.rt.with_vault(|v| Ok(v.names())).await?;
     Ok(Json(json!({"names": names})))

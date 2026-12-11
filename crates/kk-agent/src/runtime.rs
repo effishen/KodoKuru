@@ -37,7 +37,8 @@ pub struct EngineHealth {
     /// key exchange when the server supports it), `local` (plain HTTP to this
     /// machine) or `plain` (plain HTTP over the network: readable on the way).
     pub transport: String,
-    /// Claude Code engines: version and sign-in state (no account details).
+    /// Claude Code and Codex engines: version and sign-in state (no
+    /// account details).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claude: Option<serde_json::Value>,
 }
@@ -96,6 +97,8 @@ pub struct Runtime {
     pub mcp: crate::mcp::Registry,
     /// Installing and signing in Claude Code from the web interface.
     pub claude: Arc<crate::claude_setup::Setup>,
+    /// Installing and signing in Codex from the web interface.
+    pub codex: Arc<crate::codex_setup::Setup>,
     /// User accounts (names and roles; no secrets), for ownership checks.
     users: std::sync::RwLock<Vec<UserInfo>>,
 }
@@ -129,6 +132,7 @@ impl Runtime {
             vm_check_steps: Default::default(),
             mcp: Default::default(),
             claude: Default::default(),
+            codex: Default::default(),
             users: std::sync::RwLock::new(users),
         }))
     }
@@ -328,6 +332,18 @@ impl Runtime {
         Ok(())
     }
 
+    /// The first Codex engine (for its `command`), or the defaults.
+    pub async fn codex_engine(&self) -> EngineConfig {
+        self.engines
+            .read()
+            .await
+            .engines
+            .iter()
+            .find(|e| e.backend == EngineBackend::Codex)
+            .cloned()
+            .unwrap_or_else(|| toml::from_str("id = \"codex\"\nbackend = \"codex\"").expect("default engine"))
+    }
+
     /// The first Claude Code engine (for its `command`), or the defaults.
     pub async fn claude_engine(&self) -> EngineConfig {
         self.engines
@@ -431,6 +447,31 @@ impl Runtime {
                         if !signed_in {
                             h.detail = Some(if e.api_key.is_empty() {
                                 "Claude Code is not signed in: Settings → Engines → Claude Code → Sign in".into()
+                            } else {
+                                "the API key is not available (vault locked or secret missing)".into()
+                            });
+                        }
+                        h.models = e.model.is_empty().then(Vec::new).unwrap_or_else(|| vec![e.model.clone()]);
+                        h.claude = Some(v);
+                    }
+                    Err(err) => {
+                        h.status = "offline".into();
+                        h.detail = Some(format!("{err:#}"));
+                    }
+                }
+                out.push(h);
+                continue;
+            }
+            if e.backend == EngineBackend::Codex {
+                h.transport = "tls".into();
+                let key = self.resolve_key(&e.api_key).await;
+                match crate::codex::auth_status(&self.home.root, e, matches!(key, Ok(Some(_)))).await {
+                    Ok(v) => {
+                        let signed_in = v["signed_in"].as_bool().unwrap_or(false);
+                        h.status = if signed_in { "online" } else if key.is_err() { "locked" } else { "offline" }.into();
+                        if !signed_in {
+                            h.detail = Some(if e.api_key.is_empty() {
+                                "Codex is not signed in: Settings → Engines → sign in with ChatGPT".into()
                             } else {
                                 "the API key is not available (vault locked or secret missing)".into()
                             });
