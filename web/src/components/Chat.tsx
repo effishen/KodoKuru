@@ -16,6 +16,7 @@ import {
   Chevron,
   Close,
   Dots,
+  Hourglass,
   Paperclip,
   Pencil,
   Send,
@@ -50,7 +51,9 @@ export function stateLabel(s: RunState | undefined): string {
     case "running":
       return "Working";
     case "waiting_engine":
-      return `Waiting for ${s.engine}: ${s.reason}`;
+      return s.queued
+        ? `Queued for ${s.engine}`
+        : `Waiting for ${s.engine}: ${s.reason}`;
     case "waiting_approval":
       return "Waiting for your approval";
     case "locked":
@@ -995,6 +998,9 @@ function Timeline({
           </Collapsible>,
         );
         break;
+      case "time_taken":
+        items.push(<TimeTaken key={e.seq} e={e} />);
+        break;
       case "verification": {
         const label: Record<string, string> = {
           pass: "Verified",
@@ -1097,6 +1103,201 @@ function Timeline({
       </div>,
     );
   return <>{items}</>;
+}
+
+/** Short duration: "45 s", "12 min", "1 h 05 min". */
+const durText = (ms: number) => {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s} s`;
+  const m = Math.round(s / 60);
+  return m < 60
+    ? `${m} min`
+    : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`;
+};
+
+/** How long a run took (measured by KodoKuru), under its final reply. */
+function TimeTaken({ e }: { e: Extract<KEvent, { type: "time_taken" }> }) {
+  const a = new Date(e.started);
+  const b = new Date(e.ended);
+  const hm = (d: Date) =>
+    d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const tz =
+    new Intl.DateTimeFormat([], { timeZoneName: "short" })
+      .formatToParts(b)
+      .find((p) => p.type === "timeZoneName")?.value ?? "";
+  const day =
+    a.toDateString() === b.toDateString() ? "" : `${b.toLocaleDateString()} `;
+  const active = Math.max(0, e.total_ms - e.waited_ms);
+  return (
+    <div className="time-taken">
+      <div>
+        <b>Time taken:</b> {durText(active)}{" "}
+        <span className="muted">
+          ({hm(a)}–{day}
+          {hm(b)} {tz})
+        </span>
+      </div>
+      {e.phases.length > 1 && (
+        <ul>
+          {e.phases.map((p, i) => (
+            <li key={i}>
+              {p.label}: {durText(p.ms)}
+            </li>
+          ))}
+        </ul>
+      )}
+      {e.waited_ms >= 1000 && (
+        <div className="muted">
+          Waiting for your approval: {durText(e.waited_ms)} (not counted)
+        </div>
+      )}
+    </div>
+  );
+}
+
+const sinceText = (ms: number) => {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return s < 60
+    ? `${s} s`
+    : s < 3600
+      ? `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s`
+      : `${Math.floor(s / 3600)} h ${String(Math.floor(s / 60) % 60).padStart(2, "0")} min`;
+};
+
+/** What the main agent is doing right now, said plainly: queued for an
+ *  engine slot, waiting for an engine that's offline, reading the prompt,
+ *  running a tool, or waiting for helpers. With how long it has been. */
+function ActivityLine({
+  ws,
+  events,
+  phase,
+}: {
+  ws: WorkspaceDetail;
+  events: KEvent[];
+  phase?: string;
+}) {
+  const main = ws.agents.find((a) => a.agent.kind === "main")!;
+  const st = main.run_state;
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => tick((n) => n + 1), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+  const since = useRef<{ key: string; at: number }>({ key: "", at: 0 });
+
+  const helpers = ws.agents.filter(
+    (a) => a.agent.kind === "helper" && a.running,
+  );
+  // The main agent's tool calls that have no result yet.
+  const pending = useMemo(() => {
+    const done = new Set(
+      events.flatMap((e) => (e.type === "tool_result" ? [e.call_id] : [])),
+    );
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i];
+      if (e.agent_id === main.agent.id && e.type === "assistant")
+        return e.tool_calls.filter((c) => !done.has(c.id));
+    }
+    return [];
+  }, [events, main.agent.id]);
+  // When the current run state began (survives a reload).
+  const stateAt = useMemo(() => {
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i];
+      if (e.agent_id === main.agent.id && e.type === "run_state")
+        return Date.parse(e.ts);
+    }
+    return 0;
+  }, [events, main.agent.id]);
+
+  let kind = "working";
+  let title: React.ReactNode = "Working…";
+  let detail: React.ReactNode = null;
+  if (st.state === "waiting_engine" && st.queued) {
+    kind = "queued";
+    title = (
+      <>
+        Queued for <b>{st.engine}</b>
+      </>
+    );
+    detail = `The engine is ${st.reason}. This request starts by itself as soon as it's free.`;
+  } else if (st.state === "waiting_engine") {
+    kind = "waiting";
+    title = (
+      <>
+        Waiting for <b>{st.engine}</b>
+      </>
+    );
+    detail = `${st.reason}. It retries by itself.`;
+  } else if (helpers.length) {
+    kind = helpers.some(
+      (h) => h.run_state.state === "running" || h.run_state.state === "idle",
+    )
+      ? "working"
+      : helpers.some(
+            (h) => h.run_state.state === "waiting_engine" && h.run_state.queued,
+          )
+        ? "queued"
+        : "waiting";
+    title = `Waiting for ${helpers.length === 1 ? "a helper" : `${helpers.length} helpers`}`;
+    detail = (
+      <span className="activity-helpers">
+        {helpers.map((h) => (
+          <span
+            key={h.agent.id}
+            className={`activity-chip ${h.run_state.state === "waiting_engine" ? (h.run_state.queued ? "queued" : "waiting") : ""}`}
+          >
+            {h.agent.name}: {stateLabel(h.run_state).toLowerCase()}
+          </span>
+        ))}
+      </span>
+    );
+  } else if (pending.length) {
+    kind = "tool";
+    const c = pending[0];
+    const sum = toolSummary(c);
+    title = (
+      <>
+        Running <code>{c.name}</code>
+        {pending.length > 1 ? ` (+${pending.length - 1} more)` : ""}
+      </>
+    );
+    if (sum) detail = <span className="activity-cmd">{sum}</span>;
+  } else if (phase === "waiting") {
+    kind = "prefill";
+    title = "Reading the prompt";
+    detail =
+      "The engine processes the conversation before the first word of the reply.";
+  }
+  const key = `${kind}|${st.state}|${pending[0]?.id ?? ""}|${helpers.length}`;
+  if (since.current.key !== key) {
+    since.current = {
+      key,
+      at:
+        (kind === "queued" || kind === "waiting") && stateAt
+          ? stateAt
+          : Date.now(),
+    };
+  }
+  const elapsed = Date.now() - since.current.at;
+  return (
+    <div className={`activity ${kind}`} role="status">
+      {kind === "queued" || kind === "waiting" ? (
+        <Hourglass size={15} />
+      ) : (
+        <span className="spinner" />
+      )}
+      <div className="activity-text">
+        <div className="activity-title">
+          {title}
+          {elapsed >= 2000 && (
+            <span className="activity-time">{sinceText(elapsed)}</span>
+          )}
+        </div>
+        {detail && <div className="activity-detail">{detail}</div>}
+      </div>
+    </div>
+  );
 }
 
 export function Chat({
@@ -1202,9 +1403,6 @@ export function Chat({
       e.agent_id === main.agent.id &&
       (e.type === "message" || e.type === "assistant"),
   );
-  const helpersBusy = ws.agents.filter(
-    (a) => a.agent.kind === "helper" && a.run_state.state === "running",
-  ).length;
 
   return (
     <div
@@ -1256,15 +1454,11 @@ export function Chat({
           {running &&
             !streams[main.agent.id] &&
             st?.state !== "waiting_approval" && (
-              <div className={`working ${st?.state}`}>
-                <span className="spinner" />{" "}
-                {helpersBusy
-                  ? `${helpersBusy} helper${helpersBusy > 1 ? "s" : ""} working…`
-                  : st?.state === "running" &&
-                      phases?.[main.agent.id] === "waiting"
-                    ? "Reading the context (prompt processing)…"
-                    : `${stateLabel(st)}…`}
-              </div>
+              <ActivityLine
+                ws={ws}
+                events={events}
+                phase={phases?.[main.agent.id]}
+              />
             )}
           {/* A pause already posts its own notice in the conversation. */}
           {!running && (st?.state === "error" || st?.state === "locked") && (

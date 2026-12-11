@@ -1085,6 +1085,7 @@ async fn invoke(
                     RunState::WaitingEngine {
                         engine: engine.id.clone(),
                         reason,
+                        queued: false,
                     },
                 ),
                 Out::Running => ws.set_run_state(&agent.id, RunState::Running),
@@ -1291,6 +1292,7 @@ pub(crate) async fn wait_for_limit(
         RunState::WaitingEngine {
             engine: engine.id.clone(),
             reason: format!("{plan} usage limit reached; continuing at {when}"),
+            queued: false,
         },
     );
     tokio::select! {

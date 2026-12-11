@@ -456,6 +456,18 @@ pub enum Policy {
     Ask,
 }
 
+/// When KodoKuru adds a "time taken" summary under a run's final reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeSummary {
+    Off,
+    /// Runs that were long or extensive: two minutes or more, a checklist
+    /// of two or more items, or eight or more tool calls.
+    #[default]
+    Long,
+    Always,
+}
+
 /// How a final reply is checked before it counts as done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -556,6 +568,9 @@ pub struct WorkspaceSettings {
     /// Take a checkpoint of the files before every agent run.
     #[serde(default = "yes")]
     pub auto_checkpoints: bool,
+    /// Add a "time taken" summary under the final reply of a run.
+    #[serde(default)]
+    pub time_summary: TimeSummary,
     /// Automatic checkpoints kept (manual ones are always kept).
     #[serde(default = "default_keep_checkpoints")]
     pub keep_checkpoints: u32,

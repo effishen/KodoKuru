@@ -961,6 +961,19 @@ function WorkspaceSettingsView({
           />
         </label>
       </details>
+      <label>
+        Time-taken summary under the agent's final reply
+        <select
+          value={s.time_summary ?? "long"}
+          onChange={(e) => set("time_summary", e.target.value)}
+        >
+          <option value="long">
+            Long runs only (2 min or more, a checklist, or many tool calls)
+          </option>
+          <option value="always">Every run</option>
+          <option value="off">Off</option>
+        </select>
+      </label>
       <label className="check">
         <input
           type="checkbox"

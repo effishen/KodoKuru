@@ -461,6 +461,25 @@ No undo point is kept. External agent programs (Claude Code, Codex) start a fres
 
 The older checkpoint API (`/workspaces/{id}/checkpoints`, rewind to a checkpoint with an undo point) is still there for scripts; the UI no longer has a History panel.
 
+## What's happening, and how long it took
+
+**Activity.** Under the conversation, while the agent runs, KodoKuru says what it is doing and for how long:
+- **Queued for <engine>** (highlighted): every slot of the engine is in use (`max_concurrent`, "Requests at a time"). The run state is `waiting_engine` with `queued: true`, and the reason gives how many requests it is busy with. It starts by itself when a slot frees up.
+- **Waiting for <engine>**: the engine is offline or at a usage limit; KodoKuru retries.
+- **Reading the prompt**: the request was sent and the first token hasn't arrived yet (prefill).
+- **Running `<tool>`**, with the command or path.
+- **Waiting for helpers**, with each helper's own state.
+
+The sidebar shows the same under each workspace's name (`status` in `GET /workspaces`): *Working* (with the number of agents if more than one), *Queued for <engine>*, *Waiting for <engine>*, *Needs your approval*, *Paused*, or *Stopped: error*. A main agent that is only waiting for its helpers takes their state. The list refreshes as soon as a run state or approval changes in any workspace. `kodokuru status` reports queued agents too.
+
+**Time taken.** When a run ends with a final reply, KodoKuru adds a "Time taken" summary under it (`TimeTaken` event; `kk_agent::timing`). It's measured from the event log, not by the model:
+- start and end times, in the viewer's time zone;
+- the active total;
+- phases. When the agent kept a checklist, each item runs from when it was started (or the previous item finished) to when it was completed, plus "Getting started" and "Final checks and reply" when those took 30 s or more. Without a checklist, the phases are model time, tools and helpers, and time queued or waiting for engines;
+- time waiting for your approval, shown separately and not counted as active.
+
+Workspace setting `time_summary`: `long` (default: 2 min or more, a checklist of two or more items, or eight or more tool calls), `always` or `off`.
+
 ## Inference inspector and diagnostics
 
 The Inference panel shows exactly what the next request will contain:
@@ -573,7 +592,7 @@ UI conventions (every screen follows them):
 
 ## Status
 
-Built and tested (114 automated tests, plus browser runs against a mock engine):
+Built and tested (118 automated tests, plus browser runs against a mock engine):
 - **File explorer** (the real HTTP API, `kk-server/tests/files.rs`): upload into new folders, no silent overwrite, stale saves refused, binary detection, mkdir/rename/delete, moving a folder into itself refused, the top folder and paths outside it refused, the inputs root, folder downloads as .zip, HTML forced to download, and members locked out of others' files.
 - **Users and roles** (the real HTTP API, `kk-server/tests/users.rs`): members can't reach secrets, users, evals, Claude Code, Codex or engine changes; see only shared engines, without configuration; see only their own workspaces, and every route into someone else's answers "not found"; can't pick unshared engines at creation or in settings; can't unlock after a restart (tested with a second server on the same home). Admins see everything and reassign workspaces. Password changes and resets end other sessions; removing a user ends theirs; admins can't remove or demote themselves. Vault tests cover version-1 migration, promotion and demotion, and the always-an-unlocking-admin rule.
 - **Inference** (mock OpenAI-compatible servers):
@@ -595,6 +614,7 @@ Built and tested (114 automated tests, plus browser runs against a mock engine):
   - files over 2 MiB and long outputs are fully reachable;
   - rewind restores files and conversation and can be undone;
   - editing a message rewinds files and conversation to just before it (only your own messages; no undo point);
+  - the time-taken summary follows its setting and lands under the final reply; its phases (checklist, approvals not counted, model/tools/engine waits) have unit tests;
   - earlier features: checklist nudge, skills, parallel helpers, reviewer FAIL then PASS, resume after a crash, locked runtime, evals, VM proposals, the memory budget, read-only `/inputs`.
 - **Kernel-level:**
   - read-only confinement against the real kernel (bind remount, `no_new_privs`, can't be undone);
@@ -608,7 +628,8 @@ Built and tested (114 automated tests, plus browser runs against a mock engine):
   - a plan-first run with an edited plan;
   - a cut-off reply and its continuation;
   - the ledger, an independent review shown as *Verified*;
-  - the Inference panel, and editing and removing a message (light, dark and narrow).
+  - the Inference panel, and editing and removing a message (light, dark and narrow);
+  - two workspaces on a one-slot engine: the second shows *Queued* in the chat and the sidebar, then a time summary.
 
 Claude Code engine: see "Claude Code engine → Tested" above for what was run against the real CLI, and what was not.
 
