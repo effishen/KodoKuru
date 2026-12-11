@@ -117,6 +117,21 @@ fn last_final_seq(ws: &Workspace, agent_id: &str) -> Result<i64> {
         .unwrap_or(0))
 }
 
+/// Add the "time taken" summary under the run's final reply (if the
+/// workspace wants one for this run).
+fn time_summary(ws: &Workspace, agent_id: &str, inputs_after: i64) {
+    let mode = ws.settings().time_summary;
+    if mode == TimeSummary::Off {
+        return;
+    }
+    let Ok(events) = ws.store().events_after(inputs_after, 200_000) else {
+        return;
+    };
+    if let Some(kind) = crate::timing::summarize(&events, agent_id, mode, chrono::Utc::now()) {
+        let _ = ws.emit(Some(agent_id), kind);
+    }
+}
+
 async fn run_inner(ws: &Arc<Workspace>, agent_id: &str, ctl: &RunCtl) -> Result<(), Abort> {
     let store = ws.store();
     let agent = store
@@ -170,6 +185,7 @@ async fn run_inner(ws: &Arc<Workspace>, agent_id: &str, ctl: &RunCtl) -> Result<
             }
         }
         run_turns(ws, &agent, ctl, Mode::Main { inputs_after }).await?;
+        time_summary(ws, agent_id, inputs_after);
         ws.set_run_state(agent_id, RunState::Idle);
         if !ws.finish_or_continue(agent_id, ctl) {
             return Ok(());
@@ -1166,7 +1182,8 @@ async fn call_llm(
                     agent_id,
                     RunState::WaitingEngine {
                         engine: engine.id.clone(),
-                        reason: "busy with another agent".into(),
+                        reason: queue_reason(engine, &sem),
+                        queued: true,
                     },
                 );
                 tokio::select! {
@@ -1259,6 +1276,7 @@ async fn call_llm(
                     RunState::WaitingEngine {
                         engine: engine.id.clone(),
                         reason: kk_llm::truncate(&msg, 200),
+                        queued: false,
                     },
                 );
                 tokio::select! {
@@ -1888,4 +1906,14 @@ mod tests {
         );
         assert_eq!(parse_review("VERDICT: probably fine"), None);
     }
+}
+
+/// Why a request is queued, for the run state the UI shows.
+fn queue_reason(engine: &EngineConfig, sem: &tokio::sync::Semaphore) -> String {
+    let max = engine.max_concurrent.max(1) as usize;
+    let busy = max.saturating_sub(sem.available_permits()).max(1);
+    format!(
+        "busy with {busy} other request{} (it takes {max} at a time)",
+        if busy == 1 { "" } else { "s" }
+    )
 }

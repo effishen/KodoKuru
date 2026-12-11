@@ -125,6 +125,13 @@ pub enum MessageKind {
     Harness,
 }
 
+/// One line of a time summary.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TimePhase {
+    pub label: String,
+    pub ms: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum RunState {
@@ -134,6 +141,10 @@ pub enum RunState {
     WaitingEngine {
         engine: String,
         reason: String,
+        /// Waiting only for a free slot: the engine is up but serving as
+        /// many requests as it may at once (its `max_concurrent`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        queued: bool,
     },
     WaitingApproval,
     /// Waiting for the vault to be unlocked.
@@ -297,6 +308,18 @@ pub enum EventKind {
         conversation: bool,
         /// Checkpoint of the state before the rewind (to undo it).
         undo: String,
+    },
+    /// How long a run took, added under its final reply (see
+    /// `WorkspaceSettings::time_summary`). Times are measured by KodoKuru,
+    /// not by the model. `phases` follow the agent's checklist when it kept
+    /// one, otherwise model, tool and engine-wait time.
+    TimeTaken {
+        started: crate::Timestamp,
+        ended: crate::Timestamp,
+        total_ms: u64,
+        /// Time spent waiting for you (approvals); not counted as active.
+        waited_ms: u64,
+        phases: Vec<TimePhase>,
     },
     /// An agent that runs on an external agent engine (Claude Code) has a
     /// conversation there too: its session id, and the last event of this

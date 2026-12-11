@@ -967,6 +967,57 @@ async fn agent_views(w: &Workspace) -> anyhow::Result<Vec<Value>> {
     Ok(out)
 }
 
+/// What a workspace is doing, for the sidebar: `approval` (needs you),
+/// `working` (an agent is being processed), `queued` (waiting for a free
+/// engine slot), `waiting` (engine offline or at a usage limit), `paused`,
+/// `error` or `idle`. A main agent that is only waiting for its helpers
+/// takes their state.
+fn workspace_status(w: &kk_agent::Workspace, agents: &[AgentInfo]) -> serde_json::Value {
+    if !w.pending_approvals().is_empty() {
+        return json!({"state": "approval"});
+    }
+    let state = |a: &AgentInfo| {
+        w.store()
+            .run_state(&a.id)
+            .ok()
+            .flatten()
+            .unwrap_or(RunState::Idle)
+    };
+    let helpers_busy = agents.iter().any(|a| !a.is_main() && w.is_running(&a.id));
+    let busy: Vec<(&AgentInfo, RunState)> = agents
+        .iter()
+        .filter(|a| w.is_running(&a.id) && !(a.is_main() && helpers_busy))
+        .map(|a| (a, state(a)))
+        .collect();
+    let working = busy
+        .iter()
+        .filter(|(_, s)| matches!(s, RunState::Running))
+        .count();
+    if working > 0 {
+        return json!({"state": "working", "agents": working});
+    }
+    if let Some((_, RunState::WaitingEngine { engine, reason, .. })) = busy
+        .iter()
+        .find(|(_, s)| matches!(s, RunState::WaitingEngine { queued: true, .. }))
+    {
+        return json!({"state": "queued", "engine": engine, "detail": reason});
+    }
+    if let Some((_, RunState::WaitingEngine { engine, reason, .. })) = busy
+        .iter()
+        .find(|(_, s)| matches!(s, RunState::WaitingEngine { .. }))
+    {
+        return json!({"state": "waiting", "engine": engine, "detail": reason});
+    }
+    if !busy.is_empty() || helpers_busy {
+        return json!({"state": "working", "agents": busy.len().max(1)});
+    }
+    match agents.iter().find(|a| a.is_main()).map(state) {
+        Some(RunState::Paused { reason }) => json!({"state": "paused", "detail": reason}),
+        Some(RunState::Error { message }) => json!({"state": "error", "detail": message}),
+        _ => json!({"state": "idle"}),
+    }
+}
+
 pub async fn list_workspaces(State(st): State<AppState>, a: Authed) -> R {
     let mut out = Vec::new();
     for w in st.rt.workspaces().await {
@@ -976,7 +1027,9 @@ pub async fn list_workspaces(State(st): State<AppState>, a: Authed) -> R {
         }
         let agents = w.agents()?;
         let running = agents.iter().filter(|a| w.is_running(&a.id)).count();
+        let status = workspace_status(&w, &agents);
         out.push(json!({
+            "status": status,
             "id": w.id(),
             "name": w.name(),
             "template": w.manifest().template,

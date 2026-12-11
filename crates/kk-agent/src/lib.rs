@@ -12,6 +12,7 @@ pub mod mcp;
 pub mod prompt;
 pub mod runtime;
 pub mod skills;
+pub mod timing;
 pub mod tools;
 pub mod workspace;
 

@@ -922,6 +922,7 @@ async fn invoke(
                 RunState::WaitingEngine {
                     engine: engine.id.clone(),
                     reason,
+                    queued: false,
                 },
             ),
             Out::Running => ws.set_run_state(&agent.id, RunState::Running),
@@ -1126,7 +1127,8 @@ pub(crate) async fn run_turns(
             End::UsageLimit(resets) => {
                 claude::wait_for_limit(ws, &agent.id, engine, ctl, resets, "ChatGPT").await?
             }
-            End::Auth(msg) => return exit_paused(format!(
+            End::Auth(msg) => {
+                return exit_paused(format!(
                 "Codex is not signed in for engine `{}` ({}); sign in under Settings → Engines{}",
                 engine.id,
                 kk_llm::truncate(&msg, 200),
@@ -1135,7 +1137,8 @@ pub(crate) async fn run_turns(
                 } else {
                     ", or check the API key"
                 }
-            )),
+            ))
+            }
             End::Failed(msg) => {
                 failures += 1;
                 if failures >= 2 {

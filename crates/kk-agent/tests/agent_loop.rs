@@ -1497,6 +1497,44 @@ async fn editing_a_message_rewinds_to_just_before_it() {
 }
 
 #[tokio::test]
+async fn time_summary_follows_the_setting() {
+    let s = script(vec![text("Quick answer."), text("Another one.")], vec![]);
+    let (_d, rt) = setup(s.clone(), 1).await;
+    let ws = rt.create_workspace("Timing", "general", "").await.unwrap();
+    ws.update_manifest(|m| m.settings.verification = Verification::Off)
+        .unwrap();
+    let main = ws.main_agent().unwrap();
+    let timed = |ws: &kk_agent::Workspace| {
+        ws.store()
+            .agent_events(&main.id, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|e| matches!(e.kind, EventKind::TimeTaken { .. }))
+            .count()
+    };
+    // A short, simple run gets none by default.
+    ws.send_user_message("hi").unwrap();
+    wait_idle(&ws, &main.id, 1).await;
+    assert_eq!(timed(&ws), 0);
+    // "Always" adds one under the final reply.
+    ws.update_manifest(|m| m.settings.time_summary = TimeSummary::Always)
+        .unwrap();
+    ws.send_user_message("again").unwrap();
+    wait_idle(&ws, &main.id, 2).await;
+    wait_for(|| timed(&ws) == 1).await;
+    let ev = ws.store().agent_events(&main.id, 0).unwrap();
+    let last = ev
+        .iter()
+        .rfind(|e| matches!(e.kind, EventKind::TimeTaken { .. }))
+        .unwrap();
+    let reply = ev
+        .iter()
+        .rfind(|e| matches!(e.kind, EventKind::Assistant { .. }))
+        .unwrap();
+    assert!(last.seq > reply.seq);
+}
+
+#[tokio::test]
 async fn ledger_survives_compaction_and_reaches_reviewers() {
     let s = script(
         vec![

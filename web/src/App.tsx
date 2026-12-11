@@ -2,7 +2,12 @@ import { Inspector, Ledger } from "./components/Panels";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, live } from "./api";
 import { useGlobalLive, useLocalStorage, useWorkspace } from "./hooks";
-import type { AppState, Template, WorkspaceSummary } from "./types";
+import type {
+  AppState,
+  Template,
+  WorkspaceStatus,
+  WorkspaceSummary,
+} from "./types";
 import { Login, Setup } from "./components/Auth";
 import { Chat, stateLabel } from "./components/Chat";
 import { Close, Dots, Gear, Logo, Panel, Plus, Menu } from "./components/Icons";
@@ -139,6 +144,41 @@ const PANEL_TABS: PanelTab[] = [
   "inference",
 ];
 
+// A workspace's status, from the server (older servers: the running count).
+const st = (w: WorkspaceSummary): WorkspaceStatus =>
+  w.status ??
+  (w.approvals
+    ? { state: "approval" }
+    : w.running
+      ? { state: "working" }
+      : { state: "idle" });
+
+function statusText(s: WorkspaceStatus): string {
+  switch (s.state) {
+    case "working":
+      return (s.agents ?? 1) > 1 ? `Working · ${s.agents} agents` : "Working";
+    case "queued":
+      return `Queued for ${s.engine}`;
+    case "waiting":
+      return `Waiting for ${s.engine}`;
+    case "approval":
+      return "Needs your approval";
+    case "paused":
+      return "Paused";
+    case "error":
+      return "Stopped: error";
+    default:
+      return "";
+  }
+}
+
+const dotClass = (s: WorkspaceStatus) =>
+  s.state === "working"
+    ? "running"
+    : s.state === "queued" || s.state === "waiting"
+      ? "waiting"
+      : s.state;
+
 function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [wsId, setWsId] = useLocalStorage<string | null>("kk.ws", null);
@@ -227,7 +267,23 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
     [events],
   );
   useEffect(() => {
-    // Keep sidebar counts fresh while agents run.
+    // Statuses change with run states and approvals in any workspace.
+    let t: number | undefined;
+    const off = live.subscribe((m) => {
+      if (
+        m.live === "event" &&
+        ["run_state", "approval_requested", "approval_resolved"].includes(
+          m.event?.type,
+        )
+      ) {
+        window.clearTimeout(t);
+        t = window.setTimeout(loadWs, 300);
+      }
+    });
+    return () => (off(), window.clearTimeout(t));
+  }, [loadWs]);
+  useEffect(() => {
+    // And a slow poll as a fallback.
     const t = window.setInterval(loadWs, 15000);
     return () => window.clearInterval(t);
   }, [loadWs]);
@@ -281,16 +337,18 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
                     className={`ws-item ${w.id === wsId ? "on" : ""}`}
                     onClick={() => (setWsId(w.id), setSettings(false))}
                   >
-                    <span
-                      className={`status-dot ${w.running ? "running" : "idle"}`}
-                    />
-                    <span className="ws-name">{w.name}</span>
-                    {w.approvals > 0 && (
-                      <span className="badge warn">{w.approvals}</span>
-                    )}
-                    {w.running > 0 && (
-                      <span className="badge">{w.running}</span>
-                    )}
+                    <span className={`status-dot ${dotClass(st(w))}`} />
+                    <span className="ws-text">
+                      <span className="ws-name">{w.name}</span>
+                      {st(w).state !== "idle" && (
+                        <span
+                          className={`ws-status ${st(w).state}`}
+                          title={st(w).detail}
+                        >
+                          {statusText(st(w))}
+                        </span>
+                      )}
+                    </span>
                   </button>
                   <button
                     className="icon-btn small ws-more"

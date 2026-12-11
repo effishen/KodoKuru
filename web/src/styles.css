@@ -353,6 +353,7 @@ code {
 @media (prefers-reduced-motion: reduce) {
   .status-dot.running,
   .status-dot.waiting,
+  .activity > svg,
   .spinner {
     animation: none !important;
   }
@@ -568,14 +569,79 @@ pre.plain {
 .notice.check {
   font-style: italic;
 }
-.working {
+/* What the agent is doing now (under the conversation) */
+.activity {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: flex-start;
+  gap: 10px;
   color: var(--muted);
   font-size: 13px;
+  padding: 2px 0;
 }
-.working.waiting_engine {
+.activity > .spinner,
+.activity > svg {
+  margin-top: 2px;
+  flex: none;
+}
+.activity-text {
+  min-width: 0;
+}
+.activity-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  color: var(--text);
+}
+.activity-title code {
+  font-size: 12px;
+}
+.activity-time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+.activity-detail {
+  margin-top: 2px;
+  line-height: 1.45;
+}
+.activity-cmd {
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.activity.queued,
+.activity.waiting {
+  border: 1px solid var(--warn);
+  background: var(--warn-soft);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.activity.queued > svg,
+.activity.waiting > svg,
+.activity.queued .activity-title b,
+.activity.waiting .activity-title b {
+  color: var(--warn);
+}
+.activity.queued > svg,
+.activity.waiting > svg {
+  animation: pulse 2s ease-in-out infinite;
+}
+.activity-helpers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+.activity-chip {
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 12px;
+}
+.activity-chip.queued,
+.activity-chip.waiting {
+  border-color: var(--warn);
   color: var(--warn);
 }
 .spinner {
@@ -2749,4 +2815,45 @@ a.icon-btn {
 .explorer-about {
   margin: 0 2px 8px;
   line-height: 1.4;
+}
+
+/* Sidebar: what each workspace is doing, under its name */
+.ws-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ws-status {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-status.working {
+  color: var(--accent);
+}
+.ws-status.queued,
+.ws-status.waiting {
+  color: var(--warn);
+}
+.ws-status.approval {
+  color: var(--info);
+}
+.ws-status.error {
+  color: var(--err);
+}
+
+/* "Time taken" under a run's final reply */
+.time-taken {
+  font-size: 13px;
+  border-left: 2px solid var(--border-strong);
+  padding: 2px 0 2px 12px;
+  line-height: 1.5;
+}
+.time-taken ul {
+  margin: 2px 0;
+  padding-left: 18px;
 }

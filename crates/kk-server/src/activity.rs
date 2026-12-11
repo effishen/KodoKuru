@@ -25,7 +25,7 @@ pub struct Activity {
 pub struct AgentActivity {
     pub workspace: String,
     pub agent: String,
-    /// working | waiting_engine | waiting_approval | locked | paused
+    /// working | queued | waiting_engine | waiting_approval | locked | paused
     pub state: String,
     pub engine: String,
     pub detail: String,
@@ -51,6 +51,11 @@ pub async fn snapshot(rt: &Arc<Runtime>, evals_running: bool) -> Activity {
                     ("locked", String::new())
                 }
                 RunState::Running => ("working", String::new()),
+                RunState::WaitingEngine {
+                    reason,
+                    queued: true,
+                    ..
+                } => ("queued", reason),
                 RunState::WaitingEngine { reason, .. } => ("waiting_engine", reason),
                 RunState::WaitingApproval => (
                     "waiting_approval",

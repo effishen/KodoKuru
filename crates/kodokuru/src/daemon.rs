@@ -488,6 +488,7 @@ pub(crate) fn activity_lines(
         let who = format!("{} in workspace “{}”", g.agent, g.workspace);
         out.push(match g.state.as_str() {
             "working" => format!("{who} is working (engine {})", g.engine),
+            "queued" => format!("{who} is queued for engine {} ({})", g.engine, g.detail),
             "waiting_engine" => format!("{who} is waiting for engine {}: {}", g.engine, g.detail),
             "waiting_approval" if g.detail.is_empty() => {
                 format!("{who} is waiting for your approval")

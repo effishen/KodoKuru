@@ -9,7 +9,13 @@ export type MessageKind =
 export type RunState =
   | { state: "idle" }
   | { state: "running" }
-  | { state: "waiting_engine"; engine: string; reason: string }
+  | {
+      state: "waiting_engine";
+      engine: string;
+      reason: string;
+      /** Only waiting for a free slot on a working engine. */
+      queued?: boolean;
+    }
   | { state: "waiting_approval" }
   | { state: "locked" }
   | { state: "stopped" }
@@ -140,6 +146,14 @@ type EventBody =
       auto: boolean;
       files: number;
       bytes: number;
+    }
+  | {
+      type: "time_taken";
+      started: string;
+      ended: string;
+      total_ms: number;
+      waited_ms: number;
+      phases: { label: string; ms: number }[];
     }
   | {
       type: "rewind";
@@ -336,6 +350,7 @@ export interface WorkspaceSettings {
   prompt_extra?: string;
   auto_checkpoints: boolean;
   keep_checkpoints: number;
+  time_summary: "off" | "long" | "always";
 }
 
 export interface WorkspaceDetail {
@@ -364,6 +379,15 @@ export interface WorkspaceDetail {
   last_seq: number;
 }
 
+/** What a workspace is doing, for the sidebar. */
+export interface WorkspaceStatus {
+  state:
+    "approval" | "working" | "queued" | "waiting" | "paused" | "error" | "idle";
+  engine?: string;
+  detail?: string;
+  agents?: number;
+}
+
 export interface WorkspaceSummary {
   id: string;
   name: string;
@@ -372,6 +396,7 @@ export interface WorkspaceSummary {
   agents: number;
   running: number;
   approvals: number;
+  status?: WorkspaceStatus;
   /** Owning user's id ("" = admins only). */
   owner: string;
   owner_name: string | null;
