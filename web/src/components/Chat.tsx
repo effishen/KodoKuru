@@ -6,7 +6,9 @@ import type {
   KEvent,
   ProposedEnv,
   RunState,
+  SectionSpeed,
   ToolCall,
+  Usage,
   WorkspaceDetail,
 } from "../types";
 import {
@@ -263,7 +265,15 @@ function ArgsView({ raw }: { raw: string }) {
   );
 }
 
-function Thinking({ text, live }: { text: string; live?: boolean }) {
+function Thinking({
+  text,
+  live,
+  speed,
+}: {
+  text: string;
+  live?: boolean;
+  speed?: SectionSpeed;
+}) {
   const [open, setOpen] = useState(false);
   if (!text.trim()) return null;
   return (
@@ -271,9 +281,73 @@ function Thinking({ text, live }: { text: string; live?: boolean }) {
       <button className="thinking-head" onClick={() => setOpen(!open)}>
         <Brain size={14} />
         <span>{live ? "Thinking…" : "Thought process"}</span>
+        {speed && <span className="speed">{sectionText(speed)}</span>}
         <Chevron size={14} open={open} />
       </button>
       {open && <div className="thinking-body">{text}</div>}
+    </div>
+  );
+}
+
+const fmtMs = (ms: number) =>
+  ms >= 60000
+    ? `${Math.floor(ms / 60000)} min ${Math.round((ms % 60000) / 1000)} s`
+    : ms >= 10000
+      ? `${Math.round(ms / 1000)} s`
+      : `${(ms / 1000).toFixed(1)} s`;
+
+/** "312 tok · 8.2 s · 38 tok/s" (speed only when the span is long enough
+ *  to mean something). */
+function sectionText(s: SectionSpeed) {
+  const tok = `${s.estimated ? "~" : ""}${s.tokens.toLocaleString()} tok`;
+  if (s.ms < 250 || s.tokens < 8) return tok;
+  return `${tok} · ${fmtMs(s.ms)} · ${(s.tokens / (s.ms / 1000)).toFixed(1)} tok/s`;
+}
+
+/** Speeds under an assistant turn: the reply (and tool calls) as they
+ *  streamed, and how long the prompt took to process. */
+function SpeedLine({ usage }: { usage?: Usage | null }) {
+  if (!usage) return null;
+  const secs = usage.sections ?? [];
+  const reply = secs.find((s) => s.kind === "reply");
+  const tools = secs.find((s) => s.kind === "tool_calls");
+  const parts: { label: string; text: string; title?: string }[] = [];
+  if (reply) parts.push({ label: "Reply", text: sectionText(reply) });
+  if (tools) parts.push({ label: "Tool calls", text: sectionText(tools) });
+  const ft = usage.first_token_ms;
+  if (ft != null && ft > 0) {
+    const p = usage.prompt_tokens;
+    parts.push({
+      label: "Prompt",
+      text:
+        p > 0
+          ? `${p.toLocaleString()} tok · ${fmtMs(ft)}${ft >= 250 ? ` · ${Math.round(p / (ft / 1000)).toLocaleString()} tok/s` : ""}`
+          : fmtMs(ft),
+      title:
+        "Time until the first token: the server reading the prompt (prefill), plus the network.",
+    });
+  }
+  if (!parts.length) return null;
+  const total = usage.elapsed_ms;
+  return (
+    <div
+      className="speed-line"
+      title={
+        secs.some((s) => s.estimated)
+          ? "~ = estimated: the server's token count shared out by length, or about 4 characters per token when it gives none."
+          : undefined
+      }
+    >
+      {parts.map((p) => (
+        <span key={p.label} title={p.title}>
+          <b>{p.label}</b> {p.text}
+        </span>
+      ))}
+      {total > 0 && (
+        <span>
+          <b>Total</b> {fmtMs(total)}
+        </span>
+      )}
     </div>
   );
 }
@@ -744,7 +818,12 @@ function Timeline({
       case "assistant":
         items.push(
           <div key={e.seq} className="row assistant">
-            {e.reasoning && <Thinking text={e.reasoning} />}
+            {e.reasoning && (
+              <Thinking
+                text={e.reasoning}
+                speed={e.usage?.sections?.find((x) => x.kind === "thinking")}
+              />
+            )}
             {e.content.trim() && <Markdown text={e.content} />}
             {e.cut_off && (
               <div className="notice warn small">
@@ -771,6 +850,7 @@ function Timeline({
                 ))}
               </div>
             )}
+            <SpeedLine usage={e.usage} />
           </div>,
         );
         break;

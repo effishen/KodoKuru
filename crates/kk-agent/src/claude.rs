@@ -426,7 +426,7 @@ impl Stream {
                 let u = &msg["usage"];
                 if u.is_object() {
                     let input = u["input_tokens"].as_u64().unwrap_or(0) + u["cache_read_input_tokens"].as_u64().unwrap_or(0) + u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
-                    p.usage = Some(Usage { prompt_tokens: input as u32, completion_tokens: u["output_tokens"].as_u64().unwrap_or(0) as u32, elapsed_ms: 0 });
+                    p.usage = Some(Usage { prompt_tokens: input as u32, completion_tokens: u["output_tokens"].as_u64().unwrap_or(0) as u32, ..Default::default() });
                 }
                 // A tool call can start running before the message ends:
                 // record it (with the text before it) right away, so the

@@ -2589,3 +2589,24 @@ a.icon-btn {
 .composer {
   padding-left: 8px;
 }
+
+/* ---- Token speeds ---- */
+.thinking-head .speed {
+  margin-left: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.speed-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.speed-line b {
+  font-weight: 600;
+  color: var(--muted);
+}
