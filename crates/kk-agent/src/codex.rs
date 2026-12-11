@@ -59,19 +59,37 @@ pub fn program(engine: &EngineConfig, home_root: &Path) -> Result<Program> {
     } else if let Some(p) = crate::codex_setup::managed_program(home_root) {
         p
     } else {
-        claude::which("codex").context("Codex is not installed: install it in Settings → Engines")?
+        claude::which("codex")
+            .context("Codex is not installed: install it in Settings → Engines")?
     };
-    let path = given.canonicalize().with_context(|| format!("Codex program {}", given.display()))?;
+    let path = given
+        .canonicalize()
+        .with_context(|| format!("Codex program {}", given.display()))?;
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-    let system = ["/usr", "/etc", "/opt", "/nix"].iter().any(|s| dir.starts_with(s));
-    Ok(Program { path, extra_ro: if system { vec![] } else { vec![dir] }, path_env: "/usr/local/bin:/usr/bin:/bin".into() })
+    let system = ["/usr", "/etc", "/opt", "/nix"]
+        .iter()
+        .any(|s| dir.starts_with(s));
+    Ok(Program {
+        path,
+        extra_ro: if system { vec![] } else { vec![dir] },
+        path_env: "/usr/local/bin:/usr/bin:/bin".into(),
+    })
 }
 
 fn proxy_env() -> Vec<(String, String)> {
-    ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR"]
-        .iter()
-        .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
-        .collect()
+    [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+    ]
+    .iter()
+    .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
+    .collect()
 }
 
 /// Run `codex` outside the sandbox with KodoKuru's Codex folder and nothing
@@ -102,14 +120,29 @@ pub async fn auth_status(home_root: &Path, engine: &EngineConfig, has_key: bool)
         .await
         .ok()
         .and_then(Result::ok)
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().trim_start_matches("codex-cli").trim().to_string())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .trim_start_matches("codex-cli")
+                .trim()
+                .to_string()
+        })
         .unwrap_or_default();
     if !engine.api_key.is_empty() {
         return Ok(json!({"version": version, "signed_in": has_key, "method": "api_key"}));
     }
     let mut c: tokio::process::Command = plain_command(home_root, engine)?.into();
-    let out = tokio::time::timeout(Duration::from_secs(20), c.args(["login", "status"]).output()).await.context("codex login status timed out")??;
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let out = tokio::time::timeout(
+        Duration::from_secs(20),
+        c.args(["login", "status"]).output(),
+    )
+    .await
+    .context("codex login status timed out")??;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     let signed_in = out.status.success();
     let method = if !signed_in {
         "none"
@@ -129,10 +162,22 @@ fn toml_str(s: &str) -> String {
 }
 
 /// Codex's command line (after the program).
-pub fn codex_args(engine: &EngineConfig, session: Option<&str>, token: &str, instructions: &str) -> Vec<String> {
-    let mut a: Vec<String> = ["exec", "--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "-C", "/workspace"]
-        .map(String::from)
-        .to_vec();
+pub fn codex_args(
+    engine: &EngineConfig,
+    session: Option<&str>,
+    token: &str,
+    instructions: &str,
+) -> Vec<String> {
+    let mut a: Vec<String> = [
+        "exec",
+        "--json",
+        "--skip-git-repo-check",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "-C",
+        "/workspace",
+    ]
+    .map(String::from)
+    .to_vec();
     let mut c = |kv: String| {
         a.push("-c".into());
         a.push(kv);
@@ -144,13 +189,29 @@ pub fn codex_args(engine: &EngineConfig, session: Option<&str>, token: &str, ins
     c("cli_auth_credentials_store=\"file\"".into());
     c("model_reasoning_summary=\"auto\"".into());
     c(format!("developer_instructions={}", toml_str(instructions)));
-    c(format!("mcp_servers.{}.command=\"/kk/bin/kodokuru\"", mcp::SERVER));
-    c(format!("mcp_servers.{}.args=[\"mcp-bridge\", \"/kk/mcp.sock\"]", mcp::SERVER));
-    c(format!("mcp_servers.{}.env={{ KODOKURU_MCP_TOKEN = {} }}", mcp::SERVER, toml_str(token)));
+    c(format!(
+        "mcp_servers.{}.command=\"/kk/bin/kodokuru\"",
+        mcp::SERVER
+    ));
+    c(format!(
+        "mcp_servers.{}.args=[\"mcp-bridge\", \"/kk/mcp.sock\"]",
+        mcp::SERVER
+    ));
+    c(format!(
+        "mcp_servers.{}.env={{ KODOKURU_MCP_TOKEN = {} }}",
+        mcp::SERVER,
+        toml_str(token)
+    ));
     c(format!("mcp_servers.{}.required=true", mcp::SERVER));
-    c(format!("mcp_servers.{}.startup_timeout_sec=60", mcp::SERVER));
+    c(format!(
+        "mcp_servers.{}.startup_timeout_sec=60",
+        mcp::SERVER
+    ));
     // Tools can wait for approvals or long VM commands.
-    c(format!("mcp_servers.{}.tool_timeout_sec=86400", mcp::SERVER));
+    c(format!(
+        "mcp_servers.{}.tool_timeout_sec=86400",
+        mcp::SERVER
+    ));
     if let Some(e) = &engine.reasoning_effort {
         c(format!("model_reasoning_effort={}", toml_str(e)));
     }
@@ -186,12 +247,28 @@ pub fn child_env(program: &Program, key: Option<&str>) -> Vec<(String, String)> 
 
 /// bubblewrap arguments for one Codex run.
 #[allow(clippy::too_many_arguments)]
-pub fn bwrap_args(program: &Program, files: &Path, inputs: &Path, outputs: &Path, bridge: &Path, socket: &Path, config: &Path, sessions: &Path) -> Vec<OsString> {
+pub fn bwrap_args(
+    program: &Program,
+    files: &Path,
+    inputs: &Path,
+    outputs: &Path,
+    bridge: &Path,
+    socket: &Path,
+    config: &Path,
+    sessions: &Path,
+) -> Vec<OsString> {
     // The files are always read-only to Codex: it changes them only through
     // KodoKuru's tools, which apply checkpoints, plan-first and read-only.
     let mut a = claude::sandbox_head(program, files, inputs, outputs, true, bridge, socket);
-    for (flag, src, dst) in [("--bind", config, "/kk/codex"), ("--bind", sessions, "/kk/codex/sessions")] {
-        a.extend([OsString::from(flag), src.as_os_str().to_os_string(), OsString::from(dst)]);
+    for (flag, src, dst) in [
+        ("--bind", config, "/kk/codex"),
+        ("--bind", sessions, "/kk/codex/sessions"),
+    ] {
+        a.extend([
+            OsString::from(flag),
+            src.as_os_str().to_os_string(),
+            OsString::from(dst),
+        ]);
     }
     a.extend(claude::sandbox_tail());
     a
@@ -263,12 +340,33 @@ impl Stream {
         }
         self.called.insert(id.to_string(), name.clone());
         self.used_tools = true;
-        self.flush_with(out, vec![ToolCall { id: id.to_string(), name, arguments: args.to_string() }], None);
+        self.flush_with(
+            out,
+            vec![ToolCall {
+                id: id.to_string(),
+                name,
+                arguments: args.to_string(),
+            }],
+            None,
+        );
     }
 
-    fn result(&mut self, out: &mut Vec<Out>, id: &str, name: String, args: Value, output: String, is_error: bool) {
+    fn result(
+        &mut self,
+        out: &mut Vec<Out>,
+        id: &str,
+        name: String,
+        args: Value,
+        output: String,
+        is_error: bool,
+    ) {
         self.call(out, id, name.clone(), args);
-        out.push(Out::ToolResult { call_id: id.to_string(), name, output, is_error });
+        out.push(Out::ToolResult {
+            call_id: id.to_string(),
+            name,
+            output,
+            is_error,
+        });
     }
 
     /// A tool item's name and arguments as KodoKuru shows them.
@@ -277,21 +375,30 @@ impl Stream {
             "mcp_tool_call" => {
                 let server = item["server"].as_str().unwrap_or("");
                 let tool = item["tool"].as_str().unwrap_or("").to_string();
-                let name = if server == mcp::SERVER { tool } else { format!("{server}.{tool}") };
+                let name = if server == mcp::SERVER {
+                    tool
+                } else {
+                    format!("{server}.{tool}")
+                };
                 Some((name, item["arguments"].clone()))
             }
             "command_execution" => Some(("shell".into(), json!({"command": item["command"]}))),
             "file_change" => Some(("apply_patch".into(), json!({"changes": item["changes"]}))),
             "web_search" => Some(("web_search".into(), json!({"query": item["query"]}))),
             "todo_list" => Some(("update_plan".into(), json!({"items": item["items"]}))),
-            "collab_tool_call" => Some((format!("codex.{}", item["tool"].as_str().unwrap_or("agent")), json!({"prompt": item["prompt"]}))),
+            "collab_tool_call" => Some((
+                format!("codex.{}", item["tool"].as_str().unwrap_or("agent")),
+                json!({"prompt": item["prompt"]}),
+            )),
             _ => None,
         }
     }
 
     pub fn feed(&mut self, line: &str) -> Vec<Out> {
         let mut out = Vec::new();
-        let Ok(m) = serde_json::from_str::<Value>(line) else { return out };
+        let Ok(m) = serde_json::from_str::<Value>(line) else {
+            return out;
+        };
         let ty = m["type"].as_str().unwrap_or("");
         if ty.starts_with("item.") && !self.started_output {
             self.started_output = true;
@@ -318,41 +425,101 @@ impl Stream {
                         self.last_message = Some(t.clone());
                         self.pending.content.push(t);
                     }
-                    "reasoning" => self.pending.reasoning.push(item["text"].as_str().unwrap_or("").to_string()),
-                    "error" => out.push(Out::Notice { level: "warn", text: format!("Codex: {}", item["message"].as_str().unwrap_or("error")) }),
+                    "reasoning" => self
+                        .pending
+                        .reasoning
+                        .push(item["text"].as_str().unwrap_or("").to_string()),
+                    "error" => out.push(Out::Notice {
+                        level: "warn",
+                        text: format!("Codex: {}", item["message"].as_str().unwrap_or("error")),
+                    }),
                     "mcp_tool_call" => {
                         let (name, args) = Self::tool_of(item).unwrap_or_default();
                         let failed = item["status"] == "failed" || !item["error"].is_null();
                         let text = mcp_result_text(item);
-                        let is_error = failed || item["result"]["isError"].as_bool().unwrap_or(false);
+                        let is_error =
+                            failed || item["result"]["isError"].as_bool().unwrap_or(false);
                         self.result(&mut out, &id, name, args, text, is_error);
                     }
                     "command_execution" => {
                         let (name, args) = Self::tool_of(item).unwrap_or_default();
                         let code = item["exit_code"].as_i64();
-                        let text = format!("{}{}", item["aggregated_output"].as_str().unwrap_or(""), code.map(|c| format!("\n[exit {c}]")).unwrap_or_default());
-                        self.result(&mut out, &id, name, args, text, item["status"] != "completed" || code.is_some_and(|c| c != 0));
+                        let text = format!(
+                            "{}{}",
+                            item["aggregated_output"].as_str().unwrap_or(""),
+                            code.map(|c| format!("\n[exit {c}]")).unwrap_or_default()
+                        );
+                        self.result(
+                            &mut out,
+                            &id,
+                            name,
+                            args,
+                            text,
+                            item["status"] != "completed" || code.is_some_and(|c| c != 0),
+                        );
                     }
                     "file_change" => {
                         let (name, args) = Self::tool_of(item).unwrap_or_default();
                         let ok = item["status"] == "completed";
-                        let files: Vec<String> = item["changes"].as_array().into_iter().flatten().map(|c| format!("{} {}", c["kind"].as_str().unwrap_or(""), c["path"].as_str().unwrap_or(""))).collect();
-                        let text = if ok { format!("changed: {}", files.join(", ")) } else { format!("not applied: {}", files.join(", ")) };
+                        let files: Vec<String> = item["changes"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|c| {
+                                format!(
+                                    "{} {}",
+                                    c["kind"].as_str().unwrap_or(""),
+                                    c["path"].as_str().unwrap_or("")
+                                )
+                            })
+                            .collect();
+                        let text = if ok {
+                            format!("changed: {}", files.join(", "))
+                        } else {
+                            format!("not applied: {}", files.join(", "))
+                        };
                         self.result(&mut out, &id, name, args, text, !ok);
                     }
                     "web_search" => {
                         let (name, args) = Self::tool_of(item).unwrap_or_default();
                         let n = item["results"].as_array().map(|r| r.len());
-                        self.result(&mut out, &id, name, args, n.map(|n| format!("{n} results")).unwrap_or_else(|| "searched".into()), false);
+                        self.result(
+                            &mut out,
+                            &id,
+                            name,
+                            args,
+                            n.map(|n| format!("{n} results"))
+                                .unwrap_or_else(|| "searched".into()),
+                            false,
+                        );
                     }
                     "todo_list" => {
                         let (name, args) = Self::tool_of(item).unwrap_or_default();
-                        let text = item["items"].as_array().into_iter().flatten().map(|t| format!("[{}] {}", if t["completed"] == true { "x" } else { " " }, t["text"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n");
+                        let text = item["items"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|t| {
+                                format!(
+                                    "[{}] {}",
+                                    if t["completed"] == true { "x" } else { " " },
+                                    t["text"].as_str().unwrap_or("")
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
                         self.result(&mut out, &id, name, args, text, false);
                     }
                     "collab_tool_call" => {
                         let (name, args) = Self::tool_of(item).unwrap_or_default();
-                        self.result(&mut out, &id, name, args, item["status"].as_str().unwrap_or("").to_string(), item["status"] == "failed");
+                        self.result(
+                            &mut out,
+                            &id,
+                            name,
+                            args,
+                            item["status"].as_str().unwrap_or("").to_string(),
+                            item["status"] == "failed",
+                        );
                     }
                     _ => {}
                 }
@@ -369,10 +536,17 @@ impl Stream {
                 self.flush_with(&mut out, vec![], Some(usage));
             }
             "turn.failed" => {
-                self.errors.push(m["error"]["message"].as_str().unwrap_or("the turn failed").to_string());
+                self.errors.push(
+                    m["error"]["message"]
+                        .as_str()
+                        .unwrap_or("the turn failed")
+                        .to_string(),
+                );
                 self.flush_with(&mut out, vec![], None);
             }
-            "error" => self.errors.push(m["message"].as_str().unwrap_or("error").to_string()),
+            "error" => self
+                .errors
+                .push(m["message"].as_str().unwrap_or("error").to_string()),
             _ => {}
         }
         out
@@ -393,7 +567,12 @@ impl Stream {
         if low.contains("usage limit") {
             return End::UsageLimit(reset_time(&all, chrono::Utc::now()));
         }
-        if low.contains("not logged in") || low.contains("401 unauthorized") || low.contains("please log in") || low.contains("refresh token") || low.contains("codex login") {
+        if low.contains("not logged in")
+            || low.contains("401 unauthorized")
+            || low.contains("please log in")
+            || low.contains("refresh token")
+            || low.contains("codex login")
+        {
             return End::Auth(kk_llm::truncate(all.trim(), 300));
         }
         if self.completed && self.errors.is_empty() {
@@ -425,7 +604,11 @@ fn reset_time(text: &str, now: chrono::DateTime<chrono::Utc>) -> Option<i64> {
         .map(|w| {
             let t = w.trim_end_matches(',');
             let digits = t.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-            if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) && t.len() > digits.len() && ["st", "nd", "rd", "th"].contains(&&t[digits.len()..]) {
+            if !digits.is_empty()
+                && digits.chars().all(|c| c.is_ascii_digit())
+                && t.len() > digits.len()
+                && ["st", "nd", "rd", "th"].contains(&&t[digits.len()..])
+            {
                 format!("{digits}{}", if w.ends_with(',') { "," } else { "" })
             } else {
                 w.to_string()
@@ -443,14 +626,23 @@ fn reset_time(text: &str, now: chrono::DateTime<chrono::Utc>) -> Option<i64> {
     }
     NaiveDateTime::parse_from_str(&cleaned, "%b %d, %Y %I:%M %p")
         .ok()
-        .or_else(|| NaiveDate::parse_from_str(&cleaned, "%b %d, %Y").ok().and_then(|d| d.and_hms_opt(0, 0, 0)))
+        .or_else(|| {
+            NaiveDate::parse_from_str(&cleaned, "%b %d, %Y")
+                .ok()
+                .and_then(|d| d.and_hms_opt(0, 0, 0))
+        })
         .map(|d| chrono::Utc.from_utc_datetime(&d).timestamp())
 }
 
 // ------------------------------------------------------------------ running
 
 /// Instructions KodoKuru gives Codex (its developer instructions).
-fn instructions(ws: &Workspace, agent: &AgentInfo, helper_engine: Option<&EngineConfig>, read_only: bool) -> String {
+fn instructions(
+    ws: &Workspace,
+    agent: &AgentInfo,
+    helper_engine: Option<&EngineConfig>,
+    read_only: bool,
+) -> String {
     let settings = ws.settings();
     let mut s = format!(
         "## KodoKuru\n\
@@ -478,7 +670,10 @@ fn instructions(ws: &Workspace, agent: &AgentInfo, helper_engine: Option<&Engine
         s.push_str("- You are read-only here: KodoKuru does not let you change files, and your commands run read-only.\n");
     }
     if !settings.prompt_extra.trim().is_empty() {
-        s.push_str(&format!("\n## Workspace instructions\n{}\n", settings.prompt_extra.trim()));
+        s.push_str(&format!(
+            "\n## Workspace instructions\n{}\n",
+            settings.prompt_extra.trim()
+        ));
     }
     s
 }
@@ -490,18 +685,35 @@ struct Invocation {
 
 /// Run Codex once: send the agent's new messages (or `extra`), record what
 /// happens, and report how it ended.
-async fn invoke(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, ctl: &RunCtl, only: Option<&'static [&'static str]>, extra: Option<&str>, purpose: &str) -> Result<Invocation, Abort> {
+async fn invoke(
+    ws: &Arc<Workspace>,
+    agent: &AgentInfo,
+    engine: &EngineConfig,
+    ctl: &RunCtl,
+    only: Option<&'static [&'static str]>,
+    extra: Option<&str>,
+    purpose: &str,
+) -> Result<Invocation, Abort> {
     let rt = &ws.rt;
     let record = extra.is_none();
     let (session, upto) = claude::current_session(ws, &agent.id, &engine.id)?;
 
     let hist = context::load(ws.store(), &agent.id)?;
     let agents = ws.agents()?;
-    let pending: Vec<&Event> = hist.events.iter().filter(|e| e.seq > upto && matches!(e.kind, EventKind::Message { .. })).collect();
+    let pending: Vec<&Event> = hist
+        .events
+        .iter()
+        .filter(|e| e.seq > upto && matches!(e.kind, EventKind::Message { .. }))
+        .collect();
     let mut prompt = String::new();
     if session.is_none() {
         let first = pending.first().map(|e| e.seq).unwrap_or(i64::MAX);
-        let earlier: Vec<Event> = hist.events.iter().filter(|e| e.seq < first).cloned().collect();
+        let earlier: Vec<Event> = hist
+            .events
+            .iter()
+            .filter(|e| e.seq < first)
+            .cloned()
+            .collect();
         if !earlier.is_empty() || hist.summary.is_some() {
             let mut h = String::new();
             if let Some(s) = &hist.summary {
@@ -532,7 +744,11 @@ async fn invoke(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, c
                         Sender::User => prompt.push_str(text),
                         Sender::Harness => prompt.push_str(&format!("[KodoKuru] {text}")),
                         Sender::Agent { id } => {
-                            let name = agents.iter().find(|a| &a.id == id).map(|a| a.name.clone()).unwrap_or_else(|| id.clone());
+                            let name = agents
+                                .iter()
+                                .find(|a| &a.id == id)
+                                .map(|a| a.name.clone())
+                                .unwrap_or_else(|| id.clone());
                             prompt.push_str(&format!("[Message from {name}]\n{text}"))
                         }
                     }
@@ -551,31 +767,77 @@ async fn invoke(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, c
     }
     let config = config_dir(&rt.home.root);
     let sessions = ws.root().join("codex").join("sessions");
-    for d in [&config, &config.join("sessions"), &sessions, &ws.outputs_dir(), &ws.inputs_dir(), &ws.files_dir()] {
+    for d in [
+        &config,
+        &config.join("sessions"),
+        &sessions,
+        &ws.outputs_dir(),
+        &ws.inputs_dir(),
+        &ws.files_dir(),
+    ] {
         std::fs::create_dir_all(d).map_err(|e| Abort::Fail(anyhow!("{}: {e}", d.display())))?;
     }
     let socket = Registry::socket(rt).await.map_err(Abort::Fail)?;
-    let bridge = std::env::current_exe().and_then(|p| p.canonicalize()).map_err(|e| Abort::Fail(e.into()))?;
-    let bridge = std::env::var_os("KODOKURU_BRIDGE").map(PathBuf::from).unwrap_or(bridge);
+    let bridge = std::env::current_exe()
+        .and_then(|p| p.canonicalize())
+        .map_err(|e| Abort::Fail(e.into()))?;
+    let bridge = std::env::var_os("KODOKURU_BRIDGE")
+        .map(PathBuf::from)
+        .unwrap_or(bridge);
     let key = rt.resolve_key(&engine.api_key).await.map_err(Abort::Fail)?;
     let settings = ws.settings();
-    let helper_engine = if agent.is_main() { claude::rt_helper(ws, &settings).await } else { None };
-    let registration = Registry::register(rt, McpSession { ws: ws.clone(), agent: agent.clone(), ctl: ctl.clone(), only, all_tools: true });
-    let args = codex_args(engine, session.as_deref(), &registration.token, &instructions(ws, agent, helper_engine.as_ref(), agent.read_only));
+    let helper_engine = if agent.is_main() {
+        claude::rt_helper(ws, &settings).await
+    } else {
+        None
+    };
+    let registration = Registry::register(
+        rt,
+        McpSession {
+            ws: ws.clone(),
+            agent: agent.clone(),
+            ctl: ctl.clone(),
+            only,
+            all_tools: true,
+        },
+    );
+    let args = codex_args(
+        engine,
+        session.as_deref(),
+        &registration.token,
+        &instructions(ws, agent, helper_engine.as_ref(), agent.read_only),
+    );
 
     let mut cmd = tokio::process::Command::new("bwrap");
-    cmd.args(bwrap_args(&program, &ws.files_dir(), &ws.inputs_dir(), &ws.outputs_dir(), &bridge, &socket, &config, &sessions));
+    cmd.args(bwrap_args(
+        &program,
+        &ws.files_dir(),
+        &ws.inputs_dir(),
+        &ws.outputs_dir(),
+        &bridge,
+        &socket,
+        &config,
+        &sessions,
+    ));
     cmd.arg("--").arg(&program.path).args(&args);
     cmd.env_clear();
     for (k, v) in child_env(&program, key.as_deref()) {
         cmd.env(k, v);
     }
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     let started = std::time::Instant::now();
-    let mut child = cmd.spawn().map_err(|e| Abort::Fail(anyhow!("starting Codex: {e}")))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| Abort::Fail(anyhow!("starting Codex: {e}")))?;
     {
         let mut stdin = child.stdin.take().context("stdin").map_err(Abort::Fail)?;
-        stdin.write_all(prompt.as_bytes()).await.map_err(|e| Abort::Fail(e.into()))?;
+        stdin
+            .write_all(prompt.as_bytes())
+            .await
+            .map_err(|e| Abort::Fail(e.into()))?;
         drop(stdin);
     }
     let stderr = child.stderr.take().context("stderr").map_err(Abort::Fail)?;
@@ -584,11 +846,18 @@ async fn invoke(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, c
         let _ = stderr.take(256 * 1024).read_to_end(&mut buf).await;
         String::from_utf8_lossy(&buf).into_owned()
     });
-    let mut lines = BufReader::new(child.stdout.take().context("stdout").map_err(Abort::Fail)?).lines();
+    let mut lines =
+        BufReader::new(child.stdout.take().context("stdout").map_err(Abort::Fail)?).lines();
     let mut stream = Stream::default();
     let wid = ws.id().to_string();
     ws.set_run_state(&agent.id, RunState::Running);
-    rt.publish(Some(&wid), Live::Phase { agent_id: agent.id.clone(), phase: "waiting".into() });
+    rt.publish(
+        Some(&wid),
+        Live::Phase {
+            agent_id: agent.id.clone(),
+            phase: "waiting".into(),
+        },
+    );
     let mut first_token_ms = None;
     let mut session_recorded = false;
     let mut cancelled = false;
@@ -596,28 +865,76 @@ async fn invoke(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, c
         match o {
             Out::Generating => {
                 first_token_ms.get_or_insert(started.elapsed().as_millis() as u64);
-                rt.publish(Some(&wid), Live::Phase { agent_id: agent.id.clone(), phase: "generating".into() });
+                rt.publish(
+                    Some(&wid),
+                    Live::Phase {
+                        agent_id: agent.id.clone(),
+                        phase: "generating".into(),
+                    },
+                );
             }
-            Out::Assistant { content, reasoning, calls, mut usage } => {
+            Out::Assistant {
+                content,
+                reasoning,
+                calls,
+                mut usage,
+            } => {
                 if record {
                     if let Some(u) = usage.as_mut() {
                         u.elapsed_ms = started.elapsed().as_millis() as u64;
                         u.first_token_ms = *first_token_ms;
                     }
-                    ws.emit(Some(&agent.id), EventKind::Assistant { content, reasoning, tool_calls: calls, usage, engine: engine.id.clone(), finish_reason: None, cut_off: None })?;
+                    ws.emit(
+                        Some(&agent.id),
+                        EventKind::Assistant {
+                            content,
+                            reasoning,
+                            tool_calls: calls,
+                            usage,
+                            engine: engine.id.clone(),
+                            finish_reason: None,
+                            cut_off: None,
+                        },
+                    )?;
                 }
             }
-            Out::ToolResult { call_id, name, output, is_error } => {
+            Out::ToolResult {
+                call_id,
+                name,
+                output,
+                is_error,
+            } => {
                 if record {
-                    ws.emit(Some(&agent.id), EventKind::ToolResult { call_id, name, output, is_error })?;
+                    ws.emit(
+                        Some(&agent.id),
+                        EventKind::ToolResult {
+                            call_id,
+                            name,
+                            output,
+                            is_error,
+                        },
+                    )?;
                 }
             }
             Out::Notice { level, text } => ws.notice(Some(&agent.id), level, text),
-            Out::Waiting(reason) => ws.set_run_state(&agent.id, RunState::WaitingEngine { engine: engine.id.clone(), reason }),
+            Out::Waiting(reason) => ws.set_run_state(
+                &agent.id,
+                RunState::WaitingEngine {
+                    engine: engine.id.clone(),
+                    reason,
+                },
+            ),
             Out::Running => ws.set_run_state(&agent.id, RunState::Running),
             Out::Delta { text, reasoning } => {
                 if record {
-                    rt.publish(Some(&wid), Live::Delta { agent_id: agent.id.clone(), text, reasoning });
+                    rt.publish(
+                        Some(&wid),
+                        Live::Delta {
+                            agent_id: agent.id.clone(),
+                            text,
+                            reasoning,
+                        },
+                    );
                 }
             }
         }
@@ -634,7 +951,14 @@ async fn invoke(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, c
         }
         if !session_recorded {
             if let Some(sid) = &stream.session_id {
-                ws.emit(Some(&agent.id), EventKind::ExternalSession { engine: engine.id.clone(), session_id: sid.clone(), upto: new_upto })?;
+                ws.emit(
+                    Some(&agent.id),
+                    EventKind::ExternalSession {
+                        engine: engine.id.clone(),
+                        session_id: sid.clone(),
+                        upto: new_upto,
+                    },
+                )?;
                 session_recorded = true;
             }
         }
@@ -652,25 +976,55 @@ async fn invoke(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, c
         emit(o, &mut first_token_ms)?;
     }
     drop(registration);
-    let end = if cancelled { claude::End::Failed("cancelled".into()) } else { stream.end(exit_ok, &stderr) };
-    record_call(ws, &agent.id, engine, &stream, &end, purpose, started, first_token_ms, cancelled);
+    let end = if cancelled {
+        claude::End::Failed("cancelled".into())
+    } else {
+        stream.end(exit_ok, &stderr)
+    };
+    record_call(
+        ws,
+        &agent.id,
+        engine,
+        &stream,
+        &end,
+        purpose,
+        started,
+        first_token_ms,
+        cancelled,
+    );
     if cancelled {
         return agent::exit_cancelled();
     }
     if !matches!(end, claude::End::Done(_)) && !stderr.trim().is_empty() {
         tracing::warn!("codex stderr: {}", kk_llm::truncate(stderr.trim(), 2000));
     }
-    Ok(Invocation { end, used_tools: stream.used_tools })
+    Ok(Invocation {
+        end,
+        used_tools: stream.used_tools,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
-fn record_call(ws: &Workspace, agent_id: &str, engine: &EngineConfig, s: &Stream, end: &claude::End, purpose: &str, started: std::time::Instant, first_token_ms: Option<u64>, cancelled: bool) {
+fn record_call(
+    ws: &Workspace,
+    agent_id: &str,
+    engine: &EngineConfig,
+    s: &Stream,
+    end: &claude::End,
+    purpose: &str,
+    started: std::time::Instant,
+    first_token_ms: Option<u64>,
+    cancelled: bool,
+) {
     use claude::End;
     let (outcome, error) = match end {
         _ if cancelled => ("cancelled", None),
         End::Done(_) => ("complete", None),
         End::UsageLimit(_) => ("usage_limit", None),
-        End::Auth(m) => ("error", Some(format!("sign-in: {}", kk_llm::truncate(m, 200)))),
+        End::Auth(m) => (
+            "error",
+            Some(format!("sign-in: {}", kk_llm::truncate(m, 200))),
+        ),
         End::Failed(m) => ("error", Some(kk_llm::truncate(m, 300))),
     };
     let known = |n: u32| (n > 0).then_some(n);
@@ -679,7 +1033,11 @@ fn record_call(ws: &Workspace, agent_id: &str, engine: &EngineConfig, s: &Stream
         EventKind::LlmCall {
             purpose: purpose.into(),
             engine: engine.id.clone(),
-            model: if engine.model.is_empty() { "codex default".into() } else { engine.model.clone() },
+            model: if engine.model.is_empty() {
+                "codex default".into()
+            } else {
+                engine.model.clone()
+            },
             max_tokens: None,
             temperature: None,
             reasoning_effort: engine.reasoning_effort.clone(),
@@ -702,8 +1060,22 @@ fn record_call(ws: &Workspace, agent_id: &str, engine: &EngineConfig, s: &Stream
 }
 
 /// Codex's own completion check, as a turn in its session.
-pub(crate) async fn self_check(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig, ctl: &RunCtl) -> Result<String, Abort> {
-    let inv = invoke(ws, agent, engine, ctl, None, Some(prompt::COMPLETION_CHECK), "self_check").await?;
+pub(crate) async fn self_check(
+    ws: &Arc<Workspace>,
+    agent: &AgentInfo,
+    engine: &EngineConfig,
+    ctl: &RunCtl,
+) -> Result<String, Abort> {
+    let inv = invoke(
+        ws,
+        agent,
+        engine,
+        ctl,
+        None,
+        Some(prompt::COMPLETION_CHECK),
+        "self_check",
+    )
+    .await?;
     Ok(match inv.end {
         claude::End::Done(t) => t,
         _ => String::new(),
@@ -711,7 +1083,13 @@ pub(crate) async fn self_check(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &
 }
 
 /// The agent loop for an agent on a Codex engine.
-pub(crate) async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl, mode: Mode, engine: &EngineConfig) -> Result<String, Abort> {
+pub(crate) async fn run_turns(
+    ws: &Arc<Workspace>,
+    agent: &AgentInfo,
+    ctl: &RunCtl,
+    mode: Mode,
+    engine: &EngineConfig,
+) -> Result<String, Abort> {
     use claude::End;
     let only = match mode {
         Mode::Helper { only } => only,
@@ -729,26 +1107,51 @@ pub(crate) async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunC
         match inv.end {
             End::Done(text) => {
                 failures = 0;
-                match agent::gate_final(ws, agent, ctl, mode, &mut gate, &text, did_work, Checker::Program { engine }).await? {
+                match agent::gate_final(
+                    ws,
+                    agent,
+                    ctl,
+                    mode,
+                    &mut gate,
+                    &text,
+                    did_work,
+                    Checker::Program { engine },
+                )
+                .await?
+                {
                     Gated::Accept => return Ok(text),
                     Gated::Again => continue,
                 }
             }
-            End::UsageLimit(resets) => claude::wait_for_limit(ws, &agent.id, engine, ctl, resets, "ChatGPT").await?,
-            End::Auth(msg) => {
-                return exit_paused(format!(
-                    "Codex is not signed in for engine `{}` ({}); sign in under Settings → Engines{}",
-                    engine.id,
-                    kk_llm::truncate(&msg, 200),
-                    if engine.api_key.is_empty() { "" } else { ", or check the API key" }
-                ))
+            End::UsageLimit(resets) => {
+                claude::wait_for_limit(ws, &agent.id, engine, ctl, resets, "ChatGPT").await?
             }
+            End::Auth(msg) => return exit_paused(format!(
+                "Codex is not signed in for engine `{}` ({}); sign in under Settings → Engines{}",
+                engine.id,
+                kk_llm::truncate(&msg, 200),
+                if engine.api_key.is_empty() {
+                    ""
+                } else {
+                    ", or check the API key"
+                }
+            )),
             End::Failed(msg) => {
                 failures += 1;
                 if failures >= 2 {
-                    return exit_paused(format!("Codex failed twice: {}", kk_llm::truncate(&msg, 400)));
+                    return exit_paused(format!(
+                        "Codex failed twice: {}",
+                        kk_llm::truncate(&msg, 400)
+                    ));
                 }
-                ws.notice(Some(&agent.id), "warn", format!("Codex failed ({}); retrying once.", kk_llm::truncate(&msg, 300)));
+                ws.notice(
+                    Some(&agent.id),
+                    "warn",
+                    format!(
+                        "Codex failed ({}); retrying once.",
+                        kk_llm::truncate(&msg, 300)
+                    ),
+                );
                 tokio::select! {
                     _ = tokio::time::sleep(Duration::from_secs(5)) => {}
                     _ = ctl.cancel.cancelled() => return agent::exit_cancelled(),
@@ -759,14 +1162,29 @@ pub(crate) async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunC
 }
 
 /// What the Inference panel shows for an agent on Codex.
-pub async fn inspect(ws: &Arc<Workspace>, agent: &AgentInfo, engine: &EngineConfig) -> Result<Value> {
+pub async fn inspect(
+    ws: &Arc<Workspace>,
+    agent: &AgentInfo,
+    engine: &EngineConfig,
+) -> Result<Value> {
     let settings = ws.settings();
     let helper_engine = claude::rt_helper(ws, &settings).await;
-    let ctx = tools::ToolCtx { ws: ws.clone(), agent: agent.clone(), cancel: Default::default(), ctl: RunCtl::detached(), call_id: String::new(), read_only: false };
+    let ctx = tools::ToolCtx {
+        ws: ws.clone(),
+        agent: agent.clone(),
+        cancel: Default::default(),
+        ctl: RunCtl::detached(),
+        call_id: String::new(),
+        read_only: false,
+    };
     let mcp_tools = mcp::tools_for_program(&ctx, None, true).await;
     let (session, upto) = claude::current_session(ws, &agent.id, &engine.id)?;
     let mut eng = serde_json::to_value(engine)?;
-    eng["api_key"] = json!(if engine.api_key.is_empty() { "none (ChatGPT sign-in)" } else { "configured (OpenAI API key)" });
+    eng["api_key"] = json!(if engine.api_key.is_empty() {
+        "none (ChatGPT sign-in)"
+    } else {
+        "configured (OpenAI API key)"
+    });
     Ok(json!({
         "backend": "codex",
         "agent": agent.name,
@@ -820,22 +1238,42 @@ mod tests {
         assert_eq!(out[0], Out::Generating);
         // The reasoning goes with the first call.
         match &out[1] {
-            Out::Assistant { reasoning, calls, .. } => {
+            Out::Assistant {
+                reasoning, calls, ..
+            } => {
                 assert_eq!(reasoning.as_deref(), Some("Look at the file first."));
                 assert_eq!(calls[0].name, "read_file");
                 assert_eq!(calls[0].id, "i1");
             }
             o => panic!("{o:?}"),
         }
-        assert_eq!(out[2], Out::ToolResult { call_id: "i1".into(), name: "read_file".into(), output: "1 print('hi')".into(), is_error: false });
+        assert_eq!(
+            out[2],
+            Out::ToolResult {
+                call_id: "i1".into(),
+                name: "read_file".into(),
+                output: "1 print('hi')".into(),
+                is_error: false
+            }
+        );
         // A patch Codex tried (and couldn't apply: the files are read-only).
         assert!(matches!(&out[3], Out::Assistant { calls, .. } if calls[0].name == "apply_patch"));
         assert!(matches!(&out[4], Out::ToolResult { is_error: true, .. }));
         match &out[5] {
-            Out::Assistant { content, usage, calls, .. } => {
+            Out::Assistant {
+                content,
+                usage,
+                calls,
+                ..
+            } => {
                 assert_eq!(content, "Done.");
                 assert!(calls.is_empty());
-                assert_eq!(usage.as_ref().map(|u| (u.prompt_tokens, u.completion_tokens)), Some((1200, 90)));
+                assert_eq!(
+                    usage
+                        .as_ref()
+                        .map(|u| (u.prompt_tokens, u.completion_tokens)),
+                    Some((1200, 90))
+                );
             }
             o => panic!("{o:?}"),
         }
@@ -845,21 +1283,51 @@ mod tests {
 
     #[test]
     fn usage_limits_and_sign_in() {
-        let now = chrono::DateTime::parse_from_rfc3339("2026-12-11T10:00:00Z").unwrap().with_timezone(&chrono::Utc);
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-11T10:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
         let today = "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:45 PM.";
-        assert_eq!(reset_time(today, now), Some(chrono::DateTime::parse_from_rfc3339("2026-12-11T15:45:00Z").unwrap().timestamp()));
+        assert_eq!(
+            reset_time(today, now),
+            Some(
+                chrono::DateTime::parse_from_rfc3339("2026-12-11T15:45:00Z")
+                    .unwrap()
+                    .timestamp()
+            )
+        );
         let later = "You’ve hit your usage limit. Try again at Dec 13th, 2026 9:05 AM.";
-        assert_eq!(reset_time(later, now), Some(chrono::DateTime::parse_from_rfc3339("2026-12-13T09:05:00Z").unwrap().timestamp()));
-        assert_eq!(reset_time("You’ve hit your usage limit. Try again later.", now), None);
+        assert_eq!(
+            reset_time(later, now),
+            Some(
+                chrono::DateTime::parse_from_rfc3339("2026-12-13T09:05:00Z")
+                    .unwrap()
+                    .timestamp()
+            )
+        );
+        assert_eq!(
+            reset_time("You’ve hit your usage limit. Try again later.", now),
+            None
+        );
 
         let mut s = Stream::default();
-        feed(&mut s, &[json!({"type": "turn.failed", "error": {"message": later}})]);
+        feed(
+            &mut s,
+            &[json!({"type": "turn.failed", "error": {"message": later}})],
+        );
         assert!(matches!(s.end(false, ""), End::UsageLimit(Some(_))));
         let mut s = Stream::default();
-        feed(&mut s, &[json!({"type": "error", "message": "unexpected status 401 Unauthorized: Please log in again"})]);
+        feed(
+            &mut s,
+            &[
+                json!({"type": "error", "message": "unexpected status 401 Unauthorized: Please log in again"}),
+            ],
+        );
         assert!(matches!(s.end(false, ""), End::Auth(_)));
         let mut s = Stream::default();
-        feed(&mut s, &[json!({"type": "error", "message": "stream disconnected"})]);
+        feed(
+            &mut s,
+            &[json!({"type": "error", "message": "stream disconnected"})],
+        );
         assert!(matches!(s.end(false, ""), End::Failed(_)));
     }
 
@@ -872,12 +1340,22 @@ mod tests {
         assert!(a.contains(&"features.shell_tool=false".to_string()));
         assert!(a.contains(&"model_reasoning_effort=\"high\"".to_string()));
         // Values are proper TOML strings.
-        let dev = a.iter().find(|x| x.starts_with("developer_instructions=")).unwrap();
+        let dev = a
+            .iter()
+            .find(|x| x.starts_with("developer_instructions="))
+            .unwrap();
         let parsed: toml::Table = toml::from_str(dev).unwrap();
-        assert_eq!(parsed["developer_instructions"].as_str(), Some("Be \"careful\".\nLine two."));
+        assert_eq!(
+            parsed["developer_instructions"].as_str(),
+            Some("Be \"careful\".\nLine two.")
+        );
         let env = a.iter().find(|x| x.contains(".env=")).unwrap();
-        let parsed: toml::Table = toml::from_str(&env.replacen("mcp_servers.kodokuru.env", "env", 1)).unwrap();
-        assert_eq!(parsed["env"]["KODOKURU_MCP_TOKEN"].as_str(), Some("tok\"en"));
+        let parsed: toml::Table =
+            toml::from_str(&env.replacen("mcp_servers.kodokuru.env", "env", 1)).unwrap();
+        assert_eq!(
+            parsed["env"]["KODOKURU_MCP_TOKEN"].as_str(),
+            Some("tok\"en")
+        );
         // Options come before `resume`, then the session and `-` (stdin).
         let tail: Vec<&str> = a.iter().rev().take(3).map(String::as_str).collect();
         assert_eq!(tail, vec!["-", "T1", "resume"]);
@@ -890,12 +1368,28 @@ mod tests {
 
     #[test]
     fn sandbox_keeps_files_read_only() {
-        let p = Program { path: "/opt/codex/codex".into(), extra_ro: vec![], path_env: String::new() };
-        let a: Vec<String> = bwrap_args(&p, Path::new("/h/ws/files"), Path::new("/h/ws/inputs"), Path::new("/h/ws/outputs"), Path::new("/b/kodokuru"), Path::new("/h/run/mcp.sock"), Path::new("/h/codex"), Path::new("/h/ws/codex/sessions"))
-            .iter()
-            .map(|x| x.to_string_lossy().into_owned())
-            .collect();
-        let has = |flag: &str, src: &str, dst: &str| a.windows(3).any(|w| w[0] == flag && w[1] == src && w[2] == dst);
+        let p = Program {
+            path: "/opt/codex/codex".into(),
+            extra_ro: vec![],
+            path_env: String::new(),
+        };
+        let a: Vec<String> = bwrap_args(
+            &p,
+            Path::new("/h/ws/files"),
+            Path::new("/h/ws/inputs"),
+            Path::new("/h/ws/outputs"),
+            Path::new("/b/kodokuru"),
+            Path::new("/h/run/mcp.sock"),
+            Path::new("/h/codex"),
+            Path::new("/h/ws/codex/sessions"),
+        )
+        .iter()
+        .map(|x| x.to_string_lossy().into_owned())
+        .collect();
+        let has = |flag: &str, src: &str, dst: &str| {
+            a.windows(3)
+                .any(|w| w[0] == flag && w[1] == src && w[2] == dst)
+        };
         assert!(has("--ro-bind", "/h/ws/files", "/workspace"));
         assert!(has("--bind", "/h/codex", "/kk/codex"));
         assert!(has("--bind", "/h/ws/codex/sessions", "/kk/codex/sessions"));

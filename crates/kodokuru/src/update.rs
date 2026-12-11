@@ -33,10 +33,16 @@ impl UpdateState {
         home.join("update-state.json")
     }
     pub fn load(home: &Path) -> Self {
-        std::fs::read_to_string(Self::path(home)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        std::fs::read_to_string(Self::path(home))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
     }
     fn save(&self, home: &Path) -> Result<()> {
-        kk_home::write_atomic(&Self::path(home), serde_json::to_string_pretty(self)?.as_bytes())
+        kk_home::write_atomic(
+            &Self::path(home),
+            serde_json::to_string_pretty(self)?.as_bytes(),
+        )
     }
     pub fn trusted(&self) -> Vec<PublicKey> {
         let mut k = release::builtin_keys();
@@ -45,7 +51,11 @@ impl UpdateState {
     }
     /// Record an accepted manifest: newest version, key rotation.
     fn accept(&mut self, m: &release::Manifest) {
-        if self.newest_accepted.as_deref().is_none_or(|n| release::version_lt(n, &m.version)) {
+        if self
+            .newest_accepted
+            .as_deref()
+            .is_none_or(|n| release::version_lt(n, &m.version))
+        {
             self.newest_accepted = Some(m.version.clone());
         }
         for k in &m.add_keys {
@@ -83,13 +93,22 @@ pub fn newer(candidate: &str, current: &str) -> bool {
 }
 
 pub fn asset_name() -> String {
-    format!("kodokuru-{}-{}.tar.gz", std::env::consts::ARCH, std::env::consts::OS)
+    format!(
+        "kodokuru-{}-{}.tar.gz",
+        std::env::consts::ARCH,
+        std::env::consts::OS
+    )
 }
 
 /// Look for a newer release; with `install`, also verify and install it.
 /// Installing is always a deliberate step (`kodokuru update`, or answering
 /// yes at start); a plain start only checks.
-pub async fn check_and_install(home: &Path, repo: &str, force: bool, install: bool) -> Result<Outcome> {
+pub async fn check_and_install(
+    home: &Path,
+    repo: &str,
+    force: bool,
+    install: bool,
+) -> Result<Outcome> {
     let exe = std::env::current_exe()?.canonicalize()?;
     let exe_s = exe.to_string_lossy();
     let source_build = exe_s.contains("/target/debug/") || exe_s.contains("/target/release/");
@@ -106,7 +125,12 @@ pub async fn check_and_install(home: &Path, repo: &str, force: bool, install: bo
         .user_agent(format!("kodokuru/{}", kk_core::VERSION))
         .timeout(Duration::from_secs(20))
         .build()?;
-    let resp = http.get(format!("https://api.github.com/repos/{repo}/releases/latest")).send().await?;
+    let resp = http
+        .get(format!(
+            "https://api.github.com/repos/{repo}/releases/latest"
+        ))
+        .send()
+        .await?;
     if resp.status().as_u16() == 404 {
         return Ok(Outcome::Skipped("no published releases yet".into()));
     }
@@ -132,18 +156,47 @@ pub async fn check_and_install(home: &Path, repo: &str, force: bool, install: bo
             "this build trusts no release-signing keys, so it never installs downloaded binaries; update with git (kodokuru.sh)".into(),
         ));
     }
-    let (Some(man_url), Some(sig_url)) = (find("release-manifest.json"), find("release-manifest.sig.json")) else {
+    let (Some(man_url), Some(sig_url)) = (
+        find("release-manifest.json"),
+        find("release-manifest.sig.json"),
+    ) else {
         bail!("release {tag} is not signed (no release-manifest.json / .sig.json); refusing to install it");
     };
     if !install {
         return Ok(Outcome::Available(tag));
     }
-    let dl = reqwest::Client::builder().user_agent("kodokuru").timeout(Duration::from_secs(600)).build()?;
-    let man_bytes = dl.get(man_url).send().await?.error_for_status()?.bytes().await?;
-    let sig: Signature = dl.get(sig_url).send().await?.error_for_status()?.json().await?;
-    let manifest = release::verify(&man_bytes, &sig, &trusted, &state.revoked_keys).context("release signature check failed")?;
-    release::check_not_rollback(&manifest, kk_core::VERSION, state.newest_accepted.as_deref())?;
-    let bytes = dl.get(url).send().await?.error_for_status()?.bytes().await?;
+    let dl = reqwest::Client::builder()
+        .user_agent("kodokuru")
+        .timeout(Duration::from_secs(600))
+        .build()?;
+    let man_bytes = dl
+        .get(man_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
+    let sig: Signature = dl
+        .get(sig_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let manifest = release::verify(&man_bytes, &sig, &trusted, &state.revoked_keys)
+        .context("release signature check failed")?;
+    release::check_not_rollback(
+        &manifest,
+        kk_core::VERSION,
+        state.newest_accepted.as_deref(),
+    )?;
+    let bytes = dl
+        .get(url)
+        .send()
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
     release::check_artifact(&manifest, &name, &bytes)?;
     state.accept(&manifest);
     state.save(home)?;
@@ -156,7 +209,9 @@ pub async fn check_and_install(home: &Path, repo: &str, force: bool, install: bo
         for entry in ar.entries()? {
             let mut e = entry?;
             if e.path()?.file_name().is_some_and(|n| n == "kodokuru") {
-                e.unpack(&staged).with_context(|| format!("cannot write into {} (is it writable?)", dir.display()))?;
+                e.unpack(&staged).with_context(|| {
+                    format!("cannot write into {} (is it writable?)", dir.display())
+                })?;
                 found = true;
                 break;
             }
@@ -179,7 +234,10 @@ pub fn reexec() -> Result<()> {
     use std::os::unix::process::CommandExt;
     let exe = std::env::current_exe()?;
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let err = std::process::Command::new(exe).args(args).env("KODOKURU_UPDATED", "1").exec();
+    let err = std::process::Command::new(exe)
+        .args(args)
+        .env("KODOKURU_UPDATED", "1")
+        .exec();
     Err(err.into())
 }
 

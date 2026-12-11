@@ -51,12 +51,19 @@ fn root_dir(w: &kk_agent::Workspace, root: Option<&str>) -> Result<PathBuf, ApiE
             std::fs::create_dir_all(&d).map_err(anyhow::Error::from)?;
             Ok(d)
         }
-        other => Err(err(StatusCode::BAD_REQUEST, format!("unknown root {other:?} (files or inputs)"))),
+        other => Err(err(
+            StatusCode::BAD_REQUEST,
+            format!("unknown root {other:?} (files or inputs)"),
+        )),
     }
 }
 
 fn mtime_ms(m: &std::fs::Metadata) -> i64 {
-    m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0)
+    m.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// Resolve a path inside a root; `""` is the root itself.
@@ -72,7 +79,12 @@ fn not_root(rel: &str) -> Result<(), ApiError> {
 }
 
 /// A folder's entries, or a file's content (text up to 2 MiB).
-pub async fn get_files(State(st): State<AppState>, a: Authed, Path(id): Path<String>, Query(q): Query<FileQ>) -> R {
+pub async fn get_files(
+    State(st): State<AppState>,
+    a: Authed,
+    Path(id): Path<String>,
+    Query(q): Query<FileQ>,
+) -> R {
     let w = ws(&st, &a, &id).await?;
     let root = root_dir(&w, q.root.as_deref())?;
     let p = resolve(&root, &q.path)?;
@@ -94,14 +106,27 @@ pub async fn get_files(State(st): State<AppState>, a: Authed, Path(id): Path<Str
             }));
         }
         entries.sort_by(|a, b| {
-            (!a["dir"].as_bool().unwrap_or(false), a["name"].as_str().unwrap_or("").to_lowercase())
-                .cmp(&(!b["dir"].as_bool().unwrap_or(false), b["name"].as_str().unwrap_or("").to_lowercase()))
+            (
+                !a["dir"].as_bool().unwrap_or(false),
+                a["name"].as_str().unwrap_or("").to_lowercase(),
+            )
+                .cmp(&(
+                    !b["dir"].as_bool().unwrap_or(false),
+                    b["name"].as_str().unwrap_or("").to_lowercase(),
+                ))
         });
-        return Ok(Json(json!({"kind": "dir", "path": q.path, "entries": entries})));
+        return Ok(Json(
+            json!({"kind": "dir", "path": q.path, "entries": entries}),
+        ));
     }
-    let bytes = if meta.len() <= MAX_TEXT { std::fs::read(&p).map_err(anyhow::Error::from)? } else { vec![] };
+    let bytes = if meta.len() <= MAX_TEXT {
+        std::fs::read(&p).map_err(anyhow::Error::from)?
+    } else {
+        vec![]
+    };
     let too_large = meta.len() > MAX_TEXT;
-    let binary = !too_large && (bytes.iter().take(8192).any(|b| *b == 0) || std::str::from_utf8(&bytes).is_err());
+    let binary = !too_large
+        && (bytes.iter().take(8192).any(|b| *b == 0) || std::str::from_utf8(&bytes).is_err());
     Ok(Json(json!({
         "kind": "file",
         "path": q.path,
@@ -130,21 +155,44 @@ fn file_stream(f: tokio::fs::File) -> impl futures::Stream<Item = std::io::Resul
 }
 
 fn content_disposition(attachment: bool, name: &str) -> String {
-    let safe: String = name.chars().filter(|c| !c.is_control() && *c != '"' && *c != '\\').collect();
+    let safe: String = name
+        .chars()
+        .filter(|c| !c.is_control() && *c != '"' && *c != '\\')
+        .collect();
     let encoded: String = name
         .bytes()
-        .map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
         .collect();
-    format!("{}; filename=\"{safe}\"; filename*=UTF-8''{encoded}", if attachment { "attachment" } else { "inline" })
+    format!(
+        "{}; filename=\"{safe}\"; filename*=UTF-8''{encoded}",
+        if attachment { "attachment" } else { "inline" }
+    )
 }
 
 /// A file, or a folder as a .zip.
-pub async fn download(State(st): State<AppState>, a: Authed, Path(id): Path<String>, Query(q): Query<FileQ>) -> Result<Response, ApiError> {
+pub async fn download(
+    State(st): State<AppState>,
+    a: Authed,
+    Path(id): Path<String>,
+    Query(q): Query<FileQ>,
+) -> Result<Response, ApiError> {
     let w = ws(&st, &a, &id).await?;
     let root = root_dir(&w, q.root.as_deref())?;
     let p = resolve(&root, &q.path)?;
     if p.is_dir() {
-        let base = if q.path.trim_matches('/').is_empty() { w.name() } else { p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() };
+        let base = if q.path.trim_matches('/').is_empty() {
+            w.name()
+        } else {
+            p.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
         let dir = p.clone();
         let tmp = tokio::task::spawn_blocking(move || zip_dir(&dir))
             .await
@@ -158,7 +206,10 @@ pub async fn download(State(st): State<AppState>, a: Authed, Path(id): Path<Stri
         return Ok((
             [
                 (header::CONTENT_TYPE, "application/zip".to_string()),
-                (header::CONTENT_DISPOSITION, content_disposition(true, &format!("{base}.zip"))),
+                (
+                    header::CONTENT_DISPOSITION,
+                    content_disposition(true, &format!("{base}.zip")),
+                ),
             ],
             Body::from_stream(stream),
         )
@@ -167,11 +218,21 @@ pub async fn download(State(st): State<AppState>, a: Authed, Path(id): Path<Stri
     if !p.is_file() {
         return Err(err(StatusCode::NOT_FOUND, "not found"));
     }
-    let f = tokio::fs::File::open(&p).await.map_err(anyhow::Error::from)?;
-    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
+    let f = tokio::fs::File::open(&p)
+        .await
+        .map_err(anyhow::Error::from)?;
+    let name = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file")
+        .to_string();
     let mime = mime_guess::from_path(&p).first_or_octet_stream();
     // Never let a workspace file run as a page on KodoKuru's own origin.
-    let inline_ok = !q.attachment && !matches!(mime.subtype().as_str(), "html" | "xhtml+xml" | "svg+xml" | "xml");
+    let inline_ok = !q.attachment
+        && !matches!(
+            mime.subtype().as_str(),
+            "html" | "xhtml+xml" | "svg+xml" | "xml"
+        );
     Ok((
         [
             (header::CONTENT_TYPE, if inline_ok { mime.to_string() } else { "application/octet-stream".into() }),
@@ -187,7 +248,9 @@ fn zip_dir(dir: &FsPath) -> anyhow::Result<tempfile::NamedTempFile> {
     use std::io::Write;
     let tmp = tempfile::NamedTempFile::new()?;
     let mut z = zip::ZipWriter::new(tmp.reopen()?);
-    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).large_file(true);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .large_file(true);
     let mut stack = vec![(dir.to_path_buf(), String::new())];
     while let Some((d, prefix)) = stack.pop() {
         for e in std::fs::read_dir(&d)? {
@@ -196,7 +259,11 @@ fn zip_dir(dir: &FsPath) -> anyhow::Result<tempfile::NamedTempFile> {
             if name.starts_with(".kk-upload-") {
                 continue;
             }
-            let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
+            let rel = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
             let ft = e.file_type()?;
             // Symlinks are skipped: they could point outside the workspace.
             if ft.is_dir() {
@@ -240,12 +307,19 @@ pub async fn put_content(
             }
         }
     }
-    let parent = p.parent().ok_or_else(|| err(StatusCode::BAD_REQUEST, "bad path"))?.to_path_buf();
-    tokio::fs::create_dir_all(&parent).await.map_err(anyhow::Error::from)?;
+    let parent = p
+        .parent()
+        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "bad path"))?
+        .to_path_buf();
+    tokio::fs::create_dir_all(&parent)
+        .await
+        .map_err(anyhow::Error::from)?;
     // Created folders must still be inside the root (no symlink tricks).
     resolve(&root, &q.path)?;
     let tmp = parent.join(format!(".kk-upload-{}", uuid_like()));
-    let mut f = tokio::fs::File::create(&tmp).await.map_err(anyhow::Error::from)?;
+    let mut f = tokio::fs::File::create(&tmp)
+        .await
+        .map_err(anyhow::Error::from)?;
     let mut stream = body.into_data_stream();
     let mut size: u64 = 0;
     while let Some(chunk) = stream.next().await {
@@ -254,7 +328,10 @@ pub async fn put_content(
             Err(e) => {
                 drop(f);
                 let _ = tokio::fs::remove_file(&tmp).await;
-                return Err(err(StatusCode::BAD_REQUEST, format!("upload interrupted: {e}")));
+                return Err(err(
+                    StatusCode::BAD_REQUEST,
+                    format!("upload interrupted: {e}"),
+                ));
             }
         };
         size += chunk.len() as u64;
@@ -266,9 +343,13 @@ pub async fn put_content(
     }
     f.flush().await.map_err(anyhow::Error::from)?;
     drop(f);
-    tokio::fs::rename(&tmp, &p).await.map_err(anyhow::Error::from)?;
+    tokio::fs::rename(&tmp, &p)
+        .await
+        .map_err(anyhow::Error::from)?;
     let m = std::fs::metadata(&p).map_err(anyhow::Error::from)?;
-    Ok(Json(json!({"ok": true, "path": q.path, "size": size, "mtime": mtime_ms(&m)})))
+    Ok(Json(
+        json!({"ok": true, "path": q.path, "size": size, "mtime": mtime_ms(&m)}),
+    ))
 }
 
 fn uuid_like() -> String {
@@ -290,7 +371,12 @@ pub struct OpReq {
     to: Option<String>,
 }
 
-pub async fn file_op(State(st): State<AppState>, a: Authed, Path(id): Path<String>, Json(r): Json<OpReq>) -> R {
+pub async fn file_op(
+    State(st): State<AppState>,
+    a: Authed,
+    Path(id): Path<String>,
+    Json(r): Json<OpReq>,
+) -> R {
     let w = ws(&st, &a, &id).await?;
     let root = root_dir(&w, r.root.as_deref())?;
     not_root(&r.path)?;
@@ -304,7 +390,9 @@ pub async fn file_op(State(st): State<AppState>, a: Authed, Path(id): Path<Strin
             resolve(&root, &r.path)?;
         }
         "rename" => {
-            let to = r.to.as_deref().ok_or_else(|| err(StatusCode::BAD_REQUEST, "rename needs `to`"))?;
+            let to =
+                r.to.as_deref()
+                    .ok_or_else(|| err(StatusCode::BAD_REQUEST, "rename needs `to`"))?;
             not_root(to)?;
             let dest = resolve(&root, to)?;
             if std::fs::symlink_metadata(&p).is_err() {
@@ -314,7 +402,10 @@ pub async fn file_op(State(st): State<AppState>, a: Authed, Path(id): Path<Strin
                 return Err(err(StatusCode::CONFLICT, "something with that name exists"));
             }
             if dest.starts_with(&p) {
-                return Err(err(StatusCode::BAD_REQUEST, "can't move a folder into itself"));
+                return Err(err(
+                    StatusCode::BAD_REQUEST,
+                    "can't move a folder into itself",
+                ));
             }
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent).map_err(anyhow::Error::from)?;
@@ -322,14 +413,20 @@ pub async fn file_op(State(st): State<AppState>, a: Authed, Path(id): Path<Strin
             std::fs::rename(&p, &dest).map_err(anyhow::Error::from)?;
         }
         "delete" => {
-            let m = std::fs::symlink_metadata(&p).map_err(|_| err(StatusCode::NOT_FOUND, "not found"))?;
+            let m = std::fs::symlink_metadata(&p)
+                .map_err(|_| err(StatusCode::NOT_FOUND, "not found"))?;
             if m.is_dir() {
                 std::fs::remove_dir_all(&p).map_err(anyhow::Error::from)?;
             } else {
                 std::fs::remove_file(&p).map_err(anyhow::Error::from)?;
             }
         }
-        other => return Err(err(StatusCode::BAD_REQUEST, format!("unknown operation {other:?}"))),
+        other => {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                format!("unknown operation {other:?}"),
+            ))
+        }
     }
     Ok(Json(json!({"ok": true})))
 }

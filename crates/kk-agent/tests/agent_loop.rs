@@ -43,12 +43,19 @@ fn next_id() -> u64 {
 }
 
 fn user_text(msgs: &[Value]) -> String {
-    msgs.iter().filter(|m| m["role"] == "user").map(|m| m["content"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>().join("\n")
+    msgs.iter()
+        .filter(|m| m["role"] == "user")
+        .map(|m| m["content"].as_str().unwrap_or("").to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 async fn handler(State(s): State<Script>, Json(body): Json<Value>) -> Json<Value> {
     let msgs = body["messages"].as_array().unwrap().clone();
-    let last = msgs.last().unwrap()["content"].as_str().unwrap_or("").to_string();
+    let last = msgs.last().unwrap()["content"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
     let system = msgs[0]["content"].as_str().unwrap_or("").to_string();
     let users = user_text(&msgs);
     if system.contains("You grade the output") {
@@ -71,11 +78,17 @@ async fn handler(State(s): State<Script>, Json(body): Json<Value>) -> Json<Value
         let task = users.lines().nth(1).unwrap_or("").to_string();
         let start = Instant::now();
         tokio::time::sleep(Duration::from_millis(400)).await;
-        s.spans.lock().unwrap().push((task.clone(), start, Instant::now()));
+        s.spans
+            .lock()
+            .unwrap()
+            .push((task.clone(), start, Instant::now()));
         return Json(text(&format!("Done: {task}")));
     }
     let mut turns = s.turns.lock().unwrap();
-    let next = turns.get_mut(key).and_then(|q| q.pop_front()).unwrap_or_else(|| text("(script exhausted)"));
+    let next = turns
+        .get_mut(key)
+        .and_then(|q| q.pop_front())
+        .unwrap_or_else(|| text("(script exhausted)"));
     Json(dynamic(next, &msgs))
 }
 
@@ -85,15 +98,37 @@ async fn handler(State(s): State<Script>, Json(body): Json<Value>) -> Json<Value
 fn dynamic(v: Value, msgs: &[Value]) -> Value {
     match v["dynamic"].as_str() {
         Some("read_saved") => {
-            let last_tool = msgs.iter().rev().find(|m| m["role"] == "tool").and_then(|m| m["content"].as_str()).unwrap_or("");
-            let i = last_tool.find("/outputs/").expect("a saved output is mentioned");
-            let path: String = last_tool[i..].chars().take_while(|c| !c.is_whitespace() && *c != ')').collect();
-            tool_call("read_file", json!({"path": path, "offset": 1, "limit": 4000}))
+            let last_tool = msgs
+                .iter()
+                .rev()
+                .find(|m| m["role"] == "tool")
+                .and_then(|m| m["content"].as_str())
+                .unwrap_or("");
+            let i = last_tool
+                .find("/outputs/")
+                .expect("a saved output is mentioned");
+            let path: String = last_tool[i..]
+                .chars()
+                .take_while(|c| !c.is_whitespace() && *c != ')')
+                .collect();
+            tool_call(
+                "read_file",
+                json!({"path": path, "offset": 1, "limit": 4000}),
+            )
         }
         Some("recall_req") => {
-            let first = msgs.iter().find(|m| m["role"] == "user").and_then(|m| m["content"].as_str()).unwrap_or("");
-            let i = first.find("[#").expect("verbatim requests carry references");
-            let n: String = first[i + 2..].chars().take_while(|c| c.is_ascii_digit()).collect();
+            let first = msgs
+                .iter()
+                .find(|m| m["role"] == "user")
+                .and_then(|m| m["content"].as_str())
+                .unwrap_or("");
+            let i = first
+                .find("[#")
+                .expect("verbatim requests carry references");
+            let n: String = first[i + 2..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
             tool_call("recall", json!({"ref": n.parse::<i64>().unwrap()}))
         }
         _ => v,
@@ -126,7 +161,9 @@ async fn setup(script: Script, max_concurrent: u32) -> (tempfile::TempDir, Arc<R
 }
 
 async fn setup_cfg(script: Script, engine_cfg: &str) -> (tempfile::TempDir, Arc<Runtime>) {
-    let app = Router::new().route("/v1/chat/completions", post(handler)).with_state(script);
+    let app = Router::new()
+        .route("/v1/chat/completions", post(handler))
+        .with_state(script);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
@@ -137,7 +174,8 @@ async fn setup_cfg(script: Script, engine_cfg: &str) -> (tempfile::TempDir, Arc<
         "default_chat = \"mock\"\n[[engine]]\nid = \"mock\"\nbase_url = \"http://{addr}/v1\"\nmodel = \"m\"\napi_key = \"secret:mock\"\n{engine_cfg}\n"
     ))
     .unwrap();
-    let (mut v, _) = UnlockedVault::create(&home.vault_path(), "admin", "password123", KdfParams::TEST).unwrap();
+    let (mut v, _) =
+        UnlockedVault::create(&home.vault_path(), "admin", "password123", KdfParams::TEST).unwrap();
     v.set("mock", "sk-test").unwrap();
     let rt = Runtime::new(home).unwrap();
     rt.unlock(v).await;
@@ -146,8 +184,14 @@ async fn setup_cfg(script: Script, engine_cfg: &str) -> (tempfile::TempDir, Arc<
 
 fn script(main: Vec<Value>, reviewer: Vec<Value>) -> Script {
     let s = Script::default();
-    s.turns.lock().unwrap().insert("main".into(), VecDeque::from(main));
-    s.turns.lock().unwrap().insert("reviewer".into(), VecDeque::from(reviewer));
+    s.turns
+        .lock()
+        .unwrap()
+        .insert("main".into(), VecDeque::from(main));
+    s.turns
+        .lock()
+        .unwrap()
+        .insert("reviewer".into(), VecDeque::from(reviewer));
     s
 }
 
@@ -157,14 +201,26 @@ fn finals(ws: &kk_agent::Workspace, agent: &str) -> Vec<String> {
         .unwrap()
         .into_iter()
         .filter_map(|e| match e.kind {
-            EventKind::Assistant { content, tool_calls, cut_off: None, .. } if tool_calls.is_empty() => Some(content),
+            EventKind::Assistant {
+                content,
+                tool_calls,
+                cut_off: None,
+                ..
+            } if tool_calls.is_empty() => Some(content),
             _ => None,
         })
         .collect()
 }
 
 fn tool_names(body: &Value) -> Vec<String> {
-    body["tools"].as_array().map(|a| a.iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect()).unwrap_or_default()
+    body["tools"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|t| t["function"]["name"].as_str().unwrap().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 async fn wait_for(mut f: impl FnMut() -> bool) {
@@ -192,16 +248,25 @@ async fn wait_settled(ws: &kk_agent::Workspace, id: &str) -> RunState {
 async fn single_agent_checklist_nudge_and_files() {
     let s = script(
         vec![
-            tool_call("update_checklist", json!({"items": [
+            tool_call(
+                "update_checklist",
+                json!({"items": [
                 {"content": "write hello.txt", "status": "in_progress"},
-                {"content": "verify it", "status": "pending"}]})),
-            tool_call("write_file", json!({"path": "hello.txt", "content": "hi there"})),
+                {"content": "verify it", "status": "pending"}]}),
+            ),
+            tool_call(
+                "write_file",
+                json!({"path": "hello.txt", "content": "hi there"}),
+            ),
             text("Done."),
             tool_calls(&[
                 ("read_file", json!({"path": "hello.txt"})),
-                ("update_checklist", json!({"items": [
+                (
+                    "update_checklist",
+                    json!({"items": [
                     {"content": "write hello.txt", "status": "completed"},
-                    {"content": "verify it", "status": "completed"}]})),
+                    {"content": "verify it", "status": "completed"}]}),
+                ),
             ]),
             text("hello.txt written and verified."),
         ],
@@ -214,7 +279,10 @@ async fn single_agent_checklist_nudge_and_files() {
     ws.send_user_message("write hello.txt").unwrap();
     wait_idle(&ws, &main.id, 2).await;
 
-    assert_eq!(std::fs::read_to_string(ws.files_dir().join("hello.txt")).unwrap(), "hi there");
+    assert_eq!(
+        std::fs::read_to_string(ws.files_dir().join("hello.txt")).unwrap(),
+        "hi there"
+    );
     let events = ws.store().agent_events(&main.id, 0).unwrap();
     assert!(events.iter().any(|e| matches!(&e.kind,
         EventKind::Message { from: Sender::Harness, text, .. } if text.contains("open item"))));
@@ -228,7 +296,9 @@ async fn single_agent_checklist_nudge_and_files() {
     // Base tools only: no env admin, state or media tools until a skill unlocks them.
     let names = tool_names(&log[0].1);
     assert!(names.contains(&"delegate".to_string()) && names.contains(&"use_skill".to_string()));
-    assert!(!names.contains(&"env_define".to_string()) && !names.contains(&"state_set".to_string()));
+    assert!(
+        !names.contains(&"env_define".to_string()) && !names.contains(&"state_set".to_string())
+    );
 }
 
 #[tokio::test]
@@ -257,11 +327,16 @@ async fn skills_load_on_demand_and_unlock_tools() {
             _ => None,
         })
         .collect();
-    assert!(results[0].contains("Skill `environments` loaded") && results[0].contains("Proposing VMs"));
+    assert!(
+        results[0].contains("Skill `environments` loaded") && results[0].contains("Proposing VMs")
+    );
     assert!(results[1].contains("already loaded"));
     let log = s.log.lock().unwrap();
     assert!(!tool_names(&log[0].1).contains(&"env_define".to_string()));
-    assert!(tool_names(&log[1].1).contains(&"env_define".to_string()), "loading the skill unlocks env tools");
+    assert!(
+        tool_names(&log[1].1).contains(&"env_define".to_string()),
+        "loading the skill unlocks env tools"
+    );
     assert!(tool_names(&log[1].1).contains(&"propose_environments".to_string()));
     let usage = ws.store().skill_usage().unwrap();
     assert_eq!(usage[0].0, "environments");
@@ -272,8 +347,14 @@ async fn delegations_run_in_parallel_and_return_results() {
     let s = script(
         vec![
             tool_calls(&[
-                ("delegate", json!({"title": "A", "task": "summarise part A", "read_only": true})),
-                ("delegate", json!({"title": "B", "task": "summarise part B", "read_only": true})),
+                (
+                    "delegate",
+                    json!({"title": "A", "task": "summarise part A", "read_only": true}),
+                ),
+                (
+                    "delegate",
+                    json!({"title": "B", "task": "summarise part B", "read_only": true}),
+                ),
             ]),
             tool_calls(&[
                 ("delegate", json!({"title": "C", "task": "change part C"})),
@@ -284,7 +365,10 @@ async fn delegations_run_in_parallel_and_return_results() {
         vec![],
     );
     let (_d, rt) = setup(s.clone(), 2).await;
-    let ws = rt.create_workspace("Parallel", "general", "").await.unwrap();
+    let ws = rt
+        .create_workspace("Parallel", "general", "")
+        .await
+        .unwrap();
     let main = ws.main_agent().unwrap();
     ws.send_user_message("do both parts").unwrap();
     wait_idle(&ws, &main.id, 1).await;
@@ -300,19 +384,47 @@ async fn delegations_run_in_parallel_and_return_results() {
         })
         .collect();
     assert_eq!(results.len(), 4);
-    assert!(results[0].1.contains("Done: summarise part A"), "{results:?}");
-    assert!(results[1].1.contains("Done: summarise part B"), "{results:?}");
-    assert!(results.iter().all(|r| r.1.contains("changed no files")), "provenance is reported: {results:?}");
-    let helpers: Vec<AgentInfo> = ws.agents().unwrap().into_iter().filter(|a| !a.is_main()).collect();
+    assert!(
+        results[0].1.contains("Done: summarise part A"),
+        "{results:?}"
+    );
+    assert!(
+        results[1].1.contains("Done: summarise part B"),
+        "{results:?}"
+    );
+    assert!(
+        results.iter().all(|r| r.1.contains("changed no files")),
+        "provenance is reported: {results:?}"
+    );
+    let helpers: Vec<AgentInfo> = ws
+        .agents()
+        .unwrap()
+        .into_iter()
+        .filter(|a| !a.is_main())
+        .collect();
     assert_eq!(helpers.len(), 4);
-    assert!(helpers.iter().all(|h| h.parent.as_deref() == Some(main.id.as_str())));
-    assert_eq!(helpers.iter().filter(|h| h.read_only).count(), 2, "read-only helpers are enforced read-only");
+    assert!(helpers
+        .iter()
+        .all(|h| h.parent.as_deref() == Some(main.id.as_str())));
+    assert_eq!(
+        helpers.iter().filter(|h| h.read_only).count(),
+        2,
+        "read-only helpers are enforced read-only"
+    );
     // Read-only helpers overlapped in time; helpers that may write did not.
     let spans = s.spans.lock().unwrap();
     assert_eq!(spans.len(), 4);
     let find = |t: &str| spans.iter().find(|x| x.0.contains(t)).unwrap().clone();
-    let (a, b, c, d) = (find("part A"), find("part B"), find("part C"), find("part D"));
-    assert!(a.1 < b.2 && b.1 < a.2, "read-only helpers did not run concurrently");
+    let (a, b, c, d) = (
+        find("part A"),
+        find("part B"),
+        find("part C"),
+        find("part D"),
+    );
+    assert!(
+        a.1 < b.2 && b.1 < a.2,
+        "read-only helpers did not run concurrently"
+    );
     assert!(c.2 <= d.1 || d.2 <= c.1, "writing helpers overlapped");
     // Helpers can't delegate further.
     let log = s.log.lock().unwrap();
@@ -324,44 +436,73 @@ async fn delegations_run_in_parallel_and_return_results() {
 async fn reviewer_failure_sends_agent_back_to_work() {
     let s = script(
         vec![
-            tool_call("write_file", json!({"path": "add.py", "content": "def add(a, b): return a + b"})),
+            tool_call(
+                "write_file",
+                json!({"path": "add.py", "content": "def add(a, b): return a + b"}),
+            ),
             text("Implemented add()."),
-            tool_call("write_file", json!({"path": "test_add.py", "content": "from add import add\nassert add(2, 3) == 5"})),
+            tool_call(
+                "write_file",
+                json!({"path": "test_add.py", "content": "from add import add\nassert add(2, 3) == 5"}),
+            ),
             text("Implemented add() with a test."),
         ],
-        vec![text("Checked add.py.\nVERDICT: FAIL\n- no tests were written"), text("Tests exist now.\nVERDICT: PASS")],
+        vec![
+            text("Checked add.py.\nVERDICT: FAIL\n- no tests were written"),
+            text("Tests exist now.\nVERDICT: PASS"),
+        ],
     );
     let (_d, rt) = setup(s.clone(), 1).await;
-    let ws = rt.create_workspace("Reviewed", "general", "").await.unwrap();
-    ws.update_manifest(|m| m.settings.verification = Verification::Reviewer).unwrap();
+    let ws = rt
+        .create_workspace("Reviewed", "general", "")
+        .await
+        .unwrap();
+    ws.update_manifest(|m| m.settings.verification = Verification::Reviewer)
+        .unwrap();
     let main = ws.main_agent().unwrap();
     ws.send_user_message("write add() with tests").unwrap();
     wait_idle(&ws, &main.id, 2).await;
 
-    assert_eq!(finals(&ws, &main.id).last().unwrap(), "Implemented add() with a test.");
+    assert_eq!(
+        finals(&ws, &main.id).last().unwrap(),
+        "Implemented add() with a test."
+    );
     let events = ws.store().agent_events(&main.id, 0).unwrap();
     assert!(events.iter().any(|e| matches!(&e.kind,
         EventKind::Message { from: Sender::Harness, text, .. } if text.contains("no tests were written"))));
     let notices: Vec<(String, Option<String>)> = events
         .iter()
         .filter_map(|e| match &e.kind {
-            EventKind::Notice { level, text, link } if level == "review" => Some((text.clone(), link.clone())),
+            EventKind::Notice { level, text, link } if level == "review" => {
+                Some((text.clone(), link.clone()))
+            }
             _ => None,
         })
         .collect();
     assert_eq!(notices.len(), 2);
     assert!(notices[0].0.contains("FAIL") && notices[1].0.contains("PASS"));
-    assert!(notices.iter().all(|(_, l)| l.is_some()), "review notices link to the reviewer transcript");
+    assert!(
+        notices.iter().all(|(_, l)| l.is_some()),
+        "review notices link to the reviewer transcript"
+    );
     // The reviewer could look and run, but not write.
     let log = s.log.lock().unwrap();
     let review_req = log.iter().find(|(k, _)| k == "reviewer").unwrap();
     let names = tool_names(&review_req.1);
     assert!(names.contains(&"read_file".to_string()));
-    assert!(!names.contains(&"write_file".to_string()) && !names.contains(&"edit_file".to_string()));
+    assert!(
+        !names.contains(&"write_file".to_string()) && !names.contains(&"edit_file".to_string())
+    );
     // It got the review skill preloaded, and that counts as using the skill.
-    assert!(review_req.1["messages"][0]["content"].as_str().unwrap().contains("## Skill: review"));
+    assert!(review_req.1["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("## Skill: review"));
     let usage = ws.store().skill_usage().unwrap();
-    assert!(usage.iter().any(|(s, n, _)| s == "review" && *n >= 2), "{usage:?}");
+    assert!(
+        usage.iter().any(|(s, n, _)| s == "review" && *n >= 2),
+        "{usage:?}"
+    );
 }
 
 #[tokio::test]
@@ -369,26 +510,46 @@ async fn saving_a_skill_waits_for_approval() {
     let s = script(
         vec![
             tool_call("use_skill", json!({"name": "skill-authoring"})),
-            tool_call("save_skill", json!({
+            tool_call(
+                "save_skill",
+                json!({
                 "name": "release-checklist",
                 "description": "Use when preparing a release: version bump, changelog, tag.",
-                "body": "1. Bump the version.\n2. Update CHANGELOG.md.\n3. Tag."})),
+                "body": "1. Bump the version.\n2. Update CHANGELOG.md.\n3. Tag."}),
+            ),
             text("Saved the release-checklist skill."),
         ],
         vec![],
     );
     let (_d, rt) = setup(s.clone(), 1).await;
-    let ws = rt.create_workspace("Skillful", "general", "").await.unwrap();
+    let ws = rt
+        .create_workspace("Skillful", "general", "")
+        .await
+        .unwrap();
     let main = ws.main_agent().unwrap();
     ws.send_user_message("make a release skill").unwrap();
     wait_for(|| !ws.pending_approvals().is_empty()).await;
-    let ap = ws.pending_approvals()[0]["approval_id"].as_str().unwrap().to_string();
-    assert!(ws.skills().unwrap().iter().all(|s| s.name != "release-checklist"));
+    let ap = ws.pending_approvals()[0]["approval_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(ws
+        .skills()
+        .unwrap()
+        .iter()
+        .all(|s| s.name != "release-checklist"));
     // This card is not editable: edited arguments are refused, the card stays.
-    assert!(ws.resolve_approval(&ap, true, "", Some(json!({"name": "other"}))).is_err());
+    assert!(ws
+        .resolve_approval(&ap, true, "", Some(json!({"name": "other"})))
+        .is_err());
     ws.resolve_approval(&ap, true, "", None).unwrap();
     wait_idle(&ws, &main.id, 1).await;
-    let saved = ws.skills().unwrap().into_iter().find(|s| s.name == "release-checklist").unwrap();
+    let saved = ws
+        .skills()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.name == "release-checklist")
+        .unwrap();
     assert!(saved.body.contains("CHANGELOG"));
 }
 
@@ -398,17 +559,48 @@ async fn resume_marks_interrupted_tool_calls() {
     let (_d, rt) = setup(s.clone(), 1).await;
     let ws = rt.create_workspace("Resume", "general", "").await.unwrap();
     let main = ws.main_agent().unwrap();
-    ws.emit(Some(&main.id), EventKind::Message { to: main.id.clone(), from: Sender::User, text: "go".into(), kind: MessageKind::Chat }).unwrap();
-    ws.emit(Some(&main.id), EventKind::Assistant {
-        content: String::new(), reasoning: None, engine: "mock".into(), usage: None, finish_reason: None, cut_off: None,
-        tool_calls: vec![ToolCall { id: "c9".into(), name: "write_file".into(), arguments: "{}".into() }],
-    }).unwrap();
+    ws.emit(
+        Some(&main.id),
+        EventKind::Message {
+            to: main.id.clone(),
+            from: Sender::User,
+            text: "go".into(),
+            kind: MessageKind::Chat,
+        },
+    )
+    .unwrap();
+    ws.emit(
+        Some(&main.id),
+        EventKind::Assistant {
+            content: String::new(),
+            reasoning: None,
+            engine: "mock".into(),
+            usage: None,
+            finish_reason: None,
+            cut_off: None,
+            tool_calls: vec![ToolCall {
+                id: "c9".into(),
+                name: "write_file".into(),
+                arguments: "{}".into(),
+            }],
+        },
+    )
+    .unwrap();
     ws.set_run_state(&main.id, RunState::Running);
     ws.resume().await;
     wait_idle(&ws, &main.id, 1).await;
     let log = s.log.lock().unwrap();
-    let tool_msg = log[0].1["messages"].as_array().unwrap().iter().find(|m| m["role"] == "tool").unwrap().clone();
-    assert!(tool_msg["content"].as_str().unwrap().contains("interrupted"));
+    let tool_msg = log[0].1["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "tool")
+        .unwrap()
+        .clone();
+    assert!(tool_msg["content"]
+        .as_str()
+        .unwrap()
+        .contains("interrupted"));
 }
 
 #[tokio::test]
@@ -418,7 +610,11 @@ async fn locked_runtime_does_not_run() {
     let (d, rt) = setup(s.clone(), 1).await;
     drop(rt);
     let home = Home::open(&d.path().join("home2"), &d.path().join("cache2")).unwrap();
-    std::fs::copy(d.path().join("home").join("engines.toml"), home.root.join("engines.toml")).unwrap();
+    std::fs::copy(
+        d.path().join("home").join("engines.toml"),
+        home.root.join("engines.toml"),
+    )
+    .unwrap();
     UnlockedVault::create(&home.vault_path(), "admin", "password123", KdfParams::TEST).unwrap();
     let rt = Runtime::new(home).unwrap();
     assert!(rt.is_locked().await);
@@ -433,9 +629,15 @@ async fn locked_runtime_does_not_run() {
 async fn eval_runner_measures_and_reports() {
     let s = script(
         vec![
-            tool_call("edit_file", json!({"path": "calc.py", "old_string": "a - b", "new_string": "a + b"})),
+            tool_call(
+                "edit_file",
+                json!({"path": "calc.py", "old_string": "a - b", "new_string": "a + b"}),
+            ),
             text("Fixed."),
-            tool_call("edit_file", json!({"path": "calc.py", "old_string": "a - b", "new_string": "a + b"})),
+            tool_call(
+                "edit_file",
+                json!({"path": "calc.py", "old_string": "a - b", "new_string": "a + b"}),
+            ),
             text("Fixed again."),
             text("No idea."),
         ],
@@ -461,12 +663,20 @@ async fn eval_runner_measures_and_reports() {
          [[checks]]\nkind = \"command\"\ncommand = \"true\"\n",
     )
     .unwrap();
-    let opts = kk_core::eval::EvalOptions { cases: vec!["tiny".into(), "tiny-fail".into(), "tiny-vm".into()], ..Default::default() };
+    let opts = kk_core::eval::EvalOptions {
+        cases: vec!["tiny".into(), "tiny-fail".into(), "tiny-vm".into()],
+        ..Default::default()
+    };
     let progress = Arc::new(Mutex::new(0u32));
     let p2 = progress.clone();
-    let report = kk_agent::evals::run_suite(rt.clone(), opts, tokio_util::sync::CancellationToken::new(), move |_| {
-        *p2.lock().unwrap() += 1;
-    })
+    let report = kk_agent::evals::run_suite(
+        rt.clone(),
+        opts,
+        tokio_util::sync::CancellationToken::new(),
+        move |_| {
+            *p2.lock().unwrap() += 1;
+        },
+    )
     .await
     .unwrap();
     assert_eq!(report.status, "done");
@@ -475,14 +685,25 @@ async fn eval_runner_measures_and_reports() {
     assert_eq!(tiny.pass_rate(), Some(1.0), "{:?}", tiny.runs);
     // The mock server reports no token usage: unknown, not zero.
     assert_eq!(tiny.runs[0].prompt_tokens, None);
-    assert!(report.limits.contains_key("mock"), "effective limits recorded for comparison");
+    assert!(
+        report.limits.contains_key("mock"),
+        "effective limits recorded for comparison"
+    );
     assert!(tiny.runs[0].llm_calls >= 2 && tiny.runs[0].tool_calls >= 1);
     assert!(tiny.runs[0].checks[1].detail.contains("fixed correctly"));
     let fail = report.cases.iter().find(|c| c.id == "tiny-fail").unwrap();
     assert_eq!(fail.pass_rate(), Some(0.0));
     // No passing VM check here: the VM case is skipped, not failed.
     let vm = report.cases.iter().find(|c| c.id == "tiny-vm").unwrap();
-    assert!(vm.runs[0].skipped.as_deref().unwrap_or("").contains("VM check"), "{:?}", vm.runs);
+    assert!(
+        vm.runs[0]
+            .skipped
+            .as_deref()
+            .unwrap_or("")
+            .contains("VM check"),
+        "{:?}",
+        vm.runs
+    );
     assert_eq!(vm.pass_rate(), None);
     assert!(fail.runs[0].checks[0].detail.contains("does not match"));
     assert!(*progress.lock().unwrap() >= 4);
@@ -536,9 +757,15 @@ async fn proposed_vms_are_approved_edited_created_and_used() {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(bin.join("limactl"), std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    let ws = rt.create_workspace("VMs", "software-dev", "").await.unwrap();
+    let ws = rt
+        .create_workspace("VMs", "software-dev", "")
+        .await
+        .unwrap();
     assert!(ws.settings().vm_only, "workspaces are VM-only by default");
-    assert!(ws.env_recipes().unwrap().is_empty(), "templates don't predefine VMs any more");
+    assert!(
+        ws.env_recipes().unwrap().is_empty(),
+        "templates don't predefine VMs any more"
+    );
     let main = ws.main_agent().unwrap();
     ws.send_user_message("build a CLI").unwrap();
 
@@ -554,7 +781,8 @@ async fn proposed_vms_are_approved_edited_created_and_used() {
     let ap = ap.expect("proposal waits for approval");
     let edited = json!({"environments": [{"name": "dev", "purpose": "Build and test the CLI.", "cpus": 1, "memory": "2GiB", "disk": "20GiB",
                         "provision": "apt-get install -y build-essential", "local_dirs": ["target"]}]});
-    ws.resolve_approval(&ap, true, "a bit more memory", Some(edited)).unwrap();
+    ws.resolve_approval(&ap, true, "a bit more memory", Some(edited))
+        .unwrap();
     wait_idle(&ws, &main.id, 1).await;
 
     let results: Vec<String> = ws
@@ -567,25 +795,52 @@ async fn proposed_vms_are_approved_edited_created_and_used() {
             _ => None,
         })
         .collect();
-    assert!(results[0].contains("only inside its VMs") && results[0].contains("propose_environments"), "{}", results[0]);
-    assert!(results[2].contains("The user edited the arguments") && results[2].contains("2GiB"), "{}", results[2]);
+    assert!(
+        results[0].contains("only inside its VMs") && results[0].contains("propose_environments"),
+        "{}",
+        results[0]
+    );
+    assert!(
+        results[2].contains("The user edited the arguments") && results[2].contains("2GiB"),
+        "{}",
+        results[2]
+    );
     assert!(results[2].contains("a bit more memory"));
-    assert!(results[2].contains("`dev`: running") && results[2].contains("only inside these VMs"), "{}", results[2]);
-    assert!(results[3].contains("inside-the-vm"), "command ran in the VM: {}", results[3]);
+    assert!(
+        results[2].contains("`dev`: running") && results[2].contains("only inside these VMs"),
+        "{}",
+        results[2]
+    );
+    assert!(
+        results[3].contains("inside-the-vm"),
+        "command ran in the VM: {}",
+        results[3]
+    );
 
     // The recipe is the edited one; the workspace now uses it.
     let r = &ws.env_recipes().unwrap()[0];
     assert_eq!((r.name.as_str(), r.memory.as_str()), ("dev", "2GiB"));
     assert_eq!(ws.settings().default_environment.as_deref(), Some("dev"));
     let calls = std::fs::read_to_string(ws.root().join("envs/dev/lima/calls.log")).unwrap();
-    assert!(calls.contains("create") && calls.contains("--memory=2"), "{calls}");
+    assert!(
+        calls.contains("create") && calls.contains("--memory=2"),
+        "{calls}"
+    );
     assert!(calls.contains("/inputs"), "inputs mounted: {calls}");
     // local_dirs: a symlink into the VM's own disk.
     let link = std::fs::read_link(ws.files_dir().join("target")).unwrap();
-    assert_eq!(link, std::path::PathBuf::from("/var/lib/kodokuru-local/target"));
+    assert_eq!(
+        link,
+        std::path::PathBuf::from("/var/lib/kodokuru-local/target")
+    );
     // Shutdown stops the VM so the folder can be copied.
     rt.shutdown().await;
-    assert_eq!(std::fs::read_to_string(ws.root().join("envs/dev/lima/fake-state")).unwrap().trim(), "Stopped");
+    assert_eq!(
+        std::fs::read_to_string(ws.root().join("envs/dev/lima/fake-state"))
+            .unwrap()
+            .trim(),
+        "Stopped"
+    );
 }
 
 #[tokio::test]
@@ -593,7 +848,10 @@ async fn inputs_are_read_only_and_vm_budget_is_enforced() {
     let s = script(
         vec![
             tool_call("read_file", json!({"path": "/inputs/sample.bin.txt"})),
-            tool_call("write_file", json!({"path": "/inputs/new.txt", "content": "x"})),
+            tool_call(
+                "write_file",
+                json!({"path": "/inputs/new.txt", "content": "x"}),
+            ),
             tool_call("list_files", json!({"path": "/inputs"})),
             tool_call("use_skill", json!({"name": "environments"})),
             tool_call(
@@ -605,7 +863,10 @@ async fn inputs_are_read_only_and_vm_budget_is_enforced() {
         vec![],
     );
     let (_d, rt) = setup(s, 1).await;
-    let ws = rt.create_workspace("Inputs", "reverse-engineering", "").await.unwrap();
+    let ws = rt
+        .create_workspace("Inputs", "reverse-engineering", "")
+        .await
+        .unwrap();
     std::fs::write(ws.inputs_dir().join("sample.bin.txt"), "MAGIC 1234").unwrap();
     let main = ws.main_agent().unwrap();
     ws.send_user_message("look at the sample").unwrap();
@@ -624,7 +885,11 @@ async fn inputs_are_read_only_and_vm_budget_is_enforced() {
     assert!(results[1].contains("read-only"), "{}", results[1]);
     assert!(!ws.inputs_dir().join("new.txt").exists());
     assert!(results[2].contains("sample.bin.txt"), "{}", results[2]);
-    assert!(results[4].contains("this machine has") && ws.pending_approvals().is_empty(), "{}", results[4]);
+    assert!(
+        results[4].contains("this machine has") && ws.pending_approvals().is_empty(),
+        "{}",
+        results[4]
+    );
     assert!(ws.env_recipes().unwrap().is_empty());
 }
 
@@ -635,41 +900,66 @@ async fn cut_off_replies_never_run_partial_tool_calls() {
     let s = script(
         vec![
             cut_call("write_file", "{\"path\": \"big.txt\", \"content\": \"abc"),
-            tool_call("write_file", json!({"path": "big.txt", "content": "complete"})),
+            tool_call(
+                "write_file",
+                json!({"path": "big.txt", "content": "complete"}),
+            ),
             text("Done."),
         ],
         vec![],
     );
     let (_d, rt) = setup(s.clone(), 1).await;
     let ws = rt.create_workspace("Cut", "general", "").await.unwrap();
-    ws.update_manifest(|m| m.settings.verification = Verification::Off).unwrap();
+    ws.update_manifest(|m| m.settings.verification = Verification::Off)
+        .unwrap();
     let main = ws.main_agent().unwrap();
     ws.send_user_message("write big.txt").unwrap();
     wait_idle(&ws, &main.id, 1).await;
     // The unfinished call was recorded as dropped, not run.
     let ev = ws.store().agent_events(&main.id, 0).unwrap();
     let cut = ev.iter().find_map(|e| match &e.kind {
-        EventKind::Assistant { cut_off: Some(c), tool_calls, .. } => Some((c.clone(), tool_calls.len())),
+        EventKind::Assistant {
+            cut_off: Some(c),
+            tool_calls,
+            ..
+        } => Some((c.clone(), tool_calls.len())),
         _ => None,
     });
     let (c, ran) = cut.expect("cut-off recorded");
-    assert_eq!((c.reason.as_str(), c.dropped_calls.clone(), ran), ("length", vec!["write_file".to_string()], 0));
+    assert_eq!(
+        (c.reason.as_str(), c.dropped_calls.clone(), ran),
+        ("length", vec!["write_file".to_string()], 0)
+    );
     let r = results(&ws, &main.id);
     assert_eq!(r.len(), 1, "only the complete call ran: {r:?}");
-    assert_eq!(std::fs::read_to_string(ws.files_dir().join("big.txt")).unwrap(), "complete");
+    assert_eq!(
+        std::fs::read_to_string(ws.files_dir().join("big.txt")).unwrap(),
+        "complete"
+    );
     // The model was told, and the run finished normally afterwards.
     let log = s.log.lock().unwrap();
     let second = user_text(log[1].1["messages"].as_array().unwrap());
-    assert!(second.contains("cut off by the output limit") && second.contains("NOT run"), "{second}");
+    assert!(
+        second.contains("cut off by the output limit") && second.contains("NOT run"),
+        "{second}"
+    );
     assert_eq!(finals(&ws, &main.id).last().unwrap(), "Done.");
 }
 
 #[tokio::test]
 async fn repeated_cut_offs_pause_instead_of_finishing() {
-    let s = script(vec![cut_text("The answer is"), cut_text(" still going"), text("never reached")], vec![]);
+    let s = script(
+        vec![
+            cut_text("The answer is"),
+            cut_text(" still going"),
+            text("never reached"),
+        ],
+        vec![],
+    );
     let (_d, rt) = setup(s, 1).await;
     let ws = rt.create_workspace("Cut2", "general", "").await.unwrap();
-    ws.update_manifest(|m| m.settings.max_continuations = 1).unwrap();
+    ws.update_manifest(|m| m.settings.max_continuations = 1)
+        .unwrap();
     let main = ws.main_agent().unwrap();
     ws.send_user_message("explain").unwrap();
     let st = wait_settled(&ws, &main.id).await;
@@ -684,7 +974,10 @@ async fn repeated_cut_offs_pause_instead_of_finishing() {
 async fn large_files_and_long_outputs_are_fully_reachable() {
     let s = script(
         vec![
-            tool_call("read_file", json!({"path": "huge.log", "offset": 60000, "limit": 3})),
+            tool_call(
+                "read_file",
+                json!({"path": "huge.log", "offset": 60000, "limit": 3}),
+            ),
             tool_call("search_text", json!({"pattern": "needle", "path": "."})),
             json!({"dynamic": "read_saved"}),
             text("Done."),
@@ -714,11 +1007,26 @@ async fn large_files_and_long_outputs_are_fully_reachable() {
     ws.send_user_message("look").unwrap();
     wait_idle(&ws, &main.id, 1).await;
     let r = results(&ws, &main.id);
-    assert!(r[0].contains("60000│ line 060000") && r[0].contains("60002│"), "{}", &r[0]);
-    assert!(r[0].contains("of 60010") && r[0].contains("next: offset=60003"), "{}", &r[0]);
-    assert!(r[1].contains("/outputs/") && r[1].len() < 4600, "long result capped and saved: {} bytes", r[1].len());
+    assert!(
+        r[0].contains("60000│ line 060000") && r[0].contains("60002│"),
+        "{}",
+        &r[0]
+    );
+    assert!(
+        r[0].contains("of 60010") && r[0].contains("next: offset=60003"),
+        "{}",
+        &r[0]
+    );
+    assert!(
+        r[1].contains("/outputs/") && r[1].len() < 4600,
+        "long result capped and saved: {} bytes",
+        r[1].len()
+    );
     // The saved copy has what the capped result left out.
-    let omitted_hit = (0..400).map(|i| format!("needle number {i:03}")).find(|h| !r[1].contains(h.as_str())).expect("something was omitted");
+    let omitted_hit = (0..400)
+        .map(|i| format!("needle number {i:03}"))
+        .find(|h| !r[1].contains(h.as_str()))
+        .expect("something was omitted");
     assert!(r[2].contains(&omitted_hit), "saved output is complete");
 }
 
@@ -726,43 +1034,91 @@ async fn large_files_and_long_outputs_are_fully_reachable() {
 async fn compaction_keeps_requirements_and_originals() {
     let mut main = Vec::new();
     for i in 0..14 {
-        main.push(tool_call("write_file", json!({"path": format!("part{i}.txt"), "content": "y".repeat(3000)})));
+        main.push(tool_call(
+            "write_file",
+            json!({"path": format!("part{i}.txt"), "content": "y".repeat(3000)}),
+        ));
     }
     main.push(json!({"dynamic": "recall_req"}));
     main.push(text("Done."));
     let s = script(main, vec![]);
-    let (_d, rt) = setup_cfg(s.clone(), "context_window = 16384\nmax_output_tokens = 1024").await;
+    let (_d, rt) = setup_cfg(
+        s.clone(),
+        "context_window = 16384\nmax_output_tokens = 1024",
+    )
+    .await;
     let ws = rt.create_workspace("Compact", "general", "").await.unwrap();
-    ws.update_manifest(|m| m.settings.verification = Verification::Off).unwrap();
+    ws.update_manifest(|m| m.settings.verification = Verification::Off)
+        .unwrap();
     let main_agent = ws.main_agent().unwrap();
-    ws.send_user_message("REQ-ALPHA: every part file must be exactly 3000 bytes of y. Do not use tabs.").unwrap();
+    ws.send_user_message(
+        "REQ-ALPHA: every part file must be exactly 3000 bytes of y. Do not use tabs.",
+    )
+    .unwrap();
     let st = wait_settled(&ws, &main_agent.id).await;
     if finals(&ws, &main_agent.id).is_empty() {
         for e in ws.store().agent_events(&main_agent.id, 0).unwrap() {
             match &e.kind {
                 EventKind::Notice { text, .. } => eprintln!("NOTICE #{}: {text}", e.seq),
-                EventKind::Compaction { upto_seq, .. } => eprintln!("COMPACTION #{} upto {upto_seq}", e.seq),
-                EventKind::ContextTrim { elide_upto } => eprintln!("TRIM #{} upto {elide_upto}", e.seq),
+                EventKind::Compaction { upto_seq, .. } => {
+                    eprintln!("COMPACTION #{} upto {upto_seq}", e.seq)
+                }
+                EventKind::ContextTrim { elide_upto } => {
+                    eprintln!("TRIM #{} upto {elide_upto}", e.seq)
+                }
                 _ => {}
             }
         }
         panic!("run ended as {st:?}");
     }
     let ev = ws.store().agent_events(&main_agent.id, 0).unwrap();
-    assert!(ev.iter().any(|e| matches!(e.kind, EventKind::Compaction { .. })), "compaction happened");
+    assert!(
+        ev.iter()
+            .any(|e| matches!(e.kind, EventKind::Compaction { .. })),
+        "compaction happened"
+    );
     let log = s.log.lock().unwrap();
     // The summariser got the transcript with references and the structured prompt.
-    let summ = log.iter().find(|(_, b)| b["messages"][0]["content"].as_str().unwrap_or("").contains("working memory")).expect("summary call");
+    let summ = log
+        .iter()
+        .find(|(_, b)| {
+            b["messages"][0]["content"]
+                .as_str()
+                .unwrap_or("")
+                .contains("working memory")
+        })
+        .expect("summary call");
     let su = summ.1["messages"][1]["content"].as_str().unwrap();
     assert!(su.contains("[#") && su.contains("## Requirements and constraints"));
-    assert_eq!(summ.1.get("temperature"), None, "no forced sampling for control calls");
+    assert_eq!(
+        summ.1.get("temperature"),
+        None,
+        "no forced sampling for control calls"
+    );
     // After compaction the request still has the user's words verbatim.
     let after = log.iter().rfind(|(k, _)| k == "main").unwrap();
-    let first_user = after.1["messages"].as_array().unwrap().iter().find(|m| m["role"] == "user").unwrap()["content"].as_str().unwrap().to_string();
-    assert!(first_user.contains("REQ-ALPHA: every part file must be exactly 3000 bytes of y. Do not use tabs."), "{first_user}");
+    let first_user = after.1["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "user")
+        .unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        first_user.contains(
+            "REQ-ALPHA: every part file must be exactly 3000 bytes of y. Do not use tabs."
+        ),
+        "{first_user}"
+    );
     // And the original is recallable.
     let r = results(&ws, &main_agent.id);
-    assert!(r.last().unwrap().contains("REQ-ALPHA") && r.last().unwrap().contains("(message)"), "{}", r.last().unwrap());
+    assert!(
+        r.last().unwrap().contains("REQ-ALPHA") && r.last().unwrap().contains("(message)"),
+        "{}",
+        r.last().unwrap()
+    );
     assert_eq!(finals(&ws, &main_agent.id).last().unwrap(), "Done.");
 }
 
@@ -774,7 +1130,10 @@ async fn engine_settings_survive_the_agent_loop() {
         "temperature = 0.6\nreasoning_effort = \"high\"\nmax_output_tokens = 3000\ncontext_window = 65536\n[engine.extra]\ntop_k = 20\nchat_template_kwargs = { enable_thinking = true }",
     )
     .await;
-    let ws = rt.create_workspace("Fidelity", "general", "").await.unwrap();
+    let ws = rt
+        .create_workspace("Fidelity", "general", "")
+        .await
+        .unwrap();
     let main = ws.main_agent().unwrap();
     ws.send_user_message("hi").unwrap();
     wait_idle(&ws, &main.id, 1).await;
@@ -783,7 +1142,10 @@ async fn engine_settings_survive_the_agent_loop() {
     assert_eq!(body["model"], "m");
     assert!((body["temperature"].as_f64().unwrap() - 0.6).abs() < 1e-6);
     assert_eq!(body["reasoning_effort"], "high");
-    assert_eq!(body["max_tokens"], 3000, "the configured output budget, not a harness cap");
+    assert_eq!(
+        body["max_tokens"], 3000,
+        "the configured output budget, not a harness cap"
+    );
     assert_eq!(body["top_k"], 20);
     assert_eq!(body["chat_template_kwargs"]["enable_thinking"], true);
 }
@@ -806,10 +1168,19 @@ async fn approve_next(ws: &kk_agent::Workspace, edited: Option<Value>) {
 async fn plan_first_blocks_changes_until_the_plan_is_approved() {
     let s = script(
         vec![
-            tool_call("write_file", json!({"path": "a.txt", "content": "too early"})),
+            tool_call(
+                "write_file",
+                json!({"path": "a.txt", "content": "too early"}),
+            ),
             tool_call("read_file", json!({"path": "notes.txt"})),
-            tool_call("submit_plan", json!({"plan": "# Plan\n1. write a.txt\n2. verify"})),
-            tool_call("write_file", json!({"path": "a.txt", "content": "after approval"})),
+            tool_call(
+                "submit_plan",
+                json!({"plan": "# Plan\n1. write a.txt\n2. verify"}),
+            ),
+            tool_call(
+                "write_file",
+                json!({"path": "a.txt", "content": "after approval"}),
+            ),
             text("Done."),
             // Second request: blocked again until a new plan.
             tool_call("write_file", json!({"path": "b.txt", "content": "x"})),
@@ -828,23 +1199,47 @@ async fn plan_first_blocks_changes_until_the_plan_is_approved() {
     let main = ws.main_agent().unwrap();
     ws.send_user_message("write a.txt").unwrap();
     // The user edits the plan on the card before approving.
-    approve_next(&ws, Some(json!({"plan": "# Plan\n1. write a.txt\n2. verify\n3. edited by the user"}))).await;
+    approve_next(
+        &ws,
+        Some(json!({"plan": "# Plan\n1. write a.txt\n2. verify\n3. edited by the user"})),
+    )
+    .await;
     wait_idle(&ws, &main.id, 1).await;
     let r = results(&ws, &main.id);
-    assert!(r[0].contains("not allowed before the user approves your plan"), "{}", r[0]);
-    assert!(r[1].contains("context"), "reading is allowed while planning");
-    assert!(r[2].contains("approved the plan") && r[2].contains("edited by the user"), "{}", r[2]);
-    assert_eq!(std::fs::read_to_string(ws.files_dir().join("a.txt")).unwrap(), "after approval");
+    assert!(
+        r[0].contains("not allowed before the user approves your plan"),
+        "{}",
+        r[0]
+    );
+    assert!(
+        r[1].contains("context"),
+        "reading is allowed while planning"
+    );
+    assert!(
+        r[2].contains("approved the plan") && r[2].contains("edited by the user"),
+        "{}",
+        r[2]
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.files_dir().join("a.txt")).unwrap(),
+        "after approval"
+    );
     // The first request's system prompt explained the state; submit_plan was offered.
     let log = s.log.lock().unwrap().clone();
     let first = &log.iter().find(|(k, _)| k == "main").unwrap().1;
-    assert!(first["messages"][0]["content"].as_str().unwrap().contains("## Plan first"));
+    assert!(first["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("## Plan first"));
     assert!(tool_names(first).contains(&"submit_plan".to_string()));
 
     ws.send_user_message("now write b.txt").unwrap();
     wait_idle(&ws, &main.id, 2).await;
     let r = results(&ws, &main.id);
-    assert!(r.last().unwrap().contains("not allowed before the user approves your plan"));
+    assert!(r
+        .last()
+        .unwrap()
+        .contains("not allowed before the user approves your plan"));
     assert!(!ws.files_dir().join("b.txt").exists());
 }
 
@@ -854,7 +1249,15 @@ async fn reviewers_are_read_only_by_construction() {
     let (_d, rt) = setup(s, 1).await;
     let ws = rt.create_workspace("RO", "general", "").await.unwrap();
     let main = ws.main_agent().unwrap();
-    let reviewer = ws.create_helper_with(&main, "Independent review", Some("review".into()), None, true).unwrap();
+    let reviewer = ws
+        .create_helper_with(
+            &main,
+            "Independent review",
+            Some("review".into()),
+            None,
+            true,
+        )
+        .unwrap();
     assert!(ws.restriction(&reviewer).unwrap().is_some());
     // Its own helpers inherit it.
     let sub = ws.create_helper(&reviewer, "sub", None, None).unwrap();
@@ -884,31 +1287,55 @@ async fn verification_never_fails_open() {
             tool_call("write_file", json!({"path": "a.txt", "content": "2"})),
             text("Done v2."),
         ],
-        vec![text("VERDICT: FAIL\n- a.txt is wrong"), text("VERDICT: FAIL\n- still wrong")],
+        vec![
+            text("VERDICT: FAIL\n- a.txt is wrong"),
+            text("VERDICT: FAIL\n- still wrong"),
+        ],
     );
     let (_d, rt) = setup(s, 1).await;
     let ws = rt.create_workspace("V1", "general", "").await.unwrap();
-    ws.update_manifest(|m| m.settings.verification = Verification::Reviewer).unwrap();
+    ws.update_manifest(|m| m.settings.verification = Verification::Reviewer)
+        .unwrap();
     let main = ws.main_agent().unwrap();
     ws.send_user_message("write a.txt").unwrap();
     wait_idle(&ws, &main.id, 2).await;
     let v = verifications(&ws, &main.id);
     assert_eq!(v.len(), 1, "{v:?}");
     assert_eq!(v[0].0, VerificationStatus::Fail);
-    assert!(v[0].1.contains("not resolved") && v[0].1.contains("still wrong"), "{}", v[0].1);
+    assert!(
+        v[0].1.contains("not resolved") && v[0].1.contains("still wrong"),
+        "{}",
+        v[0].1
+    );
 
     // 2. Unclear verdict: INCONCLUSIVE, not a pass.
-    let s = script(vec![tool_call("write_file", json!({"path": "b.txt", "content": "1"})), text("Done.")], vec![text("Looks reasonable overall.")]);
+    let s = script(
+        vec![
+            tool_call("write_file", json!({"path": "b.txt", "content": "1"})),
+            text("Done."),
+        ],
+        vec![text("Looks reasonable overall.")],
+    );
     let (_d2, rt) = setup(s, 1).await;
     let ws = rt.create_workspace("V2", "general", "").await.unwrap();
-    ws.update_manifest(|m| m.settings.verification = Verification::Reviewer).unwrap();
+    ws.update_manifest(|m| m.settings.verification = Verification::Reviewer)
+        .unwrap();
     let main = ws.main_agent().unwrap();
     ws.send_user_message("write b.txt").unwrap();
     wait_idle(&ws, &main.id, 1).await;
-    assert_eq!(verifications(&ws, &main.id)[0].0, VerificationStatus::Inconclusive);
+    assert_eq!(
+        verifications(&ws, &main.id)[0].0,
+        VerificationStatus::Inconclusive
+    );
 
     // 3. Reviewer cannot run (missing skill): UNAVAILABLE.
-    let s = script(vec![tool_call("write_file", json!({"path": "c.txt", "content": "1"})), text("Done.")], vec![]);
+    let s = script(
+        vec![
+            tool_call("write_file", json!({"path": "c.txt", "content": "1"})),
+            text("Done."),
+        ],
+        vec![],
+    );
     let (_d3, rt) = setup(s, 1).await;
     let ws = rt.create_workspace("V3", "general", "").await.unwrap();
     ws.update_manifest(|m| {
@@ -924,10 +1351,17 @@ async fn verification_never_fails_open() {
     assert!(v[0].1.contains("no-such-skill"));
 
     // 4. Explicit PASS: the only verified outcome.
-    let s = script(vec![tool_call("write_file", json!({"path": "d.txt", "content": "1"})), text("Done.")], vec![text("Checked d.txt.\nVERDICT: PASS")]);
+    let s = script(
+        vec![
+            tool_call("write_file", json!({"path": "d.txt", "content": "1"})),
+            text("Done."),
+        ],
+        vec![text("Checked d.txt.\nVERDICT: PASS")],
+    );
     let (_d4, rt) = setup(s, 1).await;
     let ws = rt.create_workspace("V4", "general", "").await.unwrap();
-    ws.update_manifest(|m| m.settings.verification = Verification::Reviewer).unwrap();
+    ws.update_manifest(|m| m.settings.verification = Verification::Reviewer)
+        .unwrap();
     let main = ws.main_agent().unwrap();
     ws.send_user_message("write d.txt").unwrap();
     wait_idle(&ws, &main.id, 1).await;
@@ -940,7 +1374,10 @@ async fn verification_never_fails_open() {
 async fn rewind_restores_files_and_conversation_and_can_be_undone() {
     let s = script(
         vec![
-            tool_call("write_file", json!({"path": "app.txt", "content": "v2 (bad)"})),
+            tool_call(
+                "write_file",
+                json!({"path": "app.txt", "content": "v2 (bad)"}),
+            ),
             text("Changed it."),
             text("Fresh start."),
         ],
@@ -948,41 +1385,129 @@ async fn rewind_restores_files_and_conversation_and_can_be_undone() {
     );
     let (_d, rt) = setup(s.clone(), 1).await;
     let ws = rt.create_workspace("Rewind", "general", "").await.unwrap();
-    ws.update_manifest(|m| m.settings.verification = Verification::Off).unwrap();
+    ws.update_manifest(|m| m.settings.verification = Verification::Off)
+        .unwrap();
     std::fs::write(ws.files_dir().join("app.txt"), "v1 (good)").unwrap();
     let main = ws.main_agent().unwrap();
-    ws.send_user_message("SECRET-WORD-ONE: change app.txt").unwrap();
+    ws.send_user_message("SECRET-WORD-ONE: change app.txt")
+        .unwrap();
     wait_idle(&ws, &main.id, 1).await;
-    assert_eq!(std::fs::read_to_string(ws.files_dir().join("app.txt")).unwrap(), "v2 (bad)");
+    assert_eq!(
+        std::fs::read_to_string(ws.files_dir().join("app.txt")).unwrap(),
+        "v2 (bad)"
+    );
     // An automatic checkpoint was taken before the run.
     let cps = ws.checkpoints().list().unwrap();
     assert_eq!(cps.len(), 1);
     assert!(cps[0].auto && cps[0].label.contains("SECRET-WORD-ONE"));
     // Rewind files and conversation.
     let undo = ws.rewind(&cps[0].id, true).await.unwrap();
-    assert_eq!(std::fs::read_to_string(ws.files_dir().join("app.txt")).unwrap(), "v1 (good)");
+    assert_eq!(
+        std::fs::read_to_string(ws.files_dir().join("app.txt")).unwrap(),
+        "v1 (good)"
+    );
     ws.send_user_message("hello again").unwrap();
     wait_idle(&ws, &main.id, 2).await;
     let log = s.log.lock().unwrap().clone();
     let last = &log.iter().rfind(|(k, _)| k == "main").unwrap().1;
     let all = last["messages"].to_string();
-    assert!(!all.contains("SECRET-WORD-ONE") && !all.contains("v2 (bad)"), "rewound conversation is hidden from the agent");
+    assert!(
+        !all.contains("SECRET-WORD-ONE") && !all.contains("v2 (bad)"),
+        "rewound conversation is hidden from the agent"
+    );
     assert!(all.contains("hello again"));
     // The rewound events are still in the log.
     let ev = ws.store().agent_events(&main.id, 0).unwrap();
-    assert!(ev.iter().any(|e| matches!(&e.kind, EventKind::Message { text, .. } if text.contains("SECRET-WORD-ONE"))));
+    assert!(ev.iter().any(
+        |e| matches!(&e.kind, EventKind::Message { text, .. } if text.contains("SECRET-WORD-ONE"))
+    ));
     // Undo: back to the state before the rewind.
     std::thread::sleep(std::time::Duration::from_millis(1100));
     ws.rewind(&undo, false).await.unwrap();
-    assert_eq!(std::fs::read_to_string(ws.files_dir().join("app.txt")).unwrap(), "v2 (bad)");
+    assert_eq!(
+        std::fs::read_to_string(ws.files_dir().join("app.txt")).unwrap(),
+        "v2 (bad)"
+    );
+}
+
+#[tokio::test]
+async fn editing_a_message_rewinds_to_just_before_it() {
+    let s = script(
+        vec![
+            tool_call("write_file", json!({"path": "app.txt", "content": "first"})),
+            text("Wrote first."),
+            tool_call(
+                "write_file",
+                json!({"path": "app.txt", "content": "second (unwanted)"}),
+            ),
+            text("Wrote second."),
+            text("Understood the edit."),
+        ],
+        vec![],
+    );
+    let (_d, rt) = setup(s.clone(), 1).await;
+    let ws = rt.create_workspace("Edit", "general", "").await.unwrap();
+    ws.update_manifest(|m| m.settings.verification = Verification::Off)
+        .unwrap();
+    let main = ws.main_agent().unwrap();
+    ws.send_user_message("write first").unwrap();
+    wait_idle(&ws, &main.id, 1).await;
+    // Checkpoint times have one-second resolution.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let second = ws
+        .send_user_message("SECRET-WORD-TWO: write second")
+        .unwrap();
+    wait_idle(&ws, &main.id, 2).await;
+    assert_eq!(
+        std::fs::read_to_string(ws.files_dir().join("app.txt")).unwrap(),
+        "second (unwanted)"
+    );
+    // Only the user's own messages can be rewound to.
+    let reply = ws
+        .store()
+        .agent_events(&main.id, 0)
+        .unwrap()
+        .into_iter()
+        .rfind(|e| matches!(e.kind, EventKind::Assistant { .. }))
+        .unwrap();
+    assert!(ws.rewind_to_message(reply.seq).await.is_err());
+    // Edit the second message: the files go back to after the first.
+    assert!(ws.rewind_to_message(second.seq).await.unwrap());
+    assert_eq!(
+        std::fs::read_to_string(ws.files_dir().join("app.txt")).unwrap(),
+        "first"
+    );
+    ws.send_user_message("an edited second request").unwrap();
+    wait_idle(&ws, &main.id, 3).await;
+    let log = s.log.lock().unwrap().clone();
+    let last = &log.iter().rfind(|(k, _)| k == "main").unwrap().1;
+    let all = last["messages"].to_string();
+    assert!(
+        !all.contains("SECRET-WORD-TWO") && !all.contains("second (unwanted)"),
+        "the removed part is gone for the agent"
+    );
+    assert!(all.contains("write first") && all.contains("an edited second request"));
+    // No undo point was made.
+    assert!(!ws
+        .checkpoints()
+        .list()
+        .unwrap()
+        .iter()
+        .any(|c| c.label.starts_with("Before rewinding")));
 }
 
 #[tokio::test]
 async fn ledger_survives_compaction_and_reaches_reviewers() {
     let s = script(
         vec![
-            tool_call("ledger_record", json!({"kind": "requirement", "title": "Output must be UTF-8 without BOM", "detail": "Stated by the user."})),
-            tool_call("ledger_record", json!({"kind": "regression_test", "title": "CLI prints help", "command": "./cli --help", "expect": "exit 0, shows usage"})),
+            tool_call(
+                "ledger_record",
+                json!({"kind": "requirement", "title": "Output must be UTF-8 without BOM", "detail": "Stated by the user."}),
+            ),
+            tool_call(
+                "ledger_record",
+                json!({"kind": "regression_test", "title": "CLI prints help", "command": "./cli --help", "expect": "exit 0, shows usage"}),
+            ),
             tool_call("ledger_search", json!({"query": "utf-8"})),
             tool_call("write_file", json!({"path": "x.txt", "content": "ok"})),
             text("Done."),
@@ -991,20 +1516,31 @@ async fn ledger_survives_compaction_and_reaches_reviewers() {
     );
     let (_d, rt) = setup(s.clone(), 1).await;
     let ws = rt.create_workspace("Ledger", "general", "").await.unwrap();
-    ws.update_manifest(|m| m.settings.verification = Verification::Reviewer).unwrap();
+    ws.update_manifest(|m| m.settings.verification = Verification::Reviewer)
+        .unwrap();
     let main = ws.main_agent().unwrap();
-    ws.send_user_message("write x.txt; output must be utf-8").unwrap();
+    ws.send_user_message("write x.txt; output must be utf-8")
+        .unwrap();
     wait_idle(&ws, &main.id, 1).await;
     let l = ws.store().ledger().unwrap();
-    assert_eq!(l.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), vec!["R1", "T1"]);
+    assert_eq!(
+        l.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+        vec!["R1", "T1"]
+    );
     let r = results(&ws, &main.id);
     assert!(r[2].contains("[R1]") && r[2].contains("UTF-8"), "{}", r[2]);
     let log = s.log.lock().unwrap().clone();
     // Later requests carry the ledger in the system prompt; the reviewer gets it with the test command.
     let last_main = &log.iter().rfind(|(k, _)| k == "main").unwrap().1;
-    assert!(last_main["messages"][0]["content"].as_str().unwrap().contains("[R1] Requirement: Output must be UTF-8 without BOM"));
+    assert!(last_main["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("[R1] Requirement: Output must be UTF-8 without BOM"));
     let rev = &log.iter().find(|(k, _)| k == "reviewer").unwrap().1;
     let task = user_text(rev["messages"].as_array().unwrap());
-    assert!(task.contains("[T1]") && task.contains("./cli --help"), "{task}");
+    assert!(
+        task.contains("[T1]") && task.contains("./cli --help"),
+        "{task}"
+    );
     assert!(tool_names(rev).contains(&"ledger_search".to_string()));
 }

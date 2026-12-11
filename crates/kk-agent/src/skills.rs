@@ -37,7 +37,9 @@ fn flags(skill: &Skill, uses: u64, evals: u32, others: &[&Skill]) -> Vec<String>
         f.push(format!("large (~{} tokens)", skill.approx_tokens()));
     }
     for o in others {
-        if o.name != skill.name && description_overlap(&skill.description, &o.description) >= OVERLAP {
+        if o.name != skill.name
+            && description_overlap(&skill.description, &o.description) >= OVERLAP
+        {
             f.push(format!("overlaps `{}`", o.name));
         }
     }
@@ -71,7 +73,10 @@ pub async fn library_report(rt: &Runtime) -> Result<Vec<SkillReport>> {
         .iter()
         .map(|(s, src)| {
             let (n, last) = uses.get(&s.name).cloned().unwrap_or_default();
-            let ev = evals.iter().filter(|(e, _)| e.skill.as_deref() == Some(s.name.as_str())).count() as u32;
+            let ev = evals
+                .iter()
+                .filter(|(e, _)| e.skill.as_deref() == Some(s.name.as_str()))
+                .count() as u32;
             SkillReport {
                 skill: s.clone(),
                 source: Some(*src),
@@ -96,9 +101,16 @@ pub fn workspace_report(rt: &Runtime, w: &crate::Workspace) -> Result<Vec<SkillR
     Ok(skills
         .iter()
         .map(|s| {
-            let (n, last) = usage.iter().find(|(k, _, _)| k == &s.name).map(|(_, n, l)| (*n, Some(l.clone()))).unwrap_or((0, None));
+            let (n, last) = usage
+                .iter()
+                .find(|(k, _, _)| k == &s.name)
+                .map(|(_, n, l)| (*n, Some(l.clone())))
+                .unwrap_or((0, None));
             let lib = library.iter().find(|(l, _)| l.name == s.name);
-            let ev = evals.iter().filter(|(e, _)| e.skill.as_deref() == Some(s.name.as_str())).count() as u32;
+            let ev = evals
+                .iter()
+                .filter(|(e, _)| e.skill.as_deref() == Some(s.name.as_str()))
+                .count() as u32;
             let mut f = flags(s, n, ev, &all);
             match lib {
                 None => f.push("only in this workspace".into()),

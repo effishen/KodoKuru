@@ -42,13 +42,20 @@ impl Tool for SubmitPlan {
     }
     async fn approval(&self, _ctx: &ToolCtx, a: &Value) -> Option<String> {
         let plan = a["plan"].as_str().unwrap_or("").trim();
-        let first = plan.lines().find(|l| !l.trim().is_empty()).unwrap_or("(empty plan)");
-        Some(format!("Approve this plan? {}", first.trim_start_matches('#').trim()))
+        let first = plan
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("(empty plan)");
+        Some(format!(
+            "Approve this plan? {}",
+            first.trim_start_matches('#').trim()
+        ))
     }
     async fn run(&self, ctx: &ToolCtx, a: Value) -> Result<String> {
         let plan = s(&a, "plan")?.trim().to_string();
         anyhow::ensure!(!plan.is_empty(), "the plan is empty");
-        ctx.ws.emit(Some(&ctx.agent.id), EventKind::PlanApproved { plan })?;
+        ctx.ws
+            .emit(Some(&ctx.agent.id), EventKind::PlanApproved { plan })?;
         Ok("The user approved the plan. You may now make the changes for this request: follow the plan, and tell the user if it has to change.".into())
     }
 }

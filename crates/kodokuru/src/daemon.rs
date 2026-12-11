@@ -48,7 +48,9 @@ fn running(home: &kk_home::Home) -> Result<bool> {
 
 fn url(bind: &str, port: u16, tls: bool) -> String {
     let host = if bind == "0.0.0.0" || bind == "::" {
-        kk_server::tls::primary_ip().map(|i| i.to_string()).unwrap_or_else(|| "localhost".into())
+        kk_server::tls::primary_ip()
+            .map(|i| i.to_string())
+            .unwrap_or_else(|| "localhost".into())
     } else {
         bind.to_string()
     };
@@ -59,7 +61,10 @@ fn print_banner(home: &kk_home::Home, info: &RunInfo) {
     say!("KodoKuru {} is running (pid {})", info.version, info.pid);
     say!("  Open:  {}", info.url);
     if info.tls && !info.fingerprint.is_empty() {
-        say!("  TLS:   self-signed certificate, SHA-256 {}", info.fingerprint);
+        say!(
+            "  TLS:   self-signed certificate, SHA-256 {}",
+            info.fingerprint
+        );
     }
     say!("  Home:  {}", home.root.display());
     if let Ok(code) = std::fs::read_to_string(home.run_dir().join("setup-code")) {
@@ -67,7 +72,9 @@ fn print_banner(home: &kk_home::Home, info: &RunInfo) {
             say!("\n  First-time setup code: {}", code.trim());
             say!("  Open the page above and enter this code to choose your password.");
         }
-    } else if kk_home::vault::exists(&home.vault_path()) && read_activity(&home.root).is_none_or(|a| a.locked) {
+    } else if kk_home::vault::exists(&home.vault_path())
+        && read_activity(&home.root).is_none_or(|a| a.locked)
+    {
         say!("  Log in on the page to unlock; queued agent work resumes after that.");
     }
 }
@@ -90,33 +97,60 @@ pub fn start(loc: &Locations, o: StartOpts) -> Result<()> {
     if !o.detached_child {
         let rt = tokio::runtime::Runtime::new()?;
         // 1. Check for an update and offer it; never install unasked.
-        if !loc.no_update && home.settings.auto_update && std::env::var_os("KODOKURU_UPDATED").is_none() {
-            match rt.block_on(update::check_and_install(&home.root, &home.settings.update_repo, false, false)) {
+        if !loc.no_update
+            && home.settings.auto_update
+            && std::env::var_os("KODOKURU_UPDATED").is_none()
+        {
+            match rt.block_on(update::check_and_install(
+                &home.root,
+                &home.settings.update_repo,
+                false,
+                false,
+            )) {
                 Ok(update::Outcome::Available(v)) => {
-                    println!("An update is available: KodoKuru {v} (you have {}).", kk_core::VERSION);
+                    println!(
+                        "An update is available: KodoKuru {v} (you have {}).",
+                        kk_core::VERSION
+                    );
                     if ask_yes("Update now?") {
-                        match rt.block_on(update::check_and_install(&home.root, &home.settings.update_repo, false, true)) {
+                        match rt.block_on(update::check_and_install(
+                            &home.root,
+                            &home.settings.update_repo,
+                            false,
+                            true,
+                        )) {
                             Ok(update::Outcome::Updated(v)) => {
                                 println!("Updated KodoKuru to {v}; starting it…");
                                 update::reexec()?;
                             }
-                            Ok(_) => println!("Nothing was installed; starting the current version."),
-                            Err(e) => println!("The update failed ({e:#}); starting the current version."),
+                            Ok(_) => {
+                                println!("Nothing was installed; starting the current version.")
+                            }
+                            Err(e) => {
+                                println!("The update failed ({e:#}); starting the current version.")
+                            }
                         }
                     } else {
                         println!("Not updating. To update later: kodokuru update");
                     }
                 }
                 // Through kodokuru.sh the script did the (git) check already.
-                Ok(update::Outcome::Skipped(_)) if std::env::var_os("KODOKURU_LAUNCHER").is_some() => {}
-                Ok(update::Outcome::Skipped(why)) => tracing_free_note(&format!("update check skipped: {why}")),
+                Ok(update::Outcome::Skipped(_))
+                    if std::env::var_os("KODOKURU_LAUNCHER").is_some() => {}
+                Ok(update::Outcome::Skipped(why)) => {
+                    tracing_free_note(&format!("update check skipped: {why}"))
+                }
                 Ok(update::Outcome::UpToDate | update::Outcome::Updated(_)) => {}
                 Err(e) => tracing_free_note(&format!("update check failed: {e:#}")),
             }
         }
         // 2. Prerequisites (interactive fixes need a terminal, so do them here).
         if !loc.no_doctor {
-            let mode = if std::io::stdin().is_terminal() { setup::Mode::Interactive } else { setup::Mode::Auto };
+            let mode = if std::io::stdin().is_terminal() {
+                setup::Mode::Interactive
+            } else {
+                setup::Mode::Auto
+            };
             rt.block_on(setup::doctor(&home, mode))?;
         }
         drop(rt);
@@ -150,9 +184,17 @@ fn tracing_free_note(s: &str) {
 fn spawn_detached(home: &kk_home::Home, o: &StartOpts) -> Result<()> {
     use std::os::unix::process::CommandExt;
     let exe = std::env::current_exe()?;
-    let out = std::fs::OpenOptions::new().create(true).append(true).open(home.logs_dir().join("kodokuru.out"))?;
+    let out = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(home.logs_dir().join("kodokuru.out"))?;
     let mut cmd = std::process::Command::new(exe);
-    cmd.arg("--home").arg(&home.root).arg("--cache").arg(&home.cache).arg("start").arg("--detached-child");
+    cmd.arg("--home")
+        .arg(&home.root)
+        .arg("--cache")
+        .arg(&home.cache)
+        .arg("start")
+        .arg("--detached-child");
     if let Some(p) = o.port {
         cmd.arg("--port").arg(p.to_string());
     }
@@ -162,7 +204,9 @@ fn spawn_detached(home: &kk_home::Home, o: &StartOpts) -> Result<()> {
     if o.no_tls {
         cmd.arg("--no-tls");
     }
-    cmd.stdin(std::process::Stdio::null()).stdout(out.try_clone()?).stderr(out);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(out.try_clone()?)
+        .stderr(out);
     unsafe {
         cmd.pre_exec(|| {
             libc::setsid();
@@ -180,7 +224,9 @@ fn spawn_detached(home: &kk_home::Home, o: &StartOpts) -> Result<()> {
                 // Wait until the port accepts connections.
                 if let Some(port) = i.url.rsplit(':').next().and_then(|p| p.parse::<u16>().ok()) {
                     let addr: SocketAddr = ([127, 0, 0, 1], port).into();
-                    if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok() {
+                    if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300))
+                        .is_ok()
+                    {
                         print_banner(home, &i);
                         return Ok(());
                     }
@@ -188,26 +234,41 @@ fn spawn_detached(home: &kk_home::Home, o: &StartOpts) -> Result<()> {
             }
         }
         if unsafe { libc::kill(pid as i32, 0) } != 0 {
-            bail!("KodoKuru exited during startup; see `kodokuru logs`\n{}", tail_file(&home.logs_dir().join("kodokuru.out"), 15));
+            bail!(
+                "KodoKuru exited during startup; see `kodokuru logs`\n{}",
+                tail_file(&home.logs_dir().join("kodokuru.out"), 15)
+            );
         }
     }
     bail!("KodoKuru did not become ready within 30s; see `kodokuru logs`")
 }
 
-fn init_logging(home: &kk_home::Home, to_stdout: bool) -> tracing_appender::non_blocking::WorkerGuard {
+fn init_logging(
+    home: &kk_home::Home,
+    to_stdout: bool,
+) -> tracing_appender::non_blocking::WorkerGuard {
     use tracing_subscriber::prelude::*;
     let file = tracing_appender::rolling::never(home.logs_dir(), "kodokuru.log");
     let (nb, guard) = tracing_appender::non_blocking(file);
-    let filter = tracing_subscriber::EnvFilter::try_from_env("KODOKURU_LOG")
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,hyper=warn,reqwest=warn,rustls=warn"));
-    let file_layer = tracing_subscriber::fmt::layer().with_writer(nb).with_ansi(false);
+    let filter = tracing_subscriber::EnvFilter::try_from_env("KODOKURU_LOG").unwrap_or_else(|_| {
+        tracing_subscriber::EnvFilter::new("info,hyper=warn,reqwest=warn,rustls=warn")
+    });
+    let file_layer = tracing_subscriber::fmt::layer()
+        .with_writer(nb)
+        .with_ansi(false);
     let stdout_layer = to_stdout.then(|| tracing_subscriber::fmt::layer().with_target(false));
-    tracing_subscriber::registry().with(filter).with(file_layer).with(stdout_layer).init();
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(file_layer)
+        .with(stdout_layer)
+        .init();
     guard
 }
 
 fn run_server(home: kk_home::Home, o: StartOpts) -> Result<()> {
-    let _lock = home.lock()?.context("another KodoKuru is already using this home folder")?;
+    let _lock = home
+        .lock()?
+        .context("another KodoKuru is already using this home folder")?;
     rotate_log(&home.logs_dir().join("kodokuru.log"));
     let _guard = init_logging(&home, o.foreground && !o.detached_child);
     let tls = home.settings.tls && !o.no_tls;
@@ -225,10 +286,18 @@ fn run_server(home: kk_home::Home, o: StartOpts) -> Result<()> {
         use rand::Rng;
         let n: u32 = rand::thread_rng().gen_range(0..100_000_000);
         let code = format!("{:04}-{:04}", n / 10_000, n % 10_000);
-        kk_home::fsutil::write_atomic_mode(&home.run_dir().join("setup-code"), code.as_bytes(), Some(0o600))?;
+        kk_home::fsutil::write_atomic_mode(
+            &home.run_dir().join("setup-code"),
+            code.as_bytes(),
+            Some(0o600),
+        )?;
         Some(code)
     };
-    let fingerprint = if tls { kk_server::tls::ensure(&home.tls_dir())?.fingerprint } else { String::new() };
+    let fingerprint = if tls {
+        kk_server::tls::ensure(&home.tls_dir())?.fingerprint
+    } else {
+        String::new()
+    };
     let info = RunInfo {
         pid: std::process::id(),
         version: kk_core::VERSION.into(),
@@ -239,11 +308,19 @@ fn run_server(home: kk_home::Home, o: StartOpts) -> Result<()> {
         bind: bind.clone(),
         port,
     };
-    kk_home::fsutil::write_atomic(&info_path(&home.root), serde_json::to_string_pretty(&info)?.as_bytes())?;
+    kk_home::fsutil::write_atomic(
+        &info_path(&home.root),
+        serde_json::to_string_pretty(&info)?.as_bytes(),
+    )?;
     if o.foreground && !o.detached_child {
         print_banner(&home, &info);
     }
-    tracing::info!("KodoKuru {} starting on {} (home {})", kk_core::VERSION, info.url, home.root.display());
+    tracing::info!(
+        "KodoKuru {} starting on {} (home {})",
+        kk_core::VERSION,
+        info.url,
+        home.root.display()
+    );
 
     let info_file = info_path(&home.root);
     let rt = tokio::runtime::Runtime::new()?;
@@ -251,7 +328,15 @@ fn run_server(home: kk_home::Home, o: StartOpts) -> Result<()> {
         let runtime = kk_agent::Runtime::new(home.clone())?;
         runtime.open_all().await?;
         runtime.spawn_health_loop();
-        kk_server::serve(runtime, kk_server::ServeOpts { addr, tls, setup_code }).await
+        kk_server::serve(
+            runtime,
+            kk_server::ServeOpts {
+                addr,
+                tls,
+                setup_code,
+            },
+        )
+        .await
     });
     let _ = std::fs::remove_file(info_file);
     res
@@ -269,7 +354,8 @@ pub fn stop(loc: &Locations) -> Result<()> {
         println!("KodoKuru is not running.");
         return Ok(());
     }
-    let info = read_info(&home.root).context("KodoKuru is running but run/info.json is missing; stop it manually")?;
+    let info = read_info(&home.root)
+        .context("KodoKuru is running but run/info.json is missing; stop it manually")?;
     unsafe {
         libc::kill(info.pid as i32, libc::SIGTERM);
     }
@@ -359,7 +445,9 @@ fn read_activity(home: &Path) -> Option<kk_server::activity::Activity> {
 /// The running process's program was replaced by a newer build (cargo or
 /// an update writes a new file; the old process keeps the deleted one).
 fn newer_build(info: &RunInfo) -> bool {
-    let Ok(target) = std::fs::read_link(format!("/proc/{}/exe", info.pid)) else { return false };
+    let Ok(target) = std::fs::read_link(format!("/proc/{}/exe", info.pid)) else {
+        return false;
+    };
     let t = target.to_string_lossy();
     if t.ends_with(" (deleted)") {
         return true;
@@ -367,26 +455,43 @@ fn newer_build(info: &RunInfo) -> bool {
     // Same file, but modified after the process started.
     std::fs::metadata(&target)
         .and_then(|m| m.modified())
-        .map(|m| chrono::DateTime::<chrono::Utc>::from(m) > info.started_at + chrono::Duration::seconds(2))
+        .map(|m| {
+            chrono::DateTime::<chrono::Utc>::from(m)
+                > info.started_at + chrono::Duration::seconds(2)
+        })
         .unwrap_or(false)
 }
 
 /// One line per thing a restart would interrupt (empty: nothing).
-pub(crate) fn activity_lines(a: Option<&kk_server::activity::Activity>, now: chrono::DateTime<chrono::Utc>) -> Vec<String> {
-    let Some(a) = a else { return vec!["(no activity report: this KodoKuru predates it, or has just started)".into()] };
+pub(crate) fn activity_lines(
+    a: Option<&kk_server::activity::Activity>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<String> {
+    let Some(a) = a else {
+        return vec!["(no activity report: this KodoKuru predates it, or has just started)".into()];
+    };
     let mut out = Vec::new();
-    if a.updated.is_some_and(|u| now - u > chrono::Duration::seconds(90)) {
-        out.push(format!("(activity report is {} min old)", (now - a.updated.unwrap()).num_minutes()));
+    if a.updated
+        .is_some_and(|u| now - u > chrono::Duration::seconds(90))
+    {
+        out.push(format!(
+            "(activity report is {} min old)",
+            (now - a.updated.unwrap()).num_minutes()
+        ));
     }
     if a.locked {
-        out.push("KodoKuru is locked: log in to the web page so queued agent work can continue".into());
+        out.push(
+            "KodoKuru is locked: log in to the web page so queued agent work can continue".into(),
+        );
     }
     for g in &a.agents {
         let who = format!("{} in workspace “{}”", g.agent, g.workspace);
         out.push(match g.state.as_str() {
             "working" => format!("{who} is working (engine {})", g.engine),
             "waiting_engine" => format!("{who} is waiting for engine {}: {}", g.engine, g.detail),
-            "waiting_approval" if g.detail.is_empty() => format!("{who} is waiting for your approval"),
+            "waiting_approval" if g.detail.is_empty() => {
+                format!("{who} is waiting for your approval")
+            }
             "waiting_approval" => format!("{who} is waiting for your approval: {}", g.detail),
             "locked" => format!("{who} is waiting for you to log in"),
             "paused" => format!("{who} is paused: {}", g.detail),
@@ -434,7 +539,9 @@ fn print_activity(home: &kk_home::Home, info: &RunInfo) {
 }
 
 fn print_hints() {
-    let cmd = std::env::var("KODOKURU_LAUNCHER_CMD").ok().filter(|c| !c.is_empty());
+    let cmd = std::env::var("KODOKURU_LAUNCHER_CMD")
+        .ok()
+        .filter(|c| !c.is_empty());
     say!("");
     match cmd {
         Some(c) => {
@@ -453,7 +560,9 @@ fn print_hints() {
 }
 
 fn tail_file(p: &Path, n: usize) -> String {
-    let Ok(s) = std::fs::read_to_string(p) else { return String::new() };
+    let Ok(s) = std::fs::read_to_string(p) else {
+        return String::new();
+    };
     let lines: Vec<&str> = s.lines().collect();
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
@@ -497,23 +606,54 @@ mod activity_tests {
         let a = Activity {
             updated: Some(now),
             locked: false,
-            agents: vec![ag("working", ""), ag("waiting_approval", "Create VM dev"), ag("waiting_engine", "Claude usage limit reached; continuing at Thu 15:00 UTC")],
+            agents: vec![
+                ag("working", ""),
+                ag("waiting_approval", "Create VM dev"),
+                ag(
+                    "waiting_engine",
+                    "Claude usage limit reached; continuing at Thu 15:00 UTC",
+                ),
+            ],
             evals_running: true,
             vm_check_running: false,
             claude_install: true,
         };
         let l = activity_lines(Some(&a), now);
-        assert_eq!(l[0], "Agent in workspace “router-fw” is working (engine claude)");
-        assert_eq!(l[1], "Agent in workspace “router-fw” is waiting for your approval: Create VM dev");
+        assert_eq!(
+            l[0],
+            "Agent in workspace “router-fw” is working (engine claude)"
+        );
+        assert_eq!(
+            l[1],
+            "Agent in workspace “router-fw” is waiting for your approval: Create VM dev"
+        );
         assert!(l[2].contains("waiting for engine claude: Claude usage limit"));
-        assert!(l.iter().any(|x| x.contains("eval run")) && l.iter().any(|x| x.contains("Claude Code is being installed")));
+        assert!(
+            l.iter().any(|x| x.contains("eval run"))
+                && l.iter()
+                    .any(|x| x.contains("Claude Code is being installed"))
+        );
         // Nothing going on: no lines.
-        assert!(activity_lines(Some(&Activity { updated: Some(now), ..Default::default() }), now).is_empty());
+        assert!(activity_lines(
+            Some(&Activity {
+                updated: Some(now),
+                ..Default::default()
+            }),
+            now
+        )
+        .is_empty());
         // A stale report says so; a missing one too.
-        let old = Activity { updated: Some(now - chrono::Duration::minutes(5)), ..Default::default() };
+        let old = Activity {
+            updated: Some(now - chrono::Duration::minutes(5)),
+            ..Default::default()
+        };
         assert!(activity_lines(Some(&old), now)[0].contains("5 min old"));
         assert!(activity_lines(None, now)[0].contains("no activity report"));
-        let locked = Activity { updated: Some(now), locked: true, ..Default::default() };
+        let locked = Activity {
+            updated: Some(now),
+            locked: true,
+            ..Default::default()
+        };
         assert!(activity_lines(Some(&locked), now)[0].contains("locked"));
     }
 }

@@ -43,7 +43,11 @@ fn scratch(cache: &Path) -> std::path::PathBuf {
 /// Image used for the check: the same default as new environments.
 pub const CHECK_IMAGE: &str = "template:ubuntu-lts";
 
-pub async fn run(cache: &Path, progress: &(dyn Fn(String) + Send + Sync), cancel: &CancellationToken) -> VmCheck {
+pub async fn run(
+    cache: &Path,
+    progress: &(dyn Fn(String) + Send + Sync),
+    cancel: &CancellationToken,
+) -> VmCheck {
     let mut steps = Vec::new();
     let ok = run_steps(cache, progress, cancel, &mut steps).await;
     let network_isolation = steps.iter().find(|s| s.name == NET_STEP).map(|s| s.ok);
@@ -53,14 +57,26 @@ pub async fn run(cache: &Path, progress: &(dyn Fn(String) + Send + Sync), cancel
         steps
             .iter()
             .find(|s| !s.ok)
-            .map(|s| format!("{} failed: {}", s.name, s.detail.lines().next().unwrap_or("")))
+            .map(|s| {
+                format!(
+                    "{} failed: {}",
+                    s.name,
+                    s.detail.lines().next().unwrap_or("")
+                )
+            })
             .unwrap_or_else(|| "VM check failed.".into())
     };
     let summary = match (ok, network_isolation) {
         (true, Some(false)) => "VMs work on this machine, but network isolation (network = false) can't be enforced; see the step.".to_string(),
         _ => summary,
     };
-    VmCheck { ok, at: kk_core::now(), steps, summary, network_isolation }
+    VmCheck {
+        ok,
+        at: kk_core::now(),
+        steps,
+        summary,
+        network_isolation,
+    }
 }
 
 const NET_STEP: &str = "Network isolation";
@@ -78,13 +94,23 @@ async fn step<T>(
     match r {
         Ok((v, detail)) => {
             progress(format!("  ok: {detail}"));
-            steps.push(Step { name: name.into(), ok: true, detail, ms });
+            steps.push(Step {
+                name: name.into(),
+                ok: true,
+                detail,
+                ms,
+            });
             Some(v)
         }
         Err(e) => {
             let detail = format!("{e:#}");
             progress(format!("  failed: {detail}"));
-            steps.push(Step { name: name.into(), ok: false, detail, ms });
+            steps.push(Step {
+                name: name.into(),
+                ok: false,
+                detail,
+                ms,
+            });
             None
         }
     }
@@ -103,7 +129,17 @@ async fn run_steps(
             .checks
             .iter()
             .filter(|c| !c.ok && c.name != "lima")
-            .map(|c| format!("{}: {}{}", c.name, c.detail, c.hint.as_ref().map(|h| format!(" ({h})")).unwrap_or_default()))
+            .map(|c| {
+                format!(
+                    "{}: {}{}",
+                    c.name,
+                    c.detail,
+                    c.hint
+                        .as_ref()
+                        .map(|h| format!(" ({h})"))
+                        .unwrap_or_default()
+                )
+            })
             .collect();
         anyhow::ensure!(missing.is_empty(), "{}", missing.join("\n"));
         Ok(((), "KVM, QEMU and tools present".to_string()))
@@ -144,7 +180,12 @@ async fn run_steps(
         Ok(())
     })();
     if let Err(e) = prepared {
-        steps.push(Step { name: "Boot a test VM".into(), ok: false, detail: format!("{e:#}"), ms: 0 });
+        steps.push(Step {
+            name: "Boot a test VM".into(),
+            ok: false,
+            detail: format!("{e:#}"),
+            ms: 0,
+        });
         return false;
     }
     let recipe: EnvRecipe = serde_json::from_value(serde_json::json!({
@@ -159,7 +200,13 @@ async fn run_steps(
             r = env.start(progress) => r?,
             _ = cancel.cancelled() => anyhow::bail!("cancelled"),
         }
-        Ok(((), format!("{CHECK_IMAGE} booted in {}s (first time includes downloading the image)", t.elapsed().as_secs())))
+        Ok((
+            (),
+            format!(
+                "{CHECK_IMAGE} booted in {}s (first time includes downloading the image)",
+                t.elapsed().as_secs()
+            ),
+        ))
     })
     .await
     .is_some();
@@ -206,7 +253,10 @@ async fn run_steps(
     let cleaned = step(steps, "Clean up", progress, async {
         env.destroy().await?;
         std::fs::remove_dir_all(&dir).ok();
-        Ok(((), "test VM deleted; the base image stays in the cache".to_string()))
+        Ok((
+            (),
+            "test VM deleted; the base image stays in the cache".to_string(),
+        ))
     })
     .await
     .is_some();
@@ -226,11 +276,28 @@ mod tests {
         }
         let tmp = tempfile::tempdir().unwrap();
         let lines = std::sync::Mutex::new(Vec::new());
-        let r = run(tmp.path(), &|l| lines.lock().unwrap().push(l), &CancellationToken::new()).await;
+        let r = run(
+            tmp.path(),
+            &|l| lines.lock().unwrap().push(l),
+            &CancellationToken::new(),
+        )
+        .await;
         assert!(!r.ok);
         assert_eq!(r.steps.len(), 1);
-        assert!(r.summary.starts_with("Prerequisites failed"), "{}", r.summary);
-        assert!(r.steps[0].detail.contains("KVM") || r.steps[0].detail.contains("kvm"), "{}", r.steps[0].detail);
-        assert!(lines.lock().unwrap().iter().any(|l| l.contains("Prerequisites")));
+        assert!(
+            r.summary.starts_with("Prerequisites failed"),
+            "{}",
+            r.summary
+        );
+        assert!(
+            r.steps[0].detail.contains("KVM") || r.steps[0].detail.contains("kvm"),
+            "{}",
+            r.steps[0].detail
+        );
+        assert!(lines
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("Prerequisites")));
     }
 }

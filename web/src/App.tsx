@@ -1,18 +1,23 @@
-import { History, Inspector, Ledger } from "./components/Panels";
+import { Inspector, Ledger } from "./components/Panels";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, live } from "./api";
 import { useGlobalLive, useLocalStorage, useWorkspace } from "./hooks";
 import type { AppState, Template, WorkspaceSummary } from "./types";
 import { Login, Setup } from "./components/Auth";
 import { Chat, stateLabel } from "./components/Chat";
-import { Close, Gear, Logo, Panel, Plus, Menu } from "./components/Icons";
+import { Close, Dots, Gear, Logo, Panel, Plus, Menu } from "./components/Icons";
+import { ContextMenu, menuAt, type MenuAt } from "./components/Menu";
 import {
   Board,
   ChecklistView,
   Envs,
   SkillsPanel,
 } from "./components/SidePanel";
-import { EngineSelect, Settings } from "./components/Settings";
+import {
+  EngineSelect,
+  Settings,
+  WorkspaceSettingsDialog,
+} from "./components/Settings";
 import { Explorer, ExplorerWindow } from "./components/Explorer";
 import { defaultChat, type EnginesInfo } from "./components/Engines";
 
@@ -100,7 +105,7 @@ function NewWorkspace({
         </div>
         <div className="form">
           <EngineSelect
-            label="Engine for this workspace's agent (you can change it later in its settings)"
+            label="Engine for this workspace's agent (change it later: right-click the workspace → Workspace settings)"
             info={engines}
             value={engine}
             onChange={setEngine}
@@ -123,20 +128,24 @@ function NewWorkspace({
 }
 
 type PanelTab =
-  | "checklist"
-  | "tasks"
-  | "ledger"
-  | "skills"
-  | "envs"
-  | "files"
-  | "history"
-  | "inference";
+  "checklist" | "tasks" | "ledger" | "skills" | "envs" | "files" | "inference";
+const PANEL_TABS: PanelTab[] = [
+  "checklist",
+  "tasks",
+  "ledger",
+  "skills",
+  "envs",
+  "files",
+  "inference",
+];
 
 function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [wsId, setWsId] = useLocalStorage<string | null>("kk.ws", null);
   const [panel, setPanel] = useLocalStorage<boolean>("kk.panel", true);
-  const [tab, setTab] = useLocalStorage<PanelTab>("kk.tab", "checklist");
+  const [savedTab, setTab] = useLocalStorage<PanelTab>("kk.tab", "checklist");
+  // A tab saved by an older version may no longer exist.
+  const tab = PANEL_TABS.includes(savedTab) ? savedTab : "checklist";
   // Narrow screens: the sidebar and the side panel open as overlays on demand.
   const narrow = useNarrow();
   const [nav, setNav] = useState(false);
@@ -149,6 +158,9 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const [creating, setCreating] = useState(false);
   const [explorer, setExplorer] = useState(false);
   const [settings, setSettings] = useState(false);
+  // The sidebar's per-workspace menu, and the settings it opens.
+  const [wsMenu, setWsMenu] = useState<{ at: MenuAt; id: string } | null>(null);
+  const [wsSettings, setWsSettings] = useState<string | null>(null);
 
   const loadWs = useCallback(
     () =>
@@ -214,13 +226,6 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
     () => events.filter((e) => e.type === "ledger_entry").length,
     [events],
   );
-  const historyVersion = useMemo(
-    () =>
-      events.filter((e) => e.type === "checkpoint" || e.type === "rewind")
-        .length,
-    [events],
-  );
-
   useEffect(() => {
     // Keep sidebar counts fresh while agents run.
     const t = window.setInterval(loadWs, 15000);
@@ -249,7 +254,8 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
       <aside
         className="sidebar"
         onClick={(e) =>
-          (e.target as HTMLElement).closest("button") && setNav(false)
+          (e.target as HTMLElement).closest("button:not(.ws-more)") &&
+          setNav(false)
         }
       >
         <div className="brand">
@@ -263,7 +269,14 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
             <div key={g.key} className="ws-group">
               <div className="side-label">{g.label}</div>
               {g.items.map((w) => (
-                <div key={w.id}>
+                <div
+                  key={w.id}
+                  className={`ws-row ${wsMenu?.id === w.id ? "menu-open" : ""}`}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setWsMenu({ at: menuAt(e), id: w.id });
+                  }}
+                >
                   <button
                     className={`ws-item ${w.id === wsId ? "on" : ""}`}
                     onClick={() => (setWsId(w.id), setSettings(false))}
@@ -278,6 +291,17 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
                     {w.running > 0 && (
                       <span className="badge">{w.running}</span>
                     )}
+                  </button>
+                  <button
+                    className="icon-btn small ws-more"
+                    title="Workspace menu"
+                    aria-label={`Menu for ${w.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setWsMenu({ at: menuAt(e), id: w.id });
+                    }}
+                  >
+                    <Dots />
                   </button>
                 </div>
               ))}
@@ -343,12 +367,33 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
         </div>
       </aside>
 
+      {wsMenu && (
+        <ContextMenu
+          at={wsMenu.at}
+          onClose={() => setWsMenu(null)}
+          items={[
+            {
+              label: "Workspace settings",
+              icon: <Gear />,
+              onClick: () => (setNav(false), setWsSettings(wsMenu.id)),
+            },
+          ]}
+        />
+      )}
+      {wsSettings && (
+        <WorkspaceSettingsDialog
+          key={wsSettings}
+          wsId={wsSettings}
+          name={workspaces.find((w) => w.id === wsSettings)?.name ?? ""}
+          isAdmin={isAdmin}
+          onClose={() => (setWsSettings(null), loadWs())}
+        />
+      )}
       <main className="main">
         {settings ? (
           <Settings
             app={app}
             health={health}
-            wsId={wsId}
             onClose={() => setSettings(false)}
           />
         ) : !detail ? (
@@ -443,18 +488,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
       {panelOpen && detail && !settings && (
         <aside className="panel">
           <div className="tabs">
-            {(
-              [
-                "checklist",
-                "tasks",
-                "ledger",
-                "skills",
-                "envs",
-                "files",
-                "history",
-                "inference",
-              ] as PanelTab[]
-            ).map((t) => (
+            {PANEL_TABS.map((t) => (
               <button
                 key={t}
                 className={tab === t ? "on" : ""}
@@ -487,13 +521,6 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
             )}
             {tab === "ledger" && (
               <Ledger wsId={detail.manifest.id} version={ledgerVersion} />
-            )}
-            {tab === "history" && (
-              <History
-                wsId={detail.manifest.id}
-                version={historyVersion}
-                running={!!current?.running}
-              />
             )}
             {tab === "inference" && (
               <Inspector wsId={detail.manifest.id} events={events} />

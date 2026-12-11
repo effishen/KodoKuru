@@ -19,7 +19,9 @@ pub mod fsutil;
 pub mod vault;
 
 use anyhow::{bail, Context, Result};
-use kk_core::{EnginesFile, EvalCase, HomeSettings, MachineSettings, Skill, Template, HOME_SCHEMA_VERSION};
+use kk_core::{
+    EnginesFile, EvalCase, HomeSettings, MachineSettings, Skill, Template, HOME_SCHEMA_VERSION,
+};
 use std::path::{Path, PathBuf};
 
 pub use fsutil::{try_lock, write_atomic, FileLock};
@@ -85,7 +87,9 @@ pub fn default_cache_root() -> PathBuf {
 }
 
 fn home_dir() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"))
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
 /// Stable id of this machine, derived from /etc/machine-id when available so
@@ -128,9 +132,13 @@ impl Home {
     pub fn open(root: &Path, cache: &Path) -> Result<Home> {
         // Only folders KodoKuru owns get their permissions tightened below,
         // never a shared one someone pointed --cache or --home at.
-        let ours = [!root.exists() || root.join("kodokuru.toml").exists(), !cache.exists()];
+        let ours = [
+            !root.exists() || root.join("kodokuru.toml").exists(),
+            !cache.exists(),
+        ];
         std::fs::create_dir_all(root).with_context(|| format!("create home {}", root.display()))?;
-        std::fs::create_dir_all(cache).with_context(|| format!("create cache {}", cache.display()))?;
+        std::fs::create_dir_all(cache)
+            .with_context(|| format!("create cache {}", cache.display()))?;
         let root = root.canonicalize()?;
         let cache = cache.canonicalize()?;
         // Workspace data isn't encrypted at rest (see DESIGN.md), so at least
@@ -140,12 +148,23 @@ impl Home {
             use std::os::unix::fs::PermissionsExt;
             if let Ok(m) = std::fs::metadata(d) {
                 // Never a sticky shared folder such as /tmp.
-                if ours && m.permissions().mode() & 0o1077 != 0 && m.permissions().mode() & 0o1000 == 0 {
+                if ours
+                    && m.permissions().mode() & 0o1077 != 0
+                    && m.permissions().mode() & 0o1000 == 0
+                {
                     let _ = std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700));
                 }
             }
         }
-        for d in ["skills", "templates", "evals/results", "machines", "workspaces", "logs", "run"] {
+        for d in [
+            "skills",
+            "templates",
+            "evals/results",
+            "machines",
+            "workspaces",
+            "logs",
+            "run",
+        ] {
             std::fs::create_dir_all(root.join(d))?;
         }
         let settings_path = root.join("kodokuru.toml");
@@ -186,7 +205,9 @@ impl Home {
         let mut machine: MachineSettings = if mpath.exists() {
             fsutil::read_toml(&mpath)?
         } else {
-            let cpus = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(2);
+            let cpus = std::thread::available_parallelism()
+                .map(|n| n.get() as u32)
+                .unwrap_or(2);
             toml::from_str(&format!(
                 "machine_id = \"{mid}\"\nhostname = \"{}\"\nmax_vm_cpus = {cpus}",
                 hostname().replace('"', "")
@@ -196,7 +217,12 @@ impl Home {
         machine.last_seen = Some(kk_core::now());
         fsutil::write_toml(&mpath, &machine)?;
 
-        Ok(Home { root, cache, settings, machine })
+        Ok(Home {
+            root,
+            cache,
+            settings,
+            machine,
+        })
     }
 
     pub fn settings_path(&self) -> PathBuf {
@@ -266,17 +292,31 @@ impl Home {
     /// `fields` are the keys the form sets; `null` removes a key. With
     /// `make_default`, or when there is no default yet, it becomes the
     /// default chat engine.
-    pub fn upsert_engine(&self, fields: &serde_json::Map<String, serde_json::Value>, make_default: bool) -> Result<EnginesFile> {
-        let id = fields.get("id").and_then(|v| v.as_str()).context("engine id is required")?.to_string();
-        anyhow::ensure!(kk_core::valid_ident(&id), "engine id may use letters, digits, '-', '_' and '.'");
+    pub fn upsert_engine(
+        &self,
+        fields: &serde_json::Map<String, serde_json::Value>,
+        make_default: bool,
+    ) -> Result<EnginesFile> {
+        let id = fields
+            .get("id")
+            .and_then(|v| v.as_str())
+            .context("engine id is required")?
+            .to_string();
+        anyhow::ensure!(
+            kk_core::valid_ident(&id),
+            "engine id may use letters, digits, '-', '_' and '.'"
+        );
         let raw = self.engines_raw().unwrap_or_default();
-        let mut doc: toml_edit::DocumentMut = raw.parse().context("engines.toml is not valid TOML")?;
+        let mut doc: toml_edit::DocumentMut =
+            raw.parse().context("engines.toml is not valid TOML")?;
         let arr = doc
             .entry("engine")
             .or_insert(toml_edit::Item::ArrayOfTables(Default::default()))
             .as_array_of_tables_mut()
             .context("`engine` in engines.toml must be [[engine]] tables")?;
-        let pos = arr.iter().position(|t| t.get("id").and_then(|v| v.as_str()) == Some(id.as_str()));
+        let pos = arr
+            .iter()
+            .position(|t| t.get("id").and_then(|v| v.as_str()) == Some(id.as_str()));
         let table = match pos {
             Some(i) => arr.get_mut(i).expect("index"),
             None => {
@@ -301,7 +341,11 @@ impl Home {
             table[k.as_str()] = toml_edit::Item::Value(new);
         }
         let is_chat = table.get("kind").and_then(|v| v.as_str()).unwrap_or("chat") == "chat";
-        let no_default = doc.get("default_chat").and_then(|v| v.as_str()).unwrap_or("").is_empty();
+        let no_default = doc
+            .get("default_chat")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .is_empty();
         if is_chat && (make_default || no_default) {
             doc["default_chat"] = toml_edit::value(id);
         }
@@ -312,15 +356,23 @@ impl Home {
     /// becomes the default.
     pub fn remove_engine(&self, id: &str) -> Result<EnginesFile> {
         let raw = self.engines_raw().unwrap_or_default();
-        let mut doc: toml_edit::DocumentMut = raw.parse().context("engines.toml is not valid TOML")?;
-        if let Some(arr) = doc.get_mut("engine").and_then(|i| i.as_array_of_tables_mut()) {
+        let mut doc: toml_edit::DocumentMut =
+            raw.parse().context("engines.toml is not valid TOML")?;
+        if let Some(arr) = doc
+            .get_mut("engine")
+            .and_then(|i| i.as_array_of_tables_mut())
+        {
             arr.retain(|t| t.get("id").and_then(|v| v.as_str()) != Some(id));
         }
         if doc.get("default_chat").and_then(|v| v.as_str()) == Some(id) {
             let next = doc
                 .get("engine")
                 .and_then(|i| i.as_array_of_tables())
-                .and_then(|a| a.iter().find(|t| t.get("kind").and_then(|v| v.as_str()).unwrap_or("chat") == "chat"))
+                .and_then(|a| {
+                    a.iter().find(|t| {
+                        t.get("kind").and_then(|v| v.as_str()).unwrap_or("chat") == "chat"
+                    })
+                })
                 .and_then(|t| t.get("id").and_then(|v| v.as_str()).map(str::to_string));
             match next {
                 Some(n) => doc["default_chat"] = toml_edit::value(n),
@@ -346,8 +398,10 @@ impl Home {
 
     /// Built-in skills merged with the library (library wins by name).
     pub fn skills(&self) -> Result<Vec<(Skill, Source)>> {
-        let mut out: Vec<(Skill, Source)> =
-            kk_core::builtin::skills().into_iter().map(|s| (s, Source::Builtin)).collect();
+        let mut out: Vec<(Skill, Source)> = kk_core::builtin::skills()
+            .into_iter()
+            .map(|s| (s, Source::Builtin))
+            .collect();
         for s in load_skill_dir(&self.skills_dir())? {
             if let Some(slot) = out.iter_mut().find(|(b, _)| b.name == s.name) {
                 *slot = (s, Source::Override);
@@ -360,7 +414,11 @@ impl Home {
     }
 
     pub fn skill(&self, name: &str) -> Result<Option<Skill>> {
-        Ok(self.skills()?.into_iter().find(|(s, _)| s.name == name).map(|(s, _)| s))
+        Ok(self
+            .skills()?
+            .into_iter()
+            .find(|(s, _)| s.name == name)
+            .map(|(s, _)| s))
     }
 
     pub fn save_skill(&self, skill: &Skill) -> Result<()> {
@@ -381,8 +439,10 @@ impl Home {
 
     /// All eval cases: built-in, `evals/*.toml`, and `skills/*/evals/*.toml`.
     pub fn evals(&self) -> Result<Vec<(EvalCase, Source)>> {
-        let mut out: Vec<(EvalCase, Source)> =
-            kk_core::builtin::evals().into_iter().map(|e| (e, Source::Builtin)).collect();
+        let mut out: Vec<(EvalCase, Source)> = kk_core::builtin::evals()
+            .into_iter()
+            .map(|e| (e, Source::Builtin))
+            .collect();
         let add = |e: EvalCase, out: &mut Vec<(EvalCase, Source)>| {
             if let Err(err) = e.validate() {
                 tracing::warn!("skipping eval {}: {err:#}", e.id);
@@ -410,8 +470,10 @@ impl Home {
     }
 
     pub fn templates(&self) -> Result<Vec<(Template, Source)>> {
-        let mut out: Vec<(Template, Source)> =
-            kk_core::builtin::templates().into_iter().map(|t| (t, Source::Builtin)).collect();
+        let mut out: Vec<(Template, Source)> = kk_core::builtin::templates()
+            .into_iter()
+            .map(|t| (t, Source::Builtin))
+            .collect();
         for t in load_dir::<Template>(&self.root.join("templates"))? {
             if let Some(slot) = out.iter_mut().find(|(b, _)| b.id == t.id) {
                 *slot = (t, Source::Override);
@@ -427,7 +489,9 @@ impl Home {
 /// one bad edit does not take the whole library down.
 fn load_dir<T: serde::de::DeserializeOwned>(dir: &Path) -> Result<Vec<T>> {
     let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir(dir) else { return Ok(out) };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Ok(out);
+    };
     let mut paths: Vec<PathBuf> = rd
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "toml"))
@@ -445,15 +509,31 @@ fn load_dir<T: serde::de::DeserializeOwned>(dir: &Path) -> Result<Vec<T>> {
 /// Load every `<dir>/<name>/SKILL.md`, skipping broken ones.
 pub fn load_skill_dir(dir: &Path) -> Result<Vec<Skill>> {
     let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir(dir) else { return Ok(out) };
-    let mut paths: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path().join("SKILL.md"))).filter(|p| p.is_file()).collect();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Ok(out);
+    };
+    let mut paths: Vec<PathBuf> = rd
+        .filter_map(|e| e.ok().map(|e| e.path().join("SKILL.md")))
+        .filter(|p| p.is_file())
+        .collect();
     paths.sort();
     for p in paths {
-        match std::fs::read_to_string(&p).map_err(anyhow::Error::from).and_then(|t| Skill::parse(&t)) {
+        match std::fs::read_to_string(&p)
+            .map_err(anyhow::Error::from)
+            .and_then(|t| Skill::parse(&t))
+        {
             Ok(s) => {
-                let folder = p.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str()).unwrap_or_default();
+                let folder = p
+                    .parent()
+                    .and_then(|d| d.file_name())
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default();
                 if s.name != folder {
-                    tracing::warn!("skipping {}: name {:?} doesn't match its folder", p.display(), s.name);
+                    tracing::warn!(
+                        "skipping {}: name {:?} doesn't match its folder",
+                        p.display(),
+                        s.name
+                    );
                     continue;
                 }
                 out.push(s)
@@ -477,7 +557,10 @@ pub fn save_skill_to(dir: &Path, skill: &Skill) -> Result<()> {
         }
         let hist = dir.join(&skill.name).join("history");
         std::fs::create_dir_all(&hist)?;
-        write_atomic(&hist.join(format!("{}.md", kk_core::now().format("%Y%m%d-%H%M%S%.3f"))), old.as_bytes())?;
+        write_atomic(
+            &hist.join(format!("{}.md", kk_core::now().format("%Y%m%d-%H%M%S%.3f"))),
+            old.as_bytes(),
+        )?;
     }
     write_atomic(&path, new.as_bytes())
 }
@@ -488,7 +571,12 @@ pub fn skill_history(dir: &Path, name: &str) -> Vec<(String, String)> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|e| Some((e.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(e.path()).ok()?)))
+        .filter_map(|e| {
+            Some((
+                e.file_name().to_string_lossy().into_owned(),
+                std::fs::read_to_string(e.path()).ok()?,
+            ))
+        })
         .collect();
     v.sort_by(|a, b| b.0.cmp(&a.0));
     v
@@ -548,18 +636,35 @@ mod tests {
         let h = Home::open(&d.path().join("home"), &d.path().join("cache")).unwrap();
         h.save_engines_raw("# my notes\ndefault_chat = \"local\"\n\n[[engine]]\nid = \"local\" # the Mac\nbase_url = \"http://10.0.0.2:8000/v1\"\ncontext_window = 65536\n").unwrap();
         let add = |j: serde_json::Value, def: bool| h.upsert_engine(j.as_object().unwrap(), def);
-        let f = add(serde_json::json!({"id": "claude", "backend": "claude_code", "model": "opus"}), false).unwrap();
+        let f = add(
+            serde_json::json!({"id": "claude", "backend": "claude_code", "model": "opus"}),
+            false,
+        )
+        .unwrap();
         assert_eq!(f.default_chat, "local", "an existing default stays");
         assert_eq!(f.engines.len(), 2);
         // Editing changes only the given keys; null removes one.
         let f = add(serde_json::json!({"id": "local", "model": "qwen", "notes": null, "extra": {"top_k": 20}}), true).unwrap();
         let local = f.engines.iter().find(|e| e.id == "local").unwrap();
-        assert_eq!((local.model.as_str(), local.context_window), ("qwen", 65536));
-        assert_eq!(local.extra.get("top_k").and_then(|v| v.as_integer()), Some(20));
+        assert_eq!(
+            (local.model.as_str(), local.context_window),
+            ("qwen", 65536)
+        );
+        assert_eq!(
+            local.extra.get("top_k").and_then(|v| v.as_integer()),
+            Some(20)
+        );
         let raw = h.engines_raw().unwrap();
-        assert!(raw.contains("# my notes") && raw.contains("# the Mac"), "comments kept:\n{raw}");
+        assert!(
+            raw.contains("# my notes") && raw.contains("# the Mac"),
+            "comments kept:\n{raw}"
+        );
         // Invalid input is refused and nothing is written.
-        assert!(add(serde_json::json!({"id": "bad", "backend": "claude_code", "temperature": 0.5}), false).is_err());
+        assert!(add(
+            serde_json::json!({"id": "bad", "backend": "claude_code", "temperature": 0.5}),
+            false
+        )
+        .is_err());
         assert!(add(serde_json::json!({"id": "no spaces"}), false).is_err());
         assert_eq!(h.load_engines().unwrap().engines.len(), 2);
         // Removing the default picks the next chat engine.
@@ -576,18 +681,31 @@ mod tests {
         let id = h.settings.home_id.clone();
         let h2 = Home::open(&h.root, &h.cache).unwrap();
         assert_eq!(h2.settings.home_id, id);
-        assert!(h.root.join("machines").join(format!("{}.toml", h.machine.machine_id)).exists());
+        assert!(h
+            .root
+            .join("machines")
+            .join(format!("{}.toml", h.machine.machine_id))
+            .exists());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&h.root).unwrap().permissions().mode() & 0o777, 0o700);
-            assert_eq!(std::fs::metadata(&h.cache).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(
+                std::fs::metadata(&h.root).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            assert_eq!(
+                std::fs::metadata(&h.cache).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
             // A shared folder that already existed is left alone.
             let shared = d.path().join("shared");
             std::fs::create_dir(&shared).unwrap();
             std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
             Home::open(&d.path().join("home2"), &shared).unwrap();
-            assert_eq!(std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777, 0o755);
+            assert_eq!(
+                std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777,
+                0o755
+            );
         }
     }
 
@@ -616,7 +734,15 @@ mod tests {
         std::fs::write(ev.join("x.toml"), "id = \"my-case\"\nprompt = \"p\"\n[[checks]]\nkind = \"reply_contains\"\npattern = \"x\"\n").unwrap();
         let all = h.evals().unwrap();
         assert_eq!(all.len(), n + 1);
-        assert_eq!(all.iter().find(|(e, _)| e.id == "my-case").unwrap().0.skill.as_deref(), Some("debugging"));
+        assert_eq!(
+            all.iter()
+                .find(|(e, _)| e.id == "my-case")
+                .unwrap()
+                .0
+                .skill
+                .as_deref(),
+            Some("debugging")
+        );
     }
 
     #[test]
@@ -644,15 +770,26 @@ mod tests {
     #[test]
     fn skill_versions_are_kept() {
         let tmp = tempfile::tempdir().unwrap();
-        let mk = |body: &str| Skill::parse(&format!("---\nname: demo\ndescription: Use when testing.\n---\n{body}\n")).unwrap();
+        let mk = |body: &str| {
+            Skill::parse(&format!(
+                "---\nname: demo\ndescription: Use when testing.\n---\n{body}\n"
+            ))
+            .unwrap()
+        };
         save_skill_to(tmp.path(), &mk("v1")).unwrap();
         save_skill_to(tmp.path(), &mk("v1")).unwrap();
-        assert!(skill_history(tmp.path(), "demo").is_empty(), "no new version for identical content");
+        assert!(
+            skill_history(tmp.path(), "demo").is_empty(),
+            "no new version for identical content"
+        );
         save_skill_to(tmp.path(), &mk("v2")).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(5));
         save_skill_to(tmp.path(), &mk("v3")).unwrap();
         let h = skill_history(tmp.path(), "demo");
         assert_eq!(h.len(), 2);
-        assert!(h[0].1.contains("v2") && h[1].1.contains("v1"), "newest first");
+        assert!(
+            h[0].1.contains("v2") && h[1].1.contains("v1"),
+            "newest first"
+        );
     }
 }

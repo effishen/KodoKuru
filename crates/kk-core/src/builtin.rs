@@ -6,12 +6,18 @@ use crate::{EvalCase, Skill, Template};
 
 macro_rules! skill {
     ($name:literal) => {
-        ($name, include_str!(concat!("../../../assets/skills/", $name, "/SKILL.md")))
+        (
+            $name,
+            include_str!(concat!("../../../assets/skills/", $name, "/SKILL.md")),
+        )
     };
 }
 macro_rules! asset {
     ($kind:literal, $name:literal) => {
-        ($name, include_str!(concat!("../../../assets/", $kind, "/", $name, ".toml")))
+        (
+            $name,
+            include_str!(concat!("../../../assets/", $kind, "/", $name, ".toml")),
+        )
     };
 }
 
@@ -50,21 +56,27 @@ const EVALS: &[(&str, &str)] = &[
 pub fn skills() -> Vec<Skill> {
     SKILLS
         .iter()
-        .map(|(name, src)| Skill::parse(src).unwrap_or_else(|e| panic!("built-in skill {name}: {e}")))
+        .map(|(name, src)| {
+            Skill::parse(src).unwrap_or_else(|e| panic!("built-in skill {name}: {e}"))
+        })
         .collect()
 }
 
 pub fn templates() -> Vec<Template> {
     TEMPLATES
         .iter()
-        .map(|(name, src)| toml::from_str(src).unwrap_or_else(|e| panic!("built-in template {name}: {e}")))
+        .map(|(name, src)| {
+            toml::from_str(src).unwrap_or_else(|e| panic!("built-in template {name}: {e}"))
+        })
         .collect()
 }
 
 pub fn evals() -> Vec<EvalCase> {
     EVALS
         .iter()
-        .map(|(name, src)| toml::from_str(src).unwrap_or_else(|e| panic!("built-in eval {name}: {e}")))
+        .map(|(name, src)| {
+            toml::from_str(src).unwrap_or_else(|e| panic!("built-in eval {name}: {e}"))
+        })
         .collect()
 }
 
@@ -77,7 +89,11 @@ mod tests {
         let skills = skills();
         for (s, (folder, _)) in skills.iter().zip(SKILLS) {
             assert_eq!(&s.name, folder, "skill name must match its folder");
-            assert!(s.approx_tokens() < 1200, "{} is too long for local models", s.name);
+            assert!(
+                s.approx_tokens() < 1200,
+                "{} is too long for local models",
+                s.name
+            );
         }
         let known = |n: &str| skills.iter().any(|s| s.name == n);
         let templates = templates();
@@ -85,9 +101,14 @@ mod tests {
             for s in t.skills.iter().chain(&t.preload) {
                 assert!(known(s), "{}: unknown skill {s}", t.id);
             }
-            assert!(t.preload.iter().all(|p| t.skills.contains(p)), "{}: preload must be in skills", t.id);
             assert!(
-                t.skills.contains(&t.settings.reviewer_skill) || t.settings.verification != crate::Verification::Reviewer,
+                t.preload.iter().all(|p| t.skills.contains(p)),
+                "{}: preload must be in skills",
+                t.id
+            );
+            assert!(
+                t.skills.contains(&t.settings.reviewer_skill)
+                    || t.settings.verification != crate::Verification::Reviewer,
                 "{}: reviewer skill missing",
                 t.id
             );
@@ -97,7 +118,11 @@ mod tests {
         }
         for e in evals() {
             e.validate().unwrap();
-            assert!(templates.iter().any(|t| t.id == e.template), "{}: unknown template", e.id);
+            assert!(
+                templates.iter().any(|t| t.id == e.template),
+                "{}: unknown template",
+                e.id
+            );
             if let Some(s) = &e.skill {
                 assert!(known(s), "{}: unknown skill {s}", e.id);
             }
@@ -110,7 +135,12 @@ mod tests {
         for (i, a) in skills.iter().enumerate() {
             for b in &skills[i + 1..] {
                 let o = crate::skill::description_overlap(&a.description, &b.description);
-                assert!(o < 0.5, "{} and {} descriptions overlap ({o:.2})", a.name, b.name);
+                assert!(
+                    o < 0.5,
+                    "{} and {} descriptions overlap ({o:.2})",
+                    a.name,
+                    b.name
+                );
             }
         }
     }

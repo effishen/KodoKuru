@@ -36,9 +36,21 @@ impl Skill {
             "skill name {:?} must be lowercase letters, digits, - or _",
             self.name
         );
-        anyhow::ensure!(!self.description.trim().is_empty(), "skill {} needs a description", self.name);
-        anyhow::ensure!(self.description.len() <= 400, "skill {}: keep the description under 400 characters", self.name);
-        anyhow::ensure!(!self.body.trim().is_empty(), "skill {} has no instructions", self.name);
+        anyhow::ensure!(
+            !self.description.trim().is_empty(),
+            "skill {} needs a description",
+            self.name
+        );
+        anyhow::ensure!(
+            self.description.len() <= 400,
+            "skill {}: keep the description under 400 characters",
+            self.name
+        );
+        anyhow::ensure!(
+            !self.body.trim().is_empty(),
+            "skill {} has no instructions",
+            self.name
+        );
         Ok(())
     }
 
@@ -52,14 +64,20 @@ impl Skill {
         let rest = src
             .strip_prefix("---")
             .ok_or_else(|| anyhow::anyhow!("SKILL.md must start with a --- frontmatter block"))?;
-        let end = rest.find("\n---").ok_or_else(|| anyhow::anyhow!("unterminated frontmatter"))?;
+        let end = rest
+            .find("\n---")
+            .ok_or_else(|| anyhow::anyhow!("unterminated frontmatter"))?;
         let (front, body) = (&rest[..end], &rest[end + 4..]);
-        let body = body.trim_start_matches(['-', '\r']).trim_start_matches('\n');
+        let body = body
+            .trim_start_matches(['-', '\r'])
+            .trim_start_matches('\n');
         let mut name = String::new();
         let mut description = String::new();
         let mut tools = Vec::new();
         for line in front.lines() {
-            let Some((k, v)) = line.split_once(':') else { continue };
+            let Some((k, v)) = line.split_once(':') else {
+                continue;
+            };
             let v = v.trim();
             match k.trim() {
                 "name" => name = unquote(v),
@@ -68,13 +86,22 @@ impl Skill {
                 _ => {}
             }
         }
-        let s = Skill { name, description, tools, body: body.trim().to_string() + "\n" };
+        let s = Skill {
+            name,
+            description,
+            tools,
+            body: body.trim().to_string() + "\n",
+        };
         s.validate()?;
         Ok(s)
     }
 
     pub fn to_markdown(&self) -> String {
-        let mut s = format!("---\nname: {}\ndescription: {}\n", self.name, self.description.replace('\n', " "));
+        let mut s = format!(
+            "---\nname: {}\ndescription: {}\n",
+            self.name,
+            self.description.replace('\n', " ")
+        );
         if !self.tools.is_empty() {
             s.push_str(&format!("tools: [{}]\n", self.tools.join(", ")));
         }
@@ -87,7 +114,9 @@ impl Skill {
 
 fn unquote(v: &str) -> String {
     let v = v.trim();
-    if v.len() >= 2 && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\''))) {
+    if v.len() >= 2
+        && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')))
+    {
         v[1..v.len() - 1].to_string()
     } else {
         v.to_string()
@@ -106,8 +135,9 @@ fn parse_list(v: &str) -> Vec<String> {
 /// Words that carry meaning in a description (for overlap detection).
 pub fn description_words(d: &str) -> std::collections::BTreeSet<String> {
     const STOP: &[&str] = &[
-        "the", "a", "an", "and", "or", "to", "of", "for", "in", "on", "with", "when", "use", "is", "it", "this", "that",
-        "be", "as", "by", "any", "from", "at", "are", "you", "your", "into", "about", "not",
+        "the", "a", "an", "and", "or", "to", "of", "for", "in", "on", "with", "when", "use", "is",
+        "it", "this", "that", "be", "as", "by", "any", "from", "at", "are", "you", "your", "into",
+        "about", "not",
     ];
     d.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
@@ -150,7 +180,12 @@ mod tests {
 
     #[test]
     fn overlap() {
-        assert!(description_overlap("Review code changes for bugs", "Review code changes and find bugs") > 0.6);
+        assert!(
+            description_overlap(
+                "Review code changes for bugs",
+                "Review code changes and find bugs"
+            ) > 0.6
+        );
         assert!(description_overlap("Write reports", "Run a tabletop game") < 0.2);
     }
 }

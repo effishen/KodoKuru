@@ -38,25 +38,46 @@ impl Tool for Recall {
     }
     async fn run(&self, ctx: &ToolCtx, a: Value) -> Result<String> {
         let seq = opt_u(&a, "ref").ok_or_else(|| anyhow::anyhow!("ref is required"))? as i64;
-        let Some(e) = ctx.ws.store().event(seq)? else { bail!("no item #{seq}") };
+        let Some(e) = ctx.ws.store().event(seq)? else {
+            bail!("no item #{seq}")
+        };
         // Own timeline, or one of this agent's helpers.
         let owner = e.agent_id.clone().unwrap_or_default();
-        let mine = owner == ctx.agent.id || ctx.ws.agents()?.iter().any(|h| h.id == owner && h.parent.as_deref() == Some(ctx.agent.id.as_str()));
+        let mine = owner == ctx.agent.id
+            || ctx
+                .ws
+                .agents()?
+                .iter()
+                .any(|h| h.id == owner && h.parent.as_deref() == Some(ctx.agent.id.as_str()));
         if !mine {
             bail!("#{seq} is not part of your conversation");
         }
         let (label, text) = match e.kind {
             EventKind::Message { text, .. } => ("message", text),
-            EventKind::Assistant { content, tool_calls, .. } => {
+            EventKind::Assistant {
+                content,
+                tool_calls,
+                ..
+            } => {
                 let mut t = content;
                 for c in tool_calls {
                     t.push_str(&format!("\n→ {}({})", c.name, c.arguments));
                 }
                 ("your earlier reply", t)
             }
-            EventKind::ToolResult { name, output, is_error, .. } => {
-                (if is_error { "tool error" } else { "tool output" }, format!("[{name}]\n{output}"))
-            }
+            EventKind::ToolResult {
+                name,
+                output,
+                is_error,
+                ..
+            } => (
+                if is_error {
+                    "tool error"
+                } else {
+                    "tool output"
+                },
+                format!("[{name}]\n{output}"),
+            ),
             _ => bail!("#{seq} is not a message or tool output"),
         };
         let total = text.chars().count();
@@ -67,7 +88,13 @@ impl Tool for Recall {
         }
         let page: String = text.chars().skip(offset).take(limit).collect();
         let end = offset + page.chars().count();
-        let more = if end < total { format!("; next: offset={end}") } else { " [end]".into() };
-        Ok(format!("#{seq} ({label}), characters {offset}-{end} of {total}{more}\n\n{page}"))
+        let more = if end < total {
+            format!("; next: offset={end}")
+        } else {
+            " [end]".into()
+        };
+        Ok(format!(
+            "#{seq} ({label}), characters {offset}-{end} of {total}{more}\n\n{page}"
+        ))
     }
 }

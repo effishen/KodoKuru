@@ -10,7 +10,11 @@ use kk_home::Home;
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "kodokuru", version, about = "A local LLM harness: one capable agent with skills, in isolated, portable workspaces")]
+#[command(
+    name = "kodokuru",
+    version,
+    about = "A local LLM harness: one capable agent with skills, in isolated, portable workspaces"
+)]
 struct Cli {
     #[command(flatten)]
     loc: Locations,
@@ -39,7 +43,9 @@ impl Locations {
         self.home.clone().unwrap_or_else(kk_home::default_home_root)
     }
     pub fn cache_root(&self) -> PathBuf {
-        self.cache.clone().unwrap_or_else(kk_home::default_cache_root)
+        self.cache
+            .clone()
+            .unwrap_or_else(kk_home::default_cache_root)
     }
     pub fn open(&self) -> Result<Home> {
         Home::open(&self.home_root(), &self.cache_root())
@@ -167,15 +173,31 @@ fn main() -> Result<()> {
         Cmd::Doctor { fix } => {
             let home = loc.open()?;
             let rt = tokio::runtime::Runtime::new()?;
-            rt.block_on(setup::doctor(&home, if fix { setup::Mode::Fix } else { setup::Mode::Report }))
+            rt.block_on(setup::doctor(
+                &home,
+                if fix {
+                    setup::Mode::Fix
+                } else {
+                    setup::Mode::Report
+                },
+            ))
         }
         Cmd::Update => {
             let home = loc.open()?;
             let rt = tokio::runtime::Runtime::new()?;
-            match rt.block_on(update::check_and_install(&home.root, &home.settings.update_repo, true, true))? {
-                update::Outcome::Updated(v) => println!("Updated to {v}. Restart KodoKuru to use it: kodokuru restart"),
+            match rt.block_on(update::check_and_install(
+                &home.root,
+                &home.settings.update_repo,
+                true,
+                true,
+            ))? {
+                update::Outcome::Updated(v) => {
+                    println!("Updated to {v}. Restart KodoKuru to use it: kodokuru restart")
+                }
                 update::Outcome::Available(v) => println!("KodoKuru {v} is available."),
-                update::Outcome::UpToDate => println!("KodoKuru {} is up to date.", kk_core::VERSION),
+                update::Outcome::UpToDate => {
+                    println!("KodoKuru {} is up to date.", kk_core::VERSION)
+                }
                 update::Outcome::Skipped(why) => println!("Update skipped: {why}"),
             }
             Ok(())
@@ -192,23 +214,38 @@ fn main() -> Result<()> {
 fn claude_engine(home: &Home) -> kk_core::EngineConfig {
     home.load_engines()
         .ok()
-        .and_then(|f| f.engines.into_iter().find(|e| e.backend == kk_core::EngineBackend::ClaudeCode))
-        .unwrap_or_else(|| toml::from_str("id = \"claude\"\nbackend = \"claude_code\"").expect("default engine"))
+        .and_then(|f| {
+            f.engines
+                .into_iter()
+                .find(|e| e.backend == kk_core::EngineBackend::ClaudeCode)
+        })
+        .unwrap_or_else(|| {
+            toml::from_str("id = \"claude\"\nbackend = \"claude_code\"").expect("default engine")
+        })
 }
 
 fn claude_cmd(loc: &Locations, c: ClaudeCmd) -> Result<()> {
     let home = loc.open()?;
     let engine = claude_engine(&home);
     let run = |args: &[&str]| -> Result<()> {
-        let status = kk_agent::claude::plain_command(&home.root, &engine)?.args(args).status()?;
+        let status = kk_agent::claude::plain_command(&home.root, &engine)?
+            .args(args)
+            .status()?;
         anyhow::ensure!(status.success(), "claude {} failed", args.join(" "));
         Ok(())
     };
     match c {
         ClaudeCmd::Login { console } => {
-            println!("Signing Claude Code in for KodoKuru (settings in {}).", kk_agent::claude::config_dir(&home.root).display());
+            println!(
+                "Signing Claude Code in for KodoKuru (settings in {}).",
+                kk_agent::claude::config_dir(&home.root).display()
+            );
             println!("Follow Anthropic's sign-in below; on a machine without a browser, open the link it prints on any device.\n");
-            run(&["auth", "login", if console { "--console" } else { "--claudeai" }])?;
+            run(&[
+                "auth",
+                "login",
+                if console { "--console" } else { "--claudeai" },
+            ])?;
             println!("\nDone. Choose a Claude Code engine for a workspace in Settings (engine with backend = \"claude_code\").");
             Ok(())
         }
@@ -228,7 +265,8 @@ fn claude_cmd(loc: &Locations, c: ClaudeCmd) -> Result<()> {
 fn mcp_bridge(socket: &std::path::Path) -> Result<()> {
     use std::io::{Read, Write};
     let token = std::env::var("KODOKURU_MCP_TOKEN").context("KODOKURU_MCP_TOKEN is not set")?;
-    let mut sock = std::os::unix::net::UnixStream::connect(socket).with_context(|| format!("connecting to {}", socket.display()))?;
+    let mut sock = std::os::unix::net::UnixStream::connect(socket)
+        .with_context(|| format!("connecting to {}", socket.display()))?;
     sock.write_all(format!("{{\"token\":\"{}\"}}\n", token.trim()).as_bytes())?;
     let mut to_sock = sock.try_clone()?;
     std::thread::spawn(move || {
@@ -268,14 +306,23 @@ fn release_cmd(r: ReleaseCmd) -> Result<()> {
             let k = SigningKey::generate(&id)?;
             use std::io::Write;
             use std::os::unix::fs::OpenOptionsExt;
-            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&out)?;
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&out)?;
             f.write_all(k.to_private_json()?.as_bytes())?;
             println!("Private key written to {} (keep it secret, e.g. as the KODOKURU_RELEASE_KEY repository secret).", out.display());
             println!("Public key (add to assets/release-keys.json):");
             println!("{}", serde_json::to_string_pretty(&k.public())?);
             Ok(())
         }
-        ReleaseCmd::Sign { key, version, out, files } => {
+        ReleaseCmd::Sign {
+            key,
+            version,
+            out,
+            files,
+        } => {
             anyhow::ensure!(!files.is_empty(), "give the release archives to sign");
             let k = SigningKey::from_private_json(&std::fs::read_to_string(&key)?)?;
             let m = release::manifest_for(&version, &files)?;
@@ -283,13 +330,22 @@ fn release_cmd(r: ReleaseCmd) -> Result<()> {
             let sig = k.sign(&bytes)?;
             std::fs::create_dir_all(&out)?;
             std::fs::write(out.join("release-manifest.json"), &bytes)?;
-            std::fs::write(out.join("release-manifest.sig.json"), serde_json::to_vec_pretty(&sig)?)?;
-            println!("Signed {} artifact(s) for {} with key {} (Ed25519 + ML-DSA-65).", m.artifacts.len(), m.version, k.id);
+            std::fs::write(
+                out.join("release-manifest.sig.json"),
+                serde_json::to_vec_pretty(&sig)?,
+            )?;
+            println!(
+                "Signed {} artifact(s) for {} with key {} (Ed25519 + ML-DSA-65).",
+                m.artifacts.len(),
+                m.version,
+                k.id
+            );
             Ok(())
         }
         ReleaseCmd::Verify { dir, public_key } => {
             let bytes = std::fs::read(dir.join("release-manifest.json"))?;
-            let sig: release::Signature = serde_json::from_slice(&std::fs::read(dir.join("release-manifest.sig.json"))?)?;
+            let sig: release::Signature =
+                serde_json::from_slice(&std::fs::read(dir.join("release-manifest.sig.json"))?)?;
             let mut trusted = release::builtin_keys();
             if let Some(p) = public_key {
                 trusted.push(serde_json::from_str(&std::fs::read_to_string(p)?)?);
@@ -304,7 +360,10 @@ fn release_cmd(r: ReleaseCmd) -> Result<()> {
                     println!("--  {} (not present here)", a.name);
                 }
             }
-            println!("Manifest for {} verified (Ed25519 + ML-DSA-65, key {}).", m.version, sig.key_id);
+            println!(
+                "Manifest for {} verified (Ed25519 + ML-DSA-65, key {}).",
+                m.version, sig.key_id
+            );
             Ok(())
         }
     }

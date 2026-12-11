@@ -181,8 +181,14 @@ pub const RESERVED_EXTRA: &[(&str, &str)] = &[
     ("stream", "KodoKuru always streams"),
     ("tools", "KodoKuru sends the tools"),
     ("tool_choice", "KodoKuru decides tool use"),
-    ("max_tokens", "set `max_output_tokens` so context budgeting stays correct"),
-    ("max_completion_tokens", "set `max_output_tokens` so context budgeting stays correct"),
+    (
+        "max_tokens",
+        "set `max_output_tokens` so context budgeting stays correct",
+    ),
+    (
+        "max_completion_tokens",
+        "set `max_output_tokens` so context budgeting stays correct",
+    ),
     ("temperature", "set `temperature`"),
     ("reasoning_effort", "set `reasoning_effort`"),
     ("response_format", "KodoKuru sets it for control calls"),
@@ -208,7 +214,12 @@ impl EngineConfig {
         if self.backend.is_agent_program() {
             // Claude Code and Codex take no sampling parameters; refuse
             // rather than silently ignore them.
-            anyhow::ensure!(self.kind == EngineKind::Chat, "engine `{}`: backend {:?} must be a chat engine", self.id, self.backend);
+            anyhow::ensure!(
+                self.kind == EngineKind::Chat,
+                "engine `{}`: backend {:?} must be a chat engine",
+                self.id,
+                self.backend
+            );
             anyhow::ensure!(
                 self.temperature.is_none() && self.extra.is_empty(),
                 "engine `{}`: Claude Code does not accept temperature or extra parameters; remove them",
@@ -230,7 +241,11 @@ impl EngineConfig {
             return Ok(());
         }
         for (k, why) in RESERVED_EXTRA {
-            anyhow::ensure!(!self.extra.contains_key(*k), "engine `{}`: `extra.{k}` is not allowed: {why}", self.id);
+            anyhow::ensure!(
+                !self.extra.contains_key(*k),
+                "engine `{}`: `extra.{k}` is not allowed: {why}",
+                self.id
+            );
         }
         anyhow::ensure!(
             (0.0..=0.5).contains(&self.context_headroom),
@@ -242,7 +257,11 @@ impl EngineConfig {
             "engine `{}`: context_window must be at least 2048 (or left out to use what the server reports)",
             self.id
         );
-        anyhow::ensure!(self.max_output_tokens >= 256, "engine `{}`: max_output_tokens must be at least 256", self.id);
+        anyhow::ensure!(
+            self.max_output_tokens >= 256,
+            "engine `{}`: max_output_tokens must be at least 256",
+            self.id
+        );
         if self.context_window > 0 {
             anyhow::ensure!(
                 self.max_output_tokens <= self.context_window.saturating_sub(1024),
@@ -252,11 +271,17 @@ impl EngineConfig {
             );
         }
         anyhow::ensure!(
-            self.connect_timeout_secs > 0 && self.first_token_timeout_secs > 0 && self.idle_timeout_secs > 0,
+            self.connect_timeout_secs > 0
+                && self.first_token_timeout_secs > 0
+                && self.idle_timeout_secs > 0,
             "engine `{}`: timeouts must be positive",
             self.id
         );
-        anyhow::ensure!(!self.reasoning_field.trim().is_empty(), "engine `{}`: reasoning_field is empty", self.id);
+        anyhow::ensure!(
+            !self.reasoning_field.trim().is_empty(),
+            "engine `{}`: reasoning_field is empty",
+            self.id
+        );
         Ok(())
     }
 
@@ -289,7 +314,10 @@ impl EngineConfig {
             ));
         }
         let headroom = (context as f32 * self.context_headroom) as u32;
-        let prompt_budget = context.saturating_sub(output).saturating_sub(headroom).max(512);
+        let prompt_budget = context
+            .saturating_sub(output)
+            .saturating_sub(headroom)
+            .max(512);
         EngineLimits {
             context_window: context,
             context_source: source.into(),
@@ -359,18 +387,27 @@ impl EnginesFile {
             anyhow::ensure!(crate::valid_ident(&e.id), "invalid engine id {:?}", e.id);
             anyhow::ensure!(seen.insert(&e.id), "duplicate engine id {:?}", e.id);
             anyhow::ensure!(
-                e.backend.is_agent_program() || e.base_url.starts_with("http://") || e.base_url.starts_with("https://"),
+                e.backend.is_agent_program()
+                    || e.base_url.starts_with("http://")
+                    || e.base_url.starts_with("https://"),
                 "engine {}: base_url must start with http:// or https://",
                 e.id
             );
-            anyhow::ensure!(e.max_concurrent >= 1, "engine {}: max_concurrent must be >= 1", e.id);
+            anyhow::ensure!(
+                e.max_concurrent >= 1,
+                "engine {}: max_concurrent must be >= 1",
+                e.id
+            );
             e.validate()?;
         }
         if !self.default_chat.is_empty() {
-            let d = self
-                .get(&self.default_chat)
-                .ok_or_else(|| anyhow::anyhow!("default_chat {:?} is not defined", self.default_chat))?;
-            anyhow::ensure!(d.kind == EngineKind::Chat, "default_chat must be a chat engine");
+            let d = self.get(&self.default_chat).ok_or_else(|| {
+                anyhow::anyhow!("default_chat {:?} is not defined", self.default_chat)
+            })?;
+            anyhow::ensure!(
+                d.kind == EngineKind::Chat,
+                "default_chat must be a chat engine"
+            );
         }
         Ok(())
     }
@@ -568,7 +605,11 @@ pub struct CompactionSettings {
 
 impl Default for CompactionSettings {
     fn default() -> Self {
-        Self { trigger: default_compact_at(), keep_recent: default_keep_recent(), summary_max_tokens: None }
+        Self {
+            trigger: default_compact_at(),
+            keep_recent: default_keep_recent(),
+            summary_max_tokens: None,
+        }
     }
 }
 
@@ -612,7 +653,8 @@ impl Default for WorkspaceSettings {
 
 impl WorkspaceSettings {
     pub fn engine_allowed(&self, e: &EngineConfig) -> bool {
-        (self.allowed_engines.is_empty() || self.allowed_engines.iter().any(|id| *id == e.id)) && (!self.confined || e.shared)
+        (self.allowed_engines.is_empty() || self.allowed_engines.iter().any(|id| *id == e.id))
+            && (!self.confined || e.shared)
     }
 }
 
@@ -700,13 +742,18 @@ fn default_disk() -> String {
 
 impl EnvRecipe {
     pub fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(crate::valid_ident(&self.name), "invalid environment name {:?}", self.name);
+        anyhow::ensure!(
+            crate::valid_ident(&self.name),
+            "invalid environment name {:?}",
+            self.name
+        );
         anyhow::ensure!(self.cpus >= 1 && self.cpus <= 128, "cpus out of range");
         for d in &self.local_dirs {
             let ok = !d.is_empty()
                 && !d.starts_with('/')
                 && d.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
-                && d.chars().all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c));
+                && d.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c));
             anyhow::ensure!(ok, "local_dirs entry {d:?} must be a plain relative path like node_modules or web/target");
         }
         Ok(())
@@ -804,10 +851,14 @@ mod tests {
         assert_eq!(s.verification, Verification::SelfCheck);
         assert_eq!(s.paid_engine_policy, Policy::Ask);
         assert_eq!(s.reviewer_skill, "review");
-        let e: EngineConfig = toml::from_str("id = \"anything\"\nbase_url = \"http://x/v1\"").unwrap();
+        let e: EngineConfig =
+            toml::from_str("id = \"anything\"\nbase_url = \"http://x/v1\"").unwrap();
         assert!(s.engine_allowed(&e));
         // A member's workspace may use only shared engines.
-        let confined = WorkspaceSettings { confined: true, ..WorkspaceSettings::default() };
+        let confined = WorkspaceSettings {
+            confined: true,
+            ..WorkspaceSettings::default()
+        };
         assert!(!confined.engine_allowed(&e));
         assert!(confined.engine_allowed(&EngineConfig { shared: true, ..e }));
     }

@@ -29,7 +29,10 @@ pub fn render(e: &LedgerItem, full: bool) -> String {
     let mut t = format!("[{}] {:?} ({}) {}", e.id, e.kind, e.status, e.title);
     if full {
         if !e.detail.trim().is_empty() {
-            t.push_str(&format!("\n    {}", e.detail.trim().replace('\n', "\n    ")));
+            t.push_str(&format!(
+                "\n    {}",
+                e.detail.trim().replace('\n', "\n    ")
+            ));
         }
         if let Some(c) = &e.command {
             t.push_str(&format!("\n    command: {c}"));
@@ -41,7 +44,14 @@ pub fn render(e: &LedgerItem, full: bool) -> String {
             t.push_str(&format!("\n    supersedes: {s}"));
         }
         if !e.refs.is_empty() {
-            t.push_str(&format!("\n    evidence: {}", e.refs.iter().map(|r| format!("#{r}")).collect::<Vec<_>>().join(", ")));
+            t.push_str(&format!(
+                "\n    evidence: {}",
+                e.refs
+                    .iter()
+                    .map(|r| format!("#{r}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
         }
     }
     t
@@ -64,10 +74,15 @@ pub fn upsert(ws: &crate::workspace::Workspace, mut e: LedgerItem) -> Result<Led
         e.id = format!("{prefix}{n}");
     }
     if e.kind == LedgerKind::RegressionTest {
-        anyhow::ensure!(e.command.as_deref().is_some_and(|c| !c.trim().is_empty()), "a regression test needs the command that runs it");
+        anyhow::ensure!(
+            e.command.as_deref().is_some_and(|c| !c.trim().is_empty()),
+            "a regression test needs the command that runs it"
+        );
     }
     if let Some(old) = e.supersedes.clone() {
-        let Some(mut prev) = all.into_iter().find(|x| x.id == old) else { bail!("no ledger entry {old}") };
+        let Some(mut prev) = all.into_iter().find(|x| x.id == old) else {
+            bail!("no ledger entry {old}")
+        };
         prev.status = "superseded".into();
         prev.updated = now();
         ws.emit(None, EventKind::LedgerEntry { entry: prev })?;
@@ -110,19 +125,36 @@ impl Tool for Record {
     }
     async fn run(&self, ctx: &ToolCtx, a: Value) -> Result<String> {
         let existing = match opt_s(&a, "id") {
-            Some(id) => Some(ctx.ws.store().ledger()?.into_iter().find(|x| x.id == id).ok_or_else(|| anyhow::anyhow!("no ledger entry {id}"))?),
+            Some(id) => Some(
+                ctx.ws
+                    .store()
+                    .ledger()?
+                    .into_iter()
+                    .find(|x| x.id == id)
+                    .ok_or_else(|| anyhow::anyhow!("no ledger entry {id}"))?,
+            ),
             None => None,
         };
         let e = LedgerItem {
             id: existing.as_ref().map(|x| x.id.clone()).unwrap_or_default(),
             kind: kind_of(s(&a, "kind")?)?,
             title: s(&a, "title")?.trim().to_string(),
-            detail: opt_s(&a, "detail").map(str::to_string).or(existing.as_ref().map(|x| x.detail.clone())).unwrap_or_default(),
+            detail: opt_s(&a, "detail")
+                .map(str::to_string)
+                .or(existing.as_ref().map(|x| x.detail.clone()))
+                .unwrap_or_default(),
             status: opt_s(&a, "status").unwrap_or("active").to_string(),
             supersedes: opt_s(&a, "supersedes").map(str::to_string),
-            command: opt_s(&a, "command").map(str::to_string).or(existing.as_ref().and_then(|x| x.command.clone())),
-            expect: opt_s(&a, "expect").map(str::to_string).or(existing.as_ref().and_then(|x| x.expect.clone())),
-            refs: a["refs"].as_array().map(|v| v.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or_default(),
+            command: opt_s(&a, "command")
+                .map(str::to_string)
+                .or(existing.as_ref().and_then(|x| x.command.clone())),
+            expect: opt_s(&a, "expect")
+                .map(str::to_string)
+                .or(existing.as_ref().and_then(|x| x.expect.clone())),
+            refs: a["refs"]
+                .as_array()
+                .map(|v| v.iter().filter_map(|x| x.as_i64()).collect())
+                .unwrap_or_default(),
             by: Sender::agent(&ctx.agent.id),
             updated: now(),
         };
@@ -154,7 +186,12 @@ impl Tool for Search {
         }})
     }
     async fn run(&self, ctx: &ToolCtx, a: Value) -> Result<String> {
-        let words: Vec<String> = opt_s(&a, "query").unwrap_or("").to_lowercase().split_whitespace().map(str::to_string).collect();
+        let words: Vec<String> = opt_s(&a, "query")
+            .unwrap_or("")
+            .to_lowercase()
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
         let kind = opt_s(&a, "kind").map(kind_of).transpose()?;
         let inactive = a["include_inactive"].as_bool().unwrap_or(false);
         let hits: Vec<String> = ctx
@@ -165,7 +202,13 @@ impl Tool for Search {
             .filter(|e| inactive || e.status == "active")
             .filter(|e| kind.is_none_or(|k| e.kind == k))
             .filter(|e| {
-                let hay = format!("{} {} {}", e.title, e.detail, e.command.clone().unwrap_or_default()).to_lowercase();
+                let hay = format!(
+                    "{} {} {}",
+                    e.title,
+                    e.detail,
+                    e.command.clone().unwrap_or_default()
+                )
+                .to_lowercase();
                 words.iter().all(|w| hay.contains(w))
             })
             .map(|e| render(&e, true))
@@ -173,6 +216,11 @@ impl Tool for Search {
         if hits.is_empty() {
             return Ok("No matching ledger entries.".into());
         }
-        Ok(format!("{} entr{}:\n{}", hits.len(), if hits.len() == 1 { "y" } else { "ies" }, hits.join("\n")))
+        Ok(format!(
+            "{} entr{}:\n{}",
+            hits.len(),
+            if hits.len() == 1 { "y" } else { "ies" },
+            hits.join("\n")
+        ))
     }
 }

@@ -38,7 +38,11 @@ impl Tool for StateGet {
     async fn run(&self, ctx: &ToolCtx, a: Value) -> Result<String> {
         let store = ctx.ws.store();
         if let Some(k) = opt_s(&a, "key") {
-            let v = store.state(k)?.into_iter().find(|(key, _)| key == k).map(|(_, v)| v);
+            let v = store
+                .state(k)?
+                .into_iter()
+                .find(|(key, _)| key == k)
+                .map(|(_, v)| v);
             return Ok(match v {
                 Some(v) => format!("{k} = {v}"),
                 None => format!("{k} is not set"),
@@ -77,8 +81,18 @@ impl Tool for StateSet {
             bail!("key must be 1-200 characters");
         }
         let value = a.get("value").cloned().context("missing `value`")?;
-        ctx.ws.emit(Some(&ctx.agent.id), EventKind::StateSet { key: key.clone(), value: value.clone() })?;
-        Ok(if value.is_null() { format!("Deleted {key}") } else { format!("{key} = {value}") })
+        ctx.ws.emit(
+            Some(&ctx.agent.id),
+            EventKind::StateSet {
+                key: key.clone(),
+                value: value.clone(),
+            },
+        )?;
+        Ok(if value.is_null() {
+            format!("Deleted {key}")
+        } else {
+            format!("{key} = {value}")
+        })
     }
 }
 
@@ -86,10 +100,21 @@ impl Tool for StateSet {
 pub fn roll(expr: &str, rng: &mut impl Rng) -> Result<(Vec<u32>, i64)> {
     let e = expr.replace(' ', "").to_lowercase();
     let re = regex::Regex::new(r"^(\d*)d(\d+)([+-]\d+)?$").unwrap();
-    let c = re.captures(&e).with_context(|| format!("bad dice expression {expr:?}; use e.g. 2d6+1"))?;
-    let n: u32 = c.get(1).map(|m| m.as_str()).filter(|s| !s.is_empty()).unwrap_or("1").parse()?;
+    let c = re
+        .captures(&e)
+        .with_context(|| format!("bad dice expression {expr:?}; use e.g. 2d6+1"))?;
+    let n: u32 = c
+        .get(1)
+        .map(|m| m.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("1")
+        .parse()?;
     let sides: u32 = c[2].parse()?;
-    let modifier: i64 = c.get(3).map(|m| m.as_str().parse()).transpose()?.unwrap_or(0);
+    let modifier: i64 = c
+        .get(3)
+        .map(|m| m.as_str().parse())
+        .transpose()?
+        .unwrap_or(0);
     if !(1..=100).contains(&n) || !(2..=1000).contains(&sides) {
         bail!("1-100 dice with 2-1000 sides");
     }
@@ -124,7 +149,9 @@ impl Tool for RollDice {
         let (rolls, total) = roll(expr, &mut rand::thread_rng())?;
         Ok(format!(
             "{}{expr}: {:?} → {total}",
-            opt_s(&a, "reason").map(|r| format!("{r} — ")).unwrap_or_default(),
+            opt_s(&a, "reason")
+                .map(|r| format!("{r} — "))
+                .unwrap_or_default(),
             rolls
         ))
     }

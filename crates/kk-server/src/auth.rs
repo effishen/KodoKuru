@@ -29,7 +29,11 @@ pub struct Sessions {
 
 impl Sessions {
     pub fn new(setup_code: Option<String>) -> Self {
-        Self { map: Default::default(), setup_code: Mutex::new(setup_code), failures: Mutex::new((0, None)) }
+        Self {
+            map: Default::default(),
+            setup_code: Mutex::new(setup_code),
+            failures: Mutex::new((0, None)),
+        }
     }
 
     /// A new session for a user id; returns the token.
@@ -37,7 +41,13 @@ impl Sessions {
         let mut b = [0u8; 32];
         rand::thread_rng().fill_bytes(&mut b);
         let t = hex::encode(b);
-        self.map.lock().unwrap().insert(t.clone(), Session { user: user.to_string(), last: Instant::now() });
+        self.map.lock().unwrap().insert(
+            t.clone(),
+            Session {
+                user: user.to_string(),
+                last: Instant::now(),
+            },
+        );
         t
     }
 
@@ -60,7 +70,12 @@ impl Sessions {
 
     /// The user of a live session, without refreshing it.
     pub fn peek(&self, token: &str) -> Option<String> {
-        self.map.lock().unwrap().get(token).filter(|s| s.last.elapsed() < SESSION_IDLE).map(|s| s.user.clone())
+        self.map
+            .lock()
+            .unwrap()
+            .get(token)
+            .filter(|s| s.last.elapsed() < SESSION_IDLE)
+            .map(|s| s.user.clone())
     }
 
     pub fn remove(&self, token: &str) {
@@ -73,7 +88,10 @@ impl Sessions {
 
     /// End every session of one user (removed, or password reset).
     pub fn clear_user(&self, user: &str, except: Option<&str>) {
-        self.map.lock().unwrap().retain(|t, s| s.user != user || Some(t.as_str()) == except);
+        self.map
+            .lock()
+            .unwrap()
+            .retain(|t, s| s.user != user || Some(t.as_str()) == except);
     }
 
     /// Consume the setup code; constant-time compare.
@@ -93,7 +111,9 @@ impl Sessions {
     pub fn backoff(&self) -> Duration {
         let f = *self.failures.lock().unwrap();
         match f {
-            (n, Some(t)) if n >= 5 && t.elapsed() < Duration::from_secs(300) => Duration::from_secs(10),
+            (n, Some(t)) if n >= 5 && t.elapsed() < Duration::from_secs(300) => {
+                Duration::from_secs(10)
+            }
             (n, _) if n > 0 => Duration::from_millis(800),
             _ => Duration::ZERO,
         }
@@ -130,7 +150,10 @@ pub fn set_cookie(token: &str, secure: bool) -> String {
 }
 
 pub fn clear_cookie(secure: bool) -> String {
-    format!("{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{}", if secure { "; Secure" } else { "" })
+    format!(
+        "{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{}",
+        if secure { "; Secure" } else { "" }
+    )
 }
 
 /// Extractor: a logged-in request. State-changing requests must also carry
@@ -152,12 +175,18 @@ impl FromRequestParts<AppState> for Authed {
     type Rejection = (StatusCode, &'static str);
 
     async fn from_request_parts(parts: &mut Parts, st: &AppState) -> Result<Self, Self::Rejection> {
-        let (token, uid) = st.sessions.check(&parts.headers).ok_or((StatusCode::UNAUTHORIZED, "log in first"))?;
+        let (token, uid) = st
+            .sessions
+            .check(&parts.headers)
+            .ok_or((StatusCode::UNAUTHORIZED, "log in first"))?;
         if parts.method != Method::GET && parts.headers.get("x-kodokuru").is_none() {
             return Err((StatusCode::FORBIDDEN, "missing X-KodoKuru header"));
         }
         // The account may have been removed since this session began.
-        let user = st.rt.user(&uid).ok_or((StatusCode::UNAUTHORIZED, "log in first"))?;
+        let user = st
+            .rt
+            .user(&uid)
+            .ok_or((StatusCode::UNAUTHORIZED, "log in first"))?;
         Ok(Authed { token, user })
     }
 }

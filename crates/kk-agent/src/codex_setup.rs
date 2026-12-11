@@ -40,10 +40,19 @@ pub fn managed_program(home_root: &Path) -> Option<PathBuf> {
 
 /// The version suffix and the program's path inside the package.
 fn platform() -> Result<(&'static str, &'static str)> {
-    anyhow::ensure!(std::env::consts::OS == "linux", "KodoKuru installs Codex on Linux only");
+    anyhow::ensure!(
+        std::env::consts::OS == "linux",
+        "KodoKuru installs Codex on Linux only"
+    );
     match std::env::consts::ARCH {
-        "x86_64" => Ok(("linux-x64", "package/vendor/x86_64-unknown-linux-musl/bin/codex")),
-        "aarch64" => Ok(("linux-arm64", "package/vendor/aarch64-unknown-linux-musl/bin/codex")),
+        "x86_64" => Ok((
+            "linux-x64",
+            "package/vendor/x86_64-unknown-linux-musl/bin/codex",
+        )),
+        "aarch64" => Ok((
+            "linux-arm64",
+            "package/vendor/aarch64-unknown-linux-musl/bin/codex",
+        )),
         a => bail!("Codex is not published for {a}"),
     }
 }
@@ -52,8 +61,18 @@ fn platform() -> Result<(&'static str, &'static str)> {
 pub async fn latest(http: &reqwest::Client) -> Result<(String, String, String)> {
     let (suffix, _) = platform()?;
     let pkg = PACKAGE.replacen('/', "%2f", 1);
-    let meta: serde_json::Value = http.get(format!("{REGISTRY}/{pkg}/latest")).send().await?.error_for_status()?.json().await.context("registry answer")?;
-    let version = meta["version"].as_str().context("no version in the registry answer")?.to_string();
+    let meta: serde_json::Value = http
+        .get(format!("{REGISTRY}/{pkg}/latest"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await
+        .context("registry answer")?;
+    let version = meta["version"]
+        .as_str()
+        .context("no version in the registry answer")?
+        .to_string();
     anyhow::ensure!(valid_ident(&version), "unexpected version {version}");
     let meta: serde_json::Value = http
         .get(format!("{REGISTRY}/{pkg}/{version}-{suffix}"))
@@ -63,16 +82,30 @@ pub async fn latest(http: &reqwest::Client) -> Result<(String, String, String)> 
         .json()
         .await
         .context("registry answer")?;
-    let tarball = meta["dist"]["tarball"].as_str().context("no tarball")?.to_string();
-    let integrity = meta["dist"]["integrity"].as_str().context("no integrity hash")?.to_string();
-    anyhow::ensure!(tarball.starts_with(&format!("{REGISTRY}/{PACKAGE}/-/")), "unexpected download location {tarball}");
-    anyhow::ensure!(integrity.starts_with("sha512-"), "unexpected integrity format");
+    let tarball = meta["dist"]["tarball"]
+        .as_str()
+        .context("no tarball")?
+        .to_string();
+    let integrity = meta["dist"]["integrity"]
+        .as_str()
+        .context("no integrity hash")?
+        .to_string();
+    anyhow::ensure!(
+        tarball.starts_with(&format!("{REGISTRY}/{PACKAGE}/-/")),
+        "unexpected download location {tarball}"
+    );
+    anyhow::ensure!(
+        integrity.starts_with("sha512-"),
+        "unexpected integrity format"
+    );
     Ok((version, tarball, integrity))
 }
 
 pub async fn latest_version() -> Result<String> {
     kk_core::crypto::install();
-    let http = reqwest::Client::builder().timeout(Duration::from_secs(20)).build()?;
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()?;
     Ok(latest(&http).await?.0)
 }
 
@@ -113,7 +146,10 @@ impl Setup {
     pub fn job(&self) -> InstallJob {
         let j = self.job.lock().unwrap().clone();
         if j.state.is_empty() {
-            InstallJob { state: "idle".into(), ..j }
+            InstallJob {
+                state: "idle".into(),
+                ..j
+            }
         } else {
             j
         }
@@ -122,7 +158,10 @@ impl Setup {
     pub fn login_state(&self) -> LoginState {
         let l = self.login.lock().unwrap().clone();
         if l.state.is_empty() {
-            LoginState { state: "idle".into(), ..l }
+            LoginState {
+                state: "idle".into(),
+                ..l
+            }
         } else {
             l
         }
@@ -136,7 +175,11 @@ impl Setup {
         {
             let mut j = self.job.lock().unwrap();
             anyhow::ensure!(j.state != "running", "an install is already running");
-            *j = InstallJob { state: "running".into(), message: "looking up the latest version".into(), ..Default::default() };
+            *j = InstallJob {
+                state: "running".into(),
+                message: "looking up the latest version".into(),
+                ..Default::default()
+            };
         }
         let me = self.clone();
         tokio::spawn(async move {
@@ -160,13 +203,20 @@ impl Setup {
         use futures::StreamExt;
         use sha2::{Digest, Sha512};
         kk_core::crypto::install();
-        let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(20)).timeout(Duration::from_secs(3600)).build()?;
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(3600))
+            .build()?;
         let (version, tarball, integrity) = latest(&http).await?;
         let (_, inner) = platform()?;
-        let expected = base64::engine::general_purpose::STANDARD.decode(&integrity["sha512-".len()..]).context("integrity hash")?;
+        let expected = base64::engine::general_purpose::STANDARD
+            .decode(&integrity["sha512-".len()..])
+            .context("integrity hash")?;
         let dir = tools_dir(home_root);
         std::fs::create_dir_all(&dir)?;
-        if managed_program(home_root).is_some() && installed_version(home_root).as_deref() == Some(version.as_str()) {
+        if managed_program(home_root).is_some()
+            && installed_version(home_root).as_deref() == Some(version.as_str())
+        {
             return Ok(version);
         }
         self.set(|j| j.message = format!("downloading Codex {version}"));
@@ -221,9 +271,18 @@ impl Setup {
         .await??;
         let _ = std::fs::remove_file(&tmp);
         // It must run and report the version it claims to be.
-        let out = tokio::process::Command::new(staging.join("codex")).arg("--version").env_clear().env("PATH", "/usr/bin:/bin").output().await?;
+        let out = tokio::process::Command::new(staging.join("codex"))
+            .arg("--version")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .await?;
         let reported = String::from_utf8_lossy(&out.stdout);
-        anyhow::ensure!(reported.contains(&version), "the installed program reports {:?}, expected {version}", reported.trim());
+        anyhow::ensure!(
+            reported.contains(&version),
+            "the installed program reports {:?}, expected {version}",
+            reported.trim()
+        );
         let _ = std::fs::remove_dir_all(&dest);
         std::fs::rename(&staging, &dest)?;
         let link = dir.join("current");
@@ -234,7 +293,11 @@ impl Setup {
         std::fs::rename(&tmp_link, &link)?;
         for e in std::fs::read_dir(&dir)?.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            let keep = name == version || name == "current" || previous.as_ref().is_some_and(|p| p.as_os_str() == name.as_str());
+            let keep = name == version
+                || name == "current"
+                || previous
+                    .as_ref()
+                    .is_some_and(|p| p.as_os_str() == name.as_str());
             if !keep && e.path().is_dir() {
                 let _ = std::fs::remove_dir_all(e.path());
             }
@@ -244,13 +307,26 @@ impl Setup {
 
     /// Start `codex login --device-auth`; returns once the link and code
     /// are known. The sign-in then finishes (or fails) in the background.
-    pub async fn start_login(self: &Arc<Self>, home_root: &Path, engine: &EngineConfig) -> Result<LoginState> {
+    pub async fn start_login(
+        self: &Arc<Self>,
+        home_root: &Path,
+        engine: &EngineConfig,
+    ) -> Result<LoginState> {
         self.cancel_login().await;
-        let mut cmd: tokio::process::Command = crate::codex::plain_command(home_root, engine)?.into();
-        cmd.args(["login", "--device-auth"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        let mut cmd: tokio::process::Command =
+            crate::codex::plain_command(home_root, engine)?.into();
+        cmd.args(["login", "--device-auth"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
         let mut child = cmd.spawn().context("starting `codex login`")?;
         let output = Arc::new(Mutex::new(String::new()));
-        for mut r in [Box::new(child.stdout.take().context("stdout")?) as Box<dyn tokio::io::AsyncRead + Unpin + Send>, Box::new(child.stderr.take().context("stderr")?)] {
+        for mut r in [
+            Box::new(child.stdout.take().context("stdout")?)
+                as Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+            Box::new(child.stderr.take().context("stderr")?),
+        ] {
             let out = output.clone();
             tokio::spawn(async move {
                 let mut buf = [0u8; 4096];
@@ -258,7 +334,9 @@ impl Setup {
                     if n == 0 {
                         break;
                     }
-                    out.lock().unwrap().push_str(&String::from_utf8_lossy(&buf[..n]));
+                    out.lock()
+                        .unwrap()
+                        .push_str(&String::from_utf8_lossy(&buf[..n]));
                 }
             });
         }
@@ -281,9 +359,17 @@ impl Setup {
         }
         let Some((url, code)) = found else {
             let _ = child.kill().await;
-            bail!("Codex did not show a sign-in code: {}", clean(&strip_ansi(&output.lock().unwrap())));
+            bail!(
+                "Codex did not show a sign-in code: {}",
+                clean(&strip_ansi(&output.lock().unwrap()))
+            );
         };
-        let state = LoginState { state: "waiting".into(), url: Some(url), code: Some(code), message: String::new() };
+        let state = LoginState {
+            state: "waiting".into(),
+            url: Some(url),
+            code: Some(code),
+            message: String::new(),
+        };
         *self.login.lock().unwrap() = state.clone();
         *self.login_child.lock().await = Some(child);
         // Finish in the background: the program exits when the user has
@@ -302,15 +388,27 @@ impl Setup {
                         let text = strip_ansi(&output.lock().unwrap());
                         let mut l = me.login.lock().unwrap();
                         if status.success() {
-                            *l = LoginState { state: "done".into(), message: "Signed in with ChatGPT.".into(), ..Default::default() };
+                            *l = LoginState {
+                                state: "done".into(),
+                                message: "Signed in with ChatGPT.".into(),
+                                ..Default::default()
+                            };
                         } else {
-                            *l = LoginState { state: "error".into(), message: format!("sign-in failed: {}", clean(&text)), ..Default::default() };
+                            *l = LoginState {
+                                state: "error".into(),
+                                message: format!("sign-in failed: {}", clean(&text)),
+                                ..Default::default()
+                            };
                         }
                         return;
                     }
                     Err(e) => {
                         g.take();
-                        *me.login.lock().unwrap() = LoginState { state: "error".into(), message: format!("sign-in failed: {e}"), ..Default::default() };
+                        *me.login.lock().unwrap() = LoginState {
+                            state: "error".into(),
+                            message: format!("sign-in failed: {e}"),
+                            ..Default::default()
+                        };
                         return;
                     }
                 }
@@ -329,8 +427,14 @@ impl Setup {
 
 /// Sign Codex out (`codex logout`).
 pub fn logout(home_root: &Path, engine: &EngineConfig) -> Result<()> {
-    let out = crate::codex::plain_command(home_root, engine)?.arg("logout").output()?;
-    anyhow::ensure!(out.status.success(), "sign-out failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+    let out = crate::codex::plain_command(home_root, engine)?
+        .arg("logout")
+        .output()?;
+    anyhow::ensure!(
+        out.status.success(),
+        "sign-out failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
     Ok(())
 }
 
@@ -356,8 +460,14 @@ pub(crate) fn strip_ansi(s: &str) -> String {
 
 /// The link and one-time code from `codex login --device-auth`.
 fn parse_device_prompt(text: &str) -> Option<(String, String)> {
-    let url = text.split_whitespace().find(|w| w.starts_with("https://") && w.contains("/device")).map(|w| w.trim_end_matches(['.', ',', ')']).to_string())?;
-    let mut lines = text.lines().map(str::trim).skip_while(|l| !l.contains("one-time code"));
+    let url = text
+        .split_whitespace()
+        .find(|w| w.starts_with("https://") && w.contains("/device"))
+        .map(|w| w.trim_end_matches(['.', ',', ')']).to_string())?;
+    let mut lines = text
+        .lines()
+        .map(str::trim)
+        .skip_while(|l| !l.contains("one-time code"));
     lines.next()?;
     let code = lines.find(|l| !l.is_empty())?.to_string();
     let ok = code.len() <= 20 && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
@@ -365,7 +475,10 @@ fn parse_device_prompt(text: &str) -> Option<(String, String)> {
 }
 
 fn clean(s: &str) -> String {
-    let t: String = s.chars().filter(|c| !c.is_control() || *c == '\n').collect();
+    let t: String = s
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .collect();
     let lines: Vec<&str> = t.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     kk_llm::truncate(&lines.join(" "), 400)
 }

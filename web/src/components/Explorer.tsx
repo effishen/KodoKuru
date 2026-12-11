@@ -297,7 +297,7 @@ export function Explorer({
     <div className={`explorer-list ${drag ? "drag" : ""}`} {...dropProps}>
       <div className="explorer-crumbs">
         <button className="link" onClick={() => setPath("")}>
-          {root === "files" ? "files" : "inputs"}
+          {root === "files" ? "files" : "attachments"}
         </button>
         {crumbs.map((c, i) => (
           <span key={i}>
@@ -536,14 +536,9 @@ export function Explorer({
             <button
               key={r}
               className={root === r ? "on" : ""}
-              title={
-                r === "files"
-                  ? "The agent's working files (/workspace in VMs)"
-                  : "Material the agent can read but not change (/inputs in VMs)"
-              }
               onClick={() => leaveFile() && setRoot(r)}
             >
-              {r === "files" ? "Files" : "Inputs"}
+              {r === "files" ? "Files" : "Attachments"}
             </button>
           ))}
         </div>
@@ -606,6 +601,11 @@ export function Explorer({
           }}
         />
       </div>
+      <p className="explorer-about muted small">
+        {root === "files"
+          ? "The agent's working folder: it reads, creates and changes files here (/workspace in its VM)."
+          : "Files you give the agent to read, such as files attached in the chat. It can't change them (/inputs in its VM)."}
+      </p>
       {uploads.length > 0 && (
         <ul className="uploads">
           {uploads.map((u) => (

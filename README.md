@@ -7,7 +7,7 @@ Each **workspace** is an isolated, portable folder with its own agent, skills, f
 - **Works like a careful engineer.** Agents plan with a checklist, work one step at a time, verify each step with tools, and their reply is checked before it counts as done: a self-check, or an independent reviewer (optionally on another model) that didn't see how the work was done. Only a reviewer's pass is shown as *Verified*; a failed, unclear or impossible review says so.
 - **Your model, as configured.** Temperature, reasoning and extra parameters reach the server unchanged. Context and output limits are read from the server where it reports them, shown, and adjustable. A reply cut off by the output limit is never taken as done, and its unfinished tool calls never run. Slow prefill gets its own timeout.
 - **You stay in control.** Optional *plan first* mode: the agent investigates, proposes a plan you can edit, and can't change anything until you approve (enforced by KodoKuru, not the prompt). Every budget is a setting. The Inference panel shows the exact prompt, tools, limits and every model call.
-- **Durable memory and undo.** A ledger of requirements, decisions, known failures and regression tests survives compaction and goes to reviewers. Files are checkpointed before every run; rewind (and undo the rewind) from the History panel.
+- **Durable memory and undo.** A ledger of requirements, decisions, known failures and regression tests survives compaction and goes to reviewers. Files are checkpointed before every run, so you can edit or remove any of your messages (hover or right-click it): the conversation and the files go back to just before it.
 - **Skills, loaded on demand.** Only skill descriptions sit in the prompt; the agent loads a skill's instructions (and the tools it unlocks) when it needs them, and can write new skills. A skills report flags unused, oversized, overlapping or untested skills.
 - **Helpers for the right jobs.** Independent checks, context-heavy exploration and parallel subtasks go to short-lived helpers with a fresh context; several run at once.
 - **Evals.** Small end-to-end test tasks, including real build-and-test tasks in disposable VMs, run several times each in throwaway workspaces, to see whether an engine, prompt profile, verification mode or skill edit actually helps on your hardware. Skill edits are promoted to the library only if they score at least as well as the previous version.
@@ -74,7 +74,7 @@ Then everything else happens in the web interface, in **Settings → Engines →
 
 API keys go straight into the encrypted vault; agents never see them. One engine is the **default**.
 
-Each workspace chooses its own engines, when you create it or later in Settings → Workspace:
+Each workspace chooses its own engines, when you create it or later in its Workspace settings (right-click the workspace in the sidebar):
 - **Agent engine:** the model the workspace's agent runs on.
 - **Helper engine:** where delegated work runs. With Claude as the agent and your local model here, Claude orchestrates while your hardware does the delegated work, without using your Claude quota.
 - **Reviewer engine:** who checks finished work.
@@ -101,7 +101,7 @@ Global options: `--home DIR` (default `$KODOKURU_HOME` or `~/.local/share/kodoku
 ## Where things live
 
 - **App:** the `kodokuru` binary, including the web UI and built-in skills, templates and evals. Replace it any time.
-- **Home:** settings, engines, encrypted vault, skill library, evals and workspaces. Each workspace folder holds its files, its read-only `inputs/`, its history and its VMs' disks. To migrate, run `kodokuru stop` (VMs shut down cleanly), copy the home folder, and start KodoKuru on the new machine.
+- **Home:** settings, engines, encrypted vault, skill library, evals and workspaces. Each workspace folder holds its files, its read-only `inputs/` (Attachments in the UI), its history and its VMs' disks. To migrate, run `kodokuru stop` (VMs shut down cleanly), copy the home folder, and start KodoKuru on the new machine.
 - **Cache:** the managed Lima, Ubuntu base images and other downloads. Safe to delete; it is filled again as needed.
 
 ## VMs on Proxmox

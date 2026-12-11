@@ -15,13 +15,17 @@ import {
   Brain,
   Chevron,
   Close,
+  Dots,
   Paperclip,
+  Pencil,
   Send,
   StopIcon,
   Tool,
+  Trash,
   Upload,
   Users,
 } from "./Icons";
+import { ContextMenu, menuAt, type MenuAt } from "./Menu";
 import {
   dragHasFiles,
   filesFromDrop,
@@ -650,6 +654,153 @@ function HelperTranscript({ helper, ctx }: { helper: AgentInfo; ctx: Ctx }) {
   );
 }
 
+/** One of your messages to the agent: hover for ⋯ or right-click to edit
+ *  or remove it. Both rewind the conversation and the files to just before
+ *  it, after a warning; there is no undo. */
+function UserMessage({
+  wsId,
+  seq,
+  text,
+}: {
+  wsId: string;
+  seq: number;
+  text: string;
+}) {
+  const [menu, setMenu] = useState<MenuAt | null>(null);
+  const [mode, setMode] = useState<"edit" | "remove" | null>(null);
+  const open = (e: React.MouseEvent) => {
+    e.preventDefault();
+    setMenu(menuAt(e));
+  };
+  return (
+    <div className="row user" onContextMenu={open}>
+      <div className="user-line">
+        <button
+          className="icon-btn small msg-more"
+          title="Edit or remove"
+          aria-label="Edit or remove this message"
+          onClick={open}
+        >
+          <Dots />
+        </button>
+        <div className="bubble">{text}</div>
+      </div>
+      {menu && (
+        <ContextMenu
+          at={menu}
+          onClose={() => setMenu(null)}
+          items={[
+            { label: "Edit", icon: <Pencil />, onClick: () => setMode("edit") },
+            {
+              label: "Remove",
+              icon: <Trash />,
+              danger: true,
+              onClick: () => setMode("remove"),
+            },
+          ]}
+        />
+      )}
+      {mode && (
+        <RewindDialog
+          wsId={wsId}
+          seq={seq}
+          text={text}
+          mode={mode}
+          onClose={() => setMode(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+function RewindDialog({
+  wsId,
+  seq,
+  text,
+  mode,
+  onClose,
+}: {
+  wsId: string;
+  seq: number;
+  text: string;
+  mode: "edit" | "remove";
+  onClose: () => void;
+}) {
+  const [draft, setDraft] = useState(text);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const edit = mode === "edit";
+  const go = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.post(`/workspaces/${wsId}/messages/${seq}/rewind`, {
+        action: mode,
+        text: draft,
+      });
+      onClose();
+    } catch (e: any) {
+      setErr(e.message);
+      setBusy(false);
+    }
+  };
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => e.key === "Escape" && !busy && onClose();
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [busy, onClose]);
+  return (
+    <div className="modal-bg" onClick={() => !busy && onClose()}>
+      <div
+        className="modal narrow"
+        role="dialog"
+        aria-label={edit ? "Edit message" : "Remove message"}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="modal-head">
+          <h2>{edit ? "Edit message" : "Remove message"}</h2>
+          <button className="icon-btn" onClick={onClose} disabled={busy}>
+            <Close />
+          </button>
+        </div>
+        {edit ? (
+          <textarea
+            className="rewind-text"
+            autoFocus
+            value={draft}
+            rows={Math.min(12, Math.max(3, draft.split("\n").length + 1))}
+            onChange={(e) => setDraft(e.target.value)}
+          />
+        ) : (
+          <div className="bubble rewind-quote">{text}</div>
+        )}
+        <div className="notice warn">
+          This rewinds the workspace to just before this message: the
+          conversation from here on is removed and the files go back to how they
+          were. A running agent is stopped. <b>This can't be undone.</b>
+        </div>
+        {err && <div className="notice err">{err}</div>}
+        <div className="row-btns">
+          <button className="btn ghost" onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+          <button
+            className="btn danger"
+            onClick={go}
+            disabled={busy || (edit && (!draft.trim() || draft === text))}
+          >
+            {busy
+              ? "Rewinding…"
+              : edit
+                ? "Rewind and send"
+                : "Rewind and remove"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function Timeline({
   agentId,
   ctx,
@@ -684,7 +835,8 @@ function Timeline({
       me.run_state.state === "running" ||
       me.run_state.state === "waiting_engine");
 
-  // Parts of the conversation hidden from the agent by a rewind.
+  // Parts of the conversation taken back by a rewind (edit or remove a
+  // message) are not shown: they are gone for you and for the agent.
   const rewound = useMemo(
     () =>
       events
@@ -695,6 +847,7 @@ function Timeline({
         .map((e) => [e.to_seq, e.seq] as const),
     [events],
   );
+  const gone = (seq: number) => rewound.some(([a, b]) => seq > a && seq < b);
   const verifiedLinks = useMemo(
     () =>
       new Set(
@@ -704,63 +857,21 @@ function Timeline({
       ),
     [events],
   );
-  const labels = useMemo(
-    () =>
-      new Map(
-        events
-          .filter((e) => e.type === "checkpoint")
-          .map((e: any) => [e.id, e.label]),
-      ),
-    [events],
-  );
-
   const items: React.ReactNode[] = [];
   const push = (seq: number, node: React.ReactNode) =>
-    items.push(
-      rewound.some(([a, b]) => seq > a && seq < b) ? (
-        <div key={`rw-${seq}`} className="rewound">
-          {node}
-        </div>
-      ) : (
-        node
-      ),
-    );
+    gone(seq) || items.push(node);
   for (const e of events) {
+    if (e.type === "rewind") continue;
     // Workspace-wide events shown in the main conversation.
     if (
       !nested &&
       e.agent_id == null &&
-      (e.type === "rewind" ||
-        (e.type === "checkpoint" &&
-          !e.auto &&
-          !e.label.startsWith("Before rewinding")) ||
+      ((e.type === "checkpoint" &&
+        !e.auto &&
+        !e.label.startsWith("Before rewinding")) ||
         (e.type === "ledger_entry" && showInternal))
     ) {
-      if (e.type === "rewind") {
-        items.push(
-          <div key={e.seq} className="divider-rewind">
-            <span>
-              Rewound to “{labels.get(e.checkpoint) ?? e.checkpoint}”: files
-              restored
-              {e.conversation
-                ? "; the dimmed part above is hidden from the agent"
-                : ""}
-              .
-            </span>
-            <button
-              className="link small"
-              onClick={() =>
-                api.post(
-                  `/workspaces/${ws.manifest.id}/checkpoints/${e.undo}/rewind`,
-                  { conversation: false },
-                )
-              }
-            >
-              Undo (restore files)
-            </button>
-          </div>,
-        );
-      } else if (e.type === "checkpoint") {
+      if (e.type === "checkpoint") {
         push(
           e.seq,
           <div key={e.seq} className="notice info">
@@ -778,17 +889,25 @@ function Timeline({
       }
       continue;
     }
-    if (e.agent_id !== agentId) continue;
+    if (e.agent_id !== agentId || gone(e.seq)) continue;
     if (!showInternal && e.visibility === "internal" && e.type !== "message")
       continue;
-    const before = items.length;
     switch (e.type) {
       case "message": {
         if (e.from.kind === "user") {
           items.push(
-            <div key={e.seq} className="row user">
-              <div className="bubble">{e.text}</div>
-            </div>,
+            nested ? (
+              <div key={e.seq} className="row user">
+                <div className="bubble">{e.text}</div>
+              </div>
+            ) : (
+              <UserMessage
+                key={e.seq}
+                wsId={ws.manifest.id}
+                seq={e.seq}
+                text={e.text}
+              />
+            ),
           );
         } else if (e.kind.kind === "delegation") {
           items.push(
@@ -961,18 +1080,6 @@ function Timeline({
         break;
       }
     }
-    // Dim what a rewind hid from the agent.
-    if (
-      items.length > before &&
-      rewound.some(([a, b]) => e.seq > a && e.seq < b)
-    ) {
-      const added = items.splice(before);
-      items.push(
-        <div key={`rw-${e.seq}`} className="rewound">
-          {added}
-        </div>,
-      );
-    }
   }
   const s = streams[agentId];
   if (s) {
@@ -1034,7 +1141,7 @@ export function Chat({
   const wsId = ws.manifest.id;
   const uploading = attachments.some((a) => a.state === "uploading");
   const ready = attachments.filter((a) => a.state === "done");
-  // Dropped or pasted files go to the workspace's inputs (the agent can
+  // Dropped or pasted files go to the workspace's attachments (the agent can
   // read them, not change them); a name already taken gets " (2)" etc.
   const attach = async (items: UploadItem[]) => {
     setErr(null);
@@ -1128,8 +1235,8 @@ export function Chat({
           <Upload size={28} />
           <b>Drop files or folders to attach</b>
           <span className="muted small">
-            They're saved to this workspace's inputs, which the agent can read
-            but not change.
+            They're saved to this workspace's attachments (Files → Attachments),
+            which the agent can read but not change.
           </span>
         </div>
       )}

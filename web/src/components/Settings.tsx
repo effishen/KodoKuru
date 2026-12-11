@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, live } from "../api";
 import { VmCheck } from "./VmCheck";
+import { Close } from "./Icons";
 import {
   Engines,
   engineList,
@@ -27,19 +28,18 @@ type Tab =
   | "prompts"
   | "skills"
   | "evals"
-  | "workspace"
   | "security"
   | "about";
 
+/** KodoKuru-wide settings (the cogwheel). A workspace's own settings open
+ *  from the sidebar instead: see WorkspaceSettingsDialog. */
 export function Settings({
   app,
   health,
-  wsId,
   onClose,
 }: {
   app: AppState;
   health: EngineHealth[];
-  wsId: string | null;
   onClose: () => void;
 }) {
   const isAdmin = app.user?.role === "admin";
@@ -52,14 +52,11 @@ export function Settings({
         "skills",
         "evals",
         "users",
-        "workspace",
         "security",
         "about",
       ]
-    : ["workspace", "security", "about"];
-  const [tab, setTab] = useState<Tab>(
-    isAdmin ? "engines" : wsId ? "workspace" : "security",
-  );
+    : ["security", "about"];
+  const [tab, setTab] = useState<Tab>(isAdmin ? "engines" : "security");
   return (
     <div className="settings">
       <div className="settings-head">
@@ -74,7 +71,6 @@ export function Settings({
             key={t}
             className={tab === t ? "on" : ""}
             onClick={() => setTab(t)}
-            disabled={t === "workspace" && !wsId}
           >
             {t[0].toUpperCase() + t.slice(1)}
           </button>
@@ -87,9 +83,6 @@ export function Settings({
         {tab === "skills" && <Skills />}
         {tab === "evals" && <Evals health={health} />}
         {tab === "users" && <Users app={app} />}
-        {tab === "workspace" && wsId && (
-          <WorkspaceSettingsView wsId={wsId} isAdmin={isAdmin} />
-        )}
         {tab === "security" && <Security app={app} />}
         {tab === "about" && <About app={app} />}
       </div>
@@ -596,6 +589,46 @@ function Evals({ health }: { health: EngineHealth[] }) {
   );
 }
 
+/** One workspace's settings, opened from its menu in the sidebar. */
+export function WorkspaceSettingsDialog({
+  wsId,
+  name,
+  isAdmin,
+  onClose,
+}: {
+  wsId: string;
+  name: string;
+  isAdmin: boolean;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [onClose]);
+  return (
+    <div className="modal-bg" onClick={onClose}>
+      <div
+        className="modal ws-settings"
+        role="dialog"
+        aria-label="Workspace settings"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="modal-head">
+          <div>
+            <div className="muted small">Workspace settings</div>
+            <h2>{name}</h2>
+          </div>
+          <button className="icon-btn" onClick={onClose} aria-label="Close">
+            <Close />
+          </button>
+        </div>
+        <WorkspaceSettingsView wsId={wsId} isAdmin={isAdmin} />
+      </div>
+    </div>
+  );
+}
+
 function WorkspaceSettingsView({
   wsId,
   isAdmin,
@@ -978,10 +1011,10 @@ function WorkspaceSettingsView({
       </div>
       <p className="muted small">
         Folder: {root}. Everything about this workspace lives here, VM disks
-        included; put material the agent may read but not change in its{" "}
-        <code>inputs</code> folder (read-only at <code>/inputs</code> in VMs).
-        To move KodoKuru to another machine, stop it (which shuts the VMs down)
-        and copy the whole home folder.
+        included. Files the agent may read but not change (Files → Attachments)
+        are in its <code>inputs</code> folder, read-only at <code>/inputs</code>{" "}
+        in VMs. To move KodoKuru to another machine, stop it (which shuts the
+        VMs down) and copy the whole home folder.
       </p>
     </div>
   );
@@ -1179,11 +1212,12 @@ function Prompts() {
     <div className="form">
       <p className="muted small">
         A profile is the working-style part of the system prompt (choose one per
-        workspace in its settings). Profiles shape how the agent works; they
-        never change what it may do: approvals, read-only modes and sandboxes
-        are enforced by KodoKuru itself. Engines can add model-specific text
-        with <code>prompt_append</code>, and workspaces their own instructions.
-        See the exact result in a workspace's Inference panel.
+        workspace in its Workspace settings: right-click it in the sidebar).
+        Profiles shape how the agent works; they never change what it may do:
+        approvals, read-only modes and sandboxes are enforced by KodoKuru
+        itself. Engines can add model-specific text with{" "}
+        <code>prompt_append</code>, and workspaces their own instructions. See
+        the exact result in a workspace's Inference panel.
       </p>
       {list.map((p) => (
         <div key={p.name} className="skill-card">

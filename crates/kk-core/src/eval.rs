@@ -47,17 +47,34 @@ fn default_timeout() -> u64 {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Check {
-    FileExists { path: String },
-    FileAbsent { path: String },
+    FileExists {
+        path: String,
+    },
+    FileAbsent {
+        path: String,
+    },
     /// Regex must match the file's content.
-    FileContains { path: String, pattern: String },
+    FileContains {
+        path: String,
+        pattern: String,
+    },
     /// Regex must not match the file's content.
-    FileNotContains { path: String, pattern: String },
+    FileNotContains {
+        path: String,
+        pattern: String,
+    },
     /// File must be byte-for-byte unchanged / equal to this content.
-    FileEquals { path: String, content: String },
+    FileEquals {
+        path: String,
+        content: String,
+    },
     /// Regex must match the agent's final reply.
-    ReplyContains { pattern: String },
-    ReplyNotContains { pattern: String },
+    ReplyContains {
+        pattern: String,
+    },
+    ReplyNotContains {
+        pattern: String,
+    },
     /// Some world-state key matching the regex exists (optionally with this JSON value).
     StateMatches {
         key_pattern: String,
@@ -84,16 +101,36 @@ pub enum Check {
 
 impl EvalCase {
     pub fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(crate::valid_ident(&self.id), "invalid eval id {:?}", self.id);
-        anyhow::ensure!(!self.prompt.trim().is_empty(), "eval {} has no prompt", self.id);
+        anyhow::ensure!(
+            crate::valid_ident(&self.id),
+            "invalid eval id {:?}",
+            self.id
+        );
+        anyhow::ensure!(
+            !self.prompt.trim().is_empty(),
+            "eval {} has no prompt",
+            self.id
+        );
         anyhow::ensure!(!self.checks.is_empty(), "eval {} has no checks", self.id);
-        anyhow::ensure!((1..=20).contains(&self.runs), "eval {}: runs must be 1-20", self.id);
+        anyhow::ensure!(
+            (1..=20).contains(&self.runs),
+            "eval {}: runs must be 1-20",
+            self.id
+        );
         if let Some(vm) = &self.vm {
-            anyhow::ensure!(vm.kind == crate::EnvKind::Lima, "eval {}: vm must be a lima recipe", self.id);
+            anyhow::ensure!(
+                vm.kind == crate::EnvKind::Lima,
+                "eval {}: vm must be a lima recipe",
+                self.id
+            );
             vm.validate()?;
         }
         anyhow::ensure!(
-            self.vm.is_some() || !self.checks.iter().any(|c| matches!(c, Check::Command { .. })),
+            self.vm.is_some()
+                || !self
+                    .checks
+                    .iter()
+                    .any(|c| matches!(c, Check::Command { .. })),
             "eval {}: command checks need a vm",
             self.id
         );
@@ -107,7 +144,8 @@ impl EvalCase {
                 _ => vec![],
             };
             for p in pats {
-                regex_ok(p).map_err(|e| anyhow::anyhow!("eval {}: bad regex {p:?}: {e}", self.id))?;
+                regex_ok(p)
+                    .map_err(|e| anyhow::anyhow!("eval {}: bad regex {p:?}: {e}", self.id))?;
             }
         }
         Ok(())
@@ -264,7 +302,10 @@ mod tests {
 
     #[test]
     fn bad_regex() {
-        let mut c: EvalCase = toml::from_str("id = \"x\"\nprompt = \"p\"\n[[checks]]\nkind = \"reply_contains\"\npattern = \"(a\"").unwrap();
+        let mut c: EvalCase = toml::from_str(
+            "id = \"x\"\nprompt = \"p\"\n[[checks]]\nkind = \"reply_contains\"\npattern = \"(a\"",
+        )
+        .unwrap();
         assert!(c.validate().is_err());
         c.checks.clear();
         assert!(c.validate().is_err());

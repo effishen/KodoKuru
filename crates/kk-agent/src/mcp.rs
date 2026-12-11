@@ -33,7 +33,14 @@ pub const SERVER: &str = "kodokuru";
 pub const PERMISSION_TOOL: &str = "permission";
 /// KodoKuru tools Claude Code doesn't get, because its own built-in tools do
 /// the same inside the sandbox (files) or Claude Code loads skills itself.
-const NATIVE: &[&str] = &["list_files", "read_file", "write_file", "edit_file", "search_text", "use_skill"];
+const NATIVE: &[&str] = &[
+    "list_files",
+    "read_file",
+    "write_file",
+    "edit_file",
+    "search_text",
+    "use_skill",
+];
 
 /// What one registered agent-program run (Claude Code, Codex) may act for.
 pub struct McpSession {
@@ -72,8 +79,15 @@ impl Registry {
             let b: [u8; 32] = rand::thread_rng().gen();
             b.iter().map(|x| format!("{x:02x}")).collect()
         };
-        rt.mcp.sessions.lock().unwrap().insert(token.clone(), Arc::new(s));
-        Registration { rt: rt.clone(), token }
+        rt.mcp
+            .sessions
+            .lock()
+            .unwrap()
+            .insert(token.clone(), Arc::new(s));
+        Registration {
+            rt: rt.clone(),
+            token,
+        }
     }
 
     /// The socket path, starting the listener on first use.
@@ -87,7 +101,8 @@ impl Registry {
                     std::fs::create_dir_all(dir)?;
                 }
                 let _ = std::fs::remove_file(&path);
-                let listener = tokio::net::UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
+                let listener = tokio::net::UnixListener::bind(&path)
+                    .with_context(|| format!("binding {}", path.display()))?;
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
@@ -134,27 +149,37 @@ fn socket_path(home: &Path) -> PathBuf {
         }
         format!("{h:016x}")
     };
-    std::env::temp_dir().join(format!("kodokuru-{tag}")).join("mcp.sock")
+    std::env::temp_dir()
+        .join(format!("kodokuru-{tag}"))
+        .join("mcp.sock")
 }
 
 async fn serve(rt: Arc<Runtime>, stream: tokio::net::UnixStream) -> Result<()> {
     let (r, mut w) = stream.into_split();
     let mut lines = BufReader::new(r).lines();
     let first = lines.next_line().await?.context("no token")?;
-    let token = serde_json::from_str::<Value>(&first).ok().and_then(|v| v["token"].as_str().map(str::to_string)).unwrap_or(first);
+    let token = serde_json::from_str::<Value>(&first)
+        .ok()
+        .and_then(|v| v["token"].as_str().map(str::to_string))
+        .unwrap_or(first);
     let Some(session) = rt.mcp.sessions.lock().unwrap().get(token.trim()).cloned() else {
         anyhow::bail!("unknown or expired MCP token");
     };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let writer = tokio::spawn(async move {
         while let Some(line) = rx.recv().await {
-            if w.write_all(line.as_bytes()).await.is_err() || w.write_all(b"\n").await.is_err() || w.flush().await.is_err() {
+            if w.write_all(line.as_bytes()).await.is_err()
+                || w.write_all(b"\n").await.is_err()
+                || w.flush().await.is_err()
+            {
                 break;
             }
         }
     });
     while let Some(line) = lines.next_line().await? {
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
         if msg.get("id").is_none() || msg.get("method").is_none() {
             continue; // notifications and responses
         }
@@ -163,7 +188,9 @@ async fn serve(rt: Arc<Runtime>, stream: tokio::net::UnixStream) -> Result<()> {
             let id = msg["id"].clone();
             let reply = match handle(&s, &msg).await {
                 Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-                Err(e) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": format!("{e:#}")}}),
+                Err(e) => {
+                    json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": format!("{e:#}")}})
+                }
             };
             let _ = tx.send(reply.to_string());
         });
@@ -174,16 +201,30 @@ async fn serve(rt: Arc<Runtime>, stream: tokio::net::UnixStream) -> Result<()> {
 }
 
 fn tctx(s: &McpSession) -> ToolCtx {
-    ToolCtx { ws: s.ws.clone(), agent: s.agent.clone(), cancel: s.ctl.cancel.clone(), ctl: s.ctl.clone(), call_id: String::new(), read_only: false }
+    ToolCtx {
+        ws: s.ws.clone(),
+        agent: s.agent.clone(),
+        cancel: s.ctl.cancel.clone(),
+        ctl: s.ctl.clone(),
+        call_id: String::new(),
+        read_only: false,
+    }
 }
 
 /// The KodoKuru tools this agent gets in Claude Code.
-pub(crate) async fn tools_for(ctx: &ToolCtx, only: Option<&'static [&'static str]>) -> Vec<Arc<dyn Tool>> {
+pub(crate) async fn tools_for(
+    ctx: &ToolCtx,
+    only: Option<&'static [&'static str]>,
+) -> Vec<Arc<dyn Tool>> {
     tools_for_program(ctx, only, false).await
 }
 
 /// The KodoKuru tools an agent program gets (`all`: file tools included).
-pub(crate) async fn tools_for_program(ctx: &ToolCtx, only: Option<&'static [&'static str]>, all: bool) -> Vec<Arc<dyn Tool>> {
+pub(crate) async fn tools_for_program(
+    ctx: &ToolCtx,
+    only: Option<&'static [&'static str]>,
+    all: bool,
+) -> Vec<Arc<dyn Tool>> {
     let groups: BTreeSet<String> = if ctx.agent.is_main() {
         tools::GROUPS.iter().map(|(g, _)| g.to_string()).collect()
     } else {
@@ -195,7 +236,11 @@ pub(crate) async fn tools_for_program(ctx: &ToolCtx, only: Option<&'static [&'st
         }
         g
     };
-    tools::available(ctx, &groups, only).await.into_iter().filter(|t| all || !NATIVE.contains(&t.name())).collect()
+    tools::available(ctx, &groups, only)
+        .await
+        .into_iter()
+        .filter(|t| all || !NATIVE.contains(&t.name()))
+        .collect()
 }
 
 async fn handle(s: &McpSession, msg: &Value) -> Result<Value> {
@@ -217,7 +262,7 @@ async fn handle(s: &McpSession, msg: &Value) -> Result<Value> {
                 .collect();
             // The permission gate is Claude Code's (--permission-prompt-tool).
             if !s.all_tools {
-            list.push(json!({
+                list.push(json!({
                 "name": PERMISSION_TOOL,
                 "description": "Internal: KodoKuru's permission gate for Claude Code's built-in tools. Not for direct use.",
                 "inputSchema": {"type": "object", "properties": {"tool_name": {"type": "string"}, "input": {"type": "object"}, "tool_use_id": {"type": "string"}}, "required": ["tool_name"]},
@@ -227,14 +272,21 @@ async fn handle(s: &McpSession, msg: &Value) -> Result<Value> {
         }
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or("").to_string();
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             if name == PERMISSION_TOOL {
                 let decision = permission(s, &args).await;
                 return Ok(json!({"content": [{"type": "text", "text": decision.to_string()}]}));
             }
             let ctx = tctx(s);
             let tools = tools_for_program(&ctx, s.only, s.all_tools).await;
-            let call = ToolCall { id: format!("mcp-{}", short_id("c")), name: name.clone(), arguments: args.to_string() };
+            let call = ToolCall {
+                id: format!("mcp-{}", short_id("c")),
+                name: name.clone(),
+                arguments: args.to_string(),
+            };
             let (text, is_error) = match agent::execute_tool(&s.ws, &ctx, &tools, &call).await {
                 Ok(r) => r,
                 Err(Abort::Exit(_)) => ("The run was stopped.".to_string(), true),
@@ -251,7 +303,9 @@ async fn handle(s: &McpSession, msg: &Value) -> Result<Value> {
 /// Paths Claude Code's own file tools may change.
 fn writable_path(p: &str) -> bool {
     let p = Path::new(p);
-    if p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+    if p.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
         return false;
     }
     p.starts_with("/workspace") || p.starts_with("/outputs")
@@ -268,12 +322,16 @@ async fn permission(s: &McpSession, args: &Value) -> Value {
         Err(e) => return deny(format!("KodoKuru could not check permissions: {e:#}")),
     };
     match tool {
-        "Read" | "Glob" | "Grep" | "LS" | "ToolSearch" | "Skill" | "WebSearch" | "Task" | "Agent" => allow(),
+        "Read" | "Glob" | "Grep" | "LS" | "ToolSearch" | "Skill" | "WebSearch" | "Task"
+        | "Agent" => allow(),
         "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
             if let Some(why) = restriction {
                 return deny(format!("Changing files is not allowed {why}."));
             }
-            let path = input["file_path"].as_str().or(input["notebook_path"].as_str()).unwrap_or("");
+            let path = input["file_path"]
+                .as_str()
+                .or(input["notebook_path"].as_str())
+                .unwrap_or("");
             if !writable_path(path) {
                 return deny(format!("KodoKuru only allows changes under /workspace and /outputs (not `{path}`); /inputs is read-only."));
             }
@@ -284,10 +342,31 @@ async fn permission(s: &McpSession, args: &Value) -> Value {
                 return allow();
             }
             let url = input["url"].as_str().unwrap_or("").to_string();
-            let call = ToolCall { id: format!("mcp-{}", short_id("c")), name: "WebFetch".into(), arguments: input.to_string() };
-            match s.ws.request_approval(&s.agent.id, &call, format!("Fetch a web page: {url}"), false, &s.ctl.cancel).await {
+            let call = ToolCall {
+                id: format!("mcp-{}", short_id("c")),
+                name: "WebFetch".into(),
+                arguments: input.to_string(),
+            };
+            match s
+                .ws
+                .request_approval(
+                    &s.agent.id,
+                    &call,
+                    format!("Fetch a web page: {url}"),
+                    false,
+                    &s.ctl.cancel,
+                )
+                .await
+            {
                 Ok(a) if a.approved => allow(),
-                Ok(a) => deny(format!("The user declined fetching {url}.{}", if a.note.is_empty() { String::new() } else { format!(" Note: {}", a.note) })),
+                Ok(a) => deny(format!(
+                    "The user declined fetching {url}.{}",
+                    if a.note.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" Note: {}", a.note)
+                    }
+                )),
                 Err(_) => deny("The run was stopped.".into()),
             }
         }

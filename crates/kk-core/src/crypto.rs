@@ -43,7 +43,12 @@ mod tests {
         let p = provider();
         let first = format!("{:?}", p.kx_groups[0].name());
         assert_eq!(first, PQ_GROUP, "post-quantum hybrid must be offered first");
-        assert!(p.kx_groups.iter().any(|g| format!("{:?}", g.name()) == "X25519"), "classical fallback kept");
+        assert!(
+            p.kx_groups
+                .iter()
+                .any(|g| format!("{:?}", g.name()) == "X25519"),
+            "classical fallback kept"
+        );
         install();
         install();
         assert!(rustls::crypto::CryptoProvider::get_default().is_some());

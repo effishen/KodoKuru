@@ -26,7 +26,13 @@ exec setpriv --reuid="$U" --regid="$G" --init-groups --no-new-privs env HOME="$H
 
 /// Arguments for `bash` that run `command` confined (see module docs).
 /// `run_as`: uid/gid to drop to; `None` = whoever runs the script.
-pub fn confined_args(command: &str, workdir: &str, read_only: &[&str], timeout_secs: u64, run_as: Option<(u32, u32)>) -> Vec<String> {
+pub fn confined_args(
+    command: &str,
+    workdir: &str,
+    read_only: &[&str],
+    timeout_secs: u64,
+    run_as: Option<(u32, u32)>,
+) -> Vec<String> {
     let who = match run_as {
         Some((u, g)) => format!("U={u}; G={g}; H=/tmp"),
         None => "U=$(id -u); G=$(id -g); H=$HOME".to_string(),
@@ -36,7 +42,14 @@ pub fn confined_args(command: &str, workdir: &str, read_only: &[&str], timeout_s
 if [ "$(id -u)" = 0 ]; then S=""; else S="sudo -n"; fi
 exec $S unshare --mount --propagation private -- /bin/sh -c '{INNER}' kk "$U" "$G" "$H" "$@""#
     );
-    let mut v = vec!["-c".to_string(), outer, "kk".to_string(), workdir.to_string(), timeout_secs.to_string(), command.to_string()];
+    let mut v = vec![
+        "-c".to_string(),
+        outer,
+        "kk".to_string(),
+        workdir.to_string(),
+        timeout_secs.to_string(),
+        command.to_string(),
+    ];
     v.extend(read_only.iter().map(|s| s.to_string()));
     v
 }
@@ -56,37 +69,68 @@ mod tests {
     #[test]
     fn workspace_is_read_only_and_confinement_cannot_be_undone() {
         let root = unsafe { libc::geteuid() } == 0;
-        let user = std::process::Command::new("id").args(["-u", "claude"]).output().ok().filter(|o| o.status.success());
+        let user = std::process::Command::new("id")
+            .args(["-u", "claude"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success());
         let (Some(user), true) = (user, root) else {
             eprintln!("skipped: needs root and a 'claude' user");
             return;
         };
-        let uid: u32 = String::from_utf8_lossy(&user.stdout).trim().parse().unwrap();
-        let gid: u32 = String::from_utf8_lossy(&std::process::Command::new("id").args(["-g", "claude"]).output().unwrap().stdout)
+        let uid: u32 = String::from_utf8_lossy(&user.stdout)
             .trim()
             .parse()
             .unwrap();
+        let gid: u32 = String::from_utf8_lossy(
+            &std::process::Command::new("id")
+                .args(["-g", "claude"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .trim()
+        .parse()
+        .unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let ws = tmp.path().join("workspace");
         std::fs::create_dir_all(ws.join("src")).unwrap();
         std::fs::write(ws.join("src/a.txt"), "original").unwrap();
         // Let the user reach the folder at all.
         for p in [tmp.path(), ws.as_path(), &ws.join("src")] {
-            std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o777)).unwrap();
+            std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o777))
+                .unwrap();
         }
-        std::fs::set_permissions(ws.join("src/a.txt"), std::os::unix::fs::PermissionsExt::from_mode(0o666)).unwrap();
+        std::fs::set_permissions(
+            ws.join("src/a.txt"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o666),
+        )
+        .unwrap();
         let ws_s = ws.to_string_lossy().to_string();
         let run = |cmd: &str| {
             let o = std::process::Command::new("bash")
-                .args(confined_args(cmd, &format!("{ws_s}/src"), &[&ws_s], 20, Some((uid, gid))))
+                .args(confined_args(
+                    cmd,
+                    &format!("{ws_s}/src"),
+                    &[&ws_s],
+                    20,
+                    Some((uid, gid)),
+                ))
                 .output()
                 .unwrap();
-            (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr))
+            (
+                o.status.code(),
+                String::from_utf8_lossy(&o.stdout).to_string()
+                    + &String::from_utf8_lossy(&o.stderr),
+            )
         };
         // Reading works, from the requested folder.
         let (code, out) = run("pwd; cat a.txt; id -u");
         assert_eq!(code, Some(0), "{out}");
-        assert!(out.contains("/src") && out.contains("original") && out.contains(&uid.to_string()), "{out}");
+        assert!(
+            out.contains("/src") && out.contains("original") && out.contains(&uid.to_string()),
+            "{out}"
+        );
         // Writing to the workspace fails, even though the files are 0666/0777.
         let (code, out) = run("echo changed > a.txt");
         assert_ne!(code, Some(0));
@@ -100,7 +144,10 @@ mod tests {
         let (code, out) = run("echo ok > /tmp/kk-confine-test-$$ && cat /tmp/kk-confine-test-$$ && rm /tmp/kk-confine-test-$$");
         assert_eq!(code, Some(0), "{out}");
         // Nothing changed, and the host's own view is still writable.
-        assert_eq!(std::fs::read_to_string(ws.join("src/a.txt")).unwrap(), "original");
+        assert_eq!(
+            std::fs::read_to_string(ws.join("src/a.txt")).unwrap(),
+            "original"
+        );
         assert!(!ws.join("src/new.txt").exists());
         std::fs::write(ws.join("src/a.txt"), "host can still write").unwrap();
     }

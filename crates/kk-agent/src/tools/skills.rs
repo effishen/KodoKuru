@@ -9,7 +9,11 @@ use std::sync::Arc;
 use super::{s, str_list, Tool, ToolCtx, GROUPS};
 
 pub fn tools() -> Vec<Arc<dyn Tool>> {
-    vec![Arc::new(UseSkill), Arc::new(SaveSkill), Arc::new(ListEngines)]
+    vec![
+        Arc::new(UseSkill),
+        Arc::new(SaveSkill),
+        Arc::new(ListEngines),
+    ]
 }
 
 /// Skills this agent loaded since its last compaction (their text is still
@@ -55,15 +59,30 @@ impl Tool for UseSkill {
     async fn run(&self, ctx: &ToolCtx, a: Value) -> Result<String> {
         let name = s(&a, "name")?.trim();
         let skill = ctx.ws.find_skill(name)?.with_context(|| {
-            let names: Vec<String> = ctx.ws.skills().unwrap_or_default().into_iter().map(|s| s.name).collect();
+            let names: Vec<String> = ctx
+                .ws
+                .skills()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|s| s.name)
+                .collect();
             format!("no skill {name:?}; available: {}", names.join(", "))
         })?;
         let already = loaded_in_context(ctx)?.contains(&skill.name);
-        ctx.ws.emit(Some(&ctx.agent.id), EventKind::SkillLoaded { skill: skill.name.clone() })?;
+        ctx.ws.emit(
+            Some(&ctx.agent.id),
+            EventKind::SkillLoaded {
+                skill: skill.name.clone(),
+            },
+        )?;
         if already {
             return Ok(format!("Skill `{}` is already loaded earlier in this conversation; follow those instructions.", skill.name));
         }
-        let mut out = format!("Skill `{}` loaded. Follow these instructions for this task.\n\n{}", skill.name, skill.body.trim());
+        let mut out = format!(
+            "Skill `{}` loaded. Follow these instructions for this task.\n\n{}",
+            skill.name,
+            skill.body.trim()
+        );
         if !skill.tools.is_empty() {
             out.push_str(&format!("\n\n(Tools unlocked: {})", skill.tools.join(", ")));
         }
@@ -164,18 +183,45 @@ impl Tool for ListEngines {
         }
         let mut out = Vec::new();
         for e in &engines.engines {
-            let h = health.iter().find(|h| h.id == e.id).map(|h| h.status.as_str()).unwrap_or("unknown");
-            let ctx_size = e.limits(health.iter().find(|h| h.id == e.id).and_then(|h| h.backend_context)).context_window;
-            let allowed = if settings.engine_allowed(e) { "" } else { " [NOT allowed in this workspace]" };
-            let default = if engines.default_chat == e.id { " (default chat)" } else { "" };
+            let h = health
+                .iter()
+                .find(|h| h.id == e.id)
+                .map(|h| h.status.as_str())
+                .unwrap_or("unknown");
+            let ctx_size = e
+                .limits(
+                    health
+                        .iter()
+                        .find(|h| h.id == e.id)
+                        .and_then(|h| h.backend_context),
+                )
+                .context_window;
+            let allowed = if settings.engine_allowed(e) {
+                ""
+            } else {
+                " [NOT allowed in this workspace]"
+            };
+            let default = if engines.default_chat == e.id {
+                " (default chat)"
+            } else {
+                ""
+            };
             out.push(format!(
                 "- {}{default}: kind={} model={} cost={} status={h}{}{allowed}\n  {}",
                 e.id,
                 e.kind.as_str(),
                 if e.model.is_empty() { "-" } else { &e.model },
                 e.cost,
-                if e.kind == EngineKind::Chat { format!(" context={ctx_size}") } else { String::new() },
-                if e.notes.is_empty() { "(no notes)" } else { &e.notes }
+                if e.kind == EngineKind::Chat {
+                    format!(" context={ctx_size}")
+                } else {
+                    String::new()
+                },
+                if e.notes.is_empty() {
+                    "(no notes)"
+                } else {
+                    &e.notes
+                }
             ));
         }
         Ok(out.join("\n"))

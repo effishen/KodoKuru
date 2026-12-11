@@ -1,10 +1,10 @@
 //! HTTP(S) server: login/unlock, the JSON API, the live WebSocket and the
 //! embedded web UI.
 
+pub mod activity;
 mod api;
 pub mod auth;
 mod files;
-pub mod activity;
 pub mod tls;
 
 use anyhow::Result;
@@ -15,8 +15,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::Router;
 use kk_agent::Runtime;
-use std::net::SocketAddr;
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 pub use auth::Sessions;
@@ -79,8 +79,15 @@ pub fn router(state: AppState) -> Router {
         .route("/workspaces/{id}/inspector", get(inspector))
         .route("/workspaces/{id}/diagnostics", get(diagnostics))
         .route("/workspaces/{id}/ledger", get(get_ledger).post(put_ledger))
-        .route("/workspaces/{id}/checkpoints", get(list_checkpoints).post(create_checkpoint))
+        .route(
+            "/workspaces/{id}/checkpoints",
+            get(list_checkpoints).post(create_checkpoint),
+        )
         .route("/workspaces/{id}/checkpoints/{cp}/rewind", post(rewind))
+        .route(
+            "/workspaces/{id}/messages/{seq}/rewind",
+            post(rewind_message),
+        )
         .route("/skills/{name}/history", get(skill_history))
         .route("/skills/{name}", put(put_skill).delete(delete_skill))
         .route("/evals", get(list_evals))
@@ -97,7 +104,10 @@ pub fn router(state: AppState) -> Router {
         .route("/workspaces/{id}/messages", post(post_message))
         .route("/workspaces/{id}/stop", post(stop_agent))
         .route("/workspaces/{id}/skills", get(workspace_skills))
-        .route("/workspaces/{id}/skills/{name}/{action}", post(workspace_skill_action))
+        .route(
+            "/workspaces/{id}/skills/{name}/{action}",
+            post(workspace_skill_action),
+        )
         .route("/workspaces/{id}/approvals/{apid}", post(resolve_approval))
         .route("/workspaces/{id}/files", get(files::get_files))
         .route("/workspaces/{id}/files/op", post(files::file_op))
@@ -109,7 +119,10 @@ pub fn router(state: AppState) -> Router {
         .route("/workspaces/{id}/download", get(files::download))
         .route("/workspaces/{id}/state", get(get_world_state))
         .route("/workspaces/{id}/envs/{name}/{action}", post(env_action))
-        .route("/workspaces/{id}/prepare-migration", post(prepare_migration))
+        .route(
+            "/workspaces/{id}/prepare-migration",
+            post(prepare_migration),
+        )
         .route("/ws", get(ws_handler));
     Router::new()
         .nest("/api", api)
@@ -132,18 +145,34 @@ async fn static_handler(uri: Uri) -> Response {
     let (file, name) = match Assets::get(path) {
         Some(f) => (f, path.to_string()),
         // Single-page app: unknown routes get index.html.
-        None if !path.starts_with("api/") && !path.contains('.') => match Assets::get("index.html") {
+        None if !path.starts_with("api/") && !path.contains('.') => match Assets::get("index.html")
+        {
             Some(f) => (f, "index.html".into()),
             None => return StatusCode::NOT_FOUND.into_response(),
         },
         None => return StatusCode::NOT_FOUND.into_response(),
     };
     let mime = mime_guess::from_path(&name).first_or_octet_stream();
-    let cache = if name.starts_with("assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
-    ([(header::CONTENT_TYPE, mime.as_ref().to_string()), (header::CACHE_CONTROL, cache.to_string())], file.data).into_response()
+    let cache = if name.starts_with("assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    (
+        [
+            (header::CONTENT_TYPE, mime.as_ref().to_string()),
+            (header::CACHE_CONTROL, cache.to_string()),
+        ],
+        file.data,
+    )
+        .into_response()
 }
 
-async fn ws_handler(State(st): State<AppState>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+async fn ws_handler(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
     let Some((token, uid)) = st.sessions.check(&headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
@@ -162,7 +191,12 @@ async fn ws_handler(State(st): State<AppState>, headers: HeaderMap, ws: WebSocke
 /// members get their own workspaces' messages and the global ones that
 /// aren't admin business. The role is looked up per message, so a change
 /// applies at once.
-async fn visible(st: &AppState, uid: &str, owners: &mut HashMap<String, String>, m: &kk_agent::LiveMsg) -> Option<serde_json::Value> {
+async fn visible(
+    st: &AppState,
+    uid: &str,
+    owners: &mut HashMap<String, String>,
+    m: &kk_agent::LiveMsg,
+) -> Option<serde_json::Value> {
     let user = st.rt.user(uid)?;
     let mut v = serde_json::to_value(m).ok()?;
     if user.is_admin() {
@@ -171,7 +205,12 @@ async fn visible(st: &AppState, uid: &str, owners: &mut HashMap<String, String>,
     match &m.workspace_id {
         Some(id) => {
             if !owners.contains_key(id) {
-                let owner = st.rt.workspace(id).await.map(|w| w.owner()).unwrap_or_default();
+                let owner = st
+                    .rt
+                    .workspace(id)
+                    .await
+                    .map(|w| w.owner())
+                    .unwrap_or_default();
                 owners.insert(id.clone(), owner);
             }
             (owners[id] == uid).then_some(v)
@@ -179,7 +218,15 @@ async fn visible(st: &AppState, uid: &str, owners: &mut HashMap<String, String>,
         None => match &m.body {
             kk_agent::Live::Eval { .. } => None,
             kk_agent::Live::EngineHealth { health } => {
-                let shared: Vec<String> = st.rt.engines().await.engines.into_iter().filter(|e| e.shared).map(|e| e.id).collect();
+                let shared: Vec<String> = st
+                    .rt
+                    .engines()
+                    .await
+                    .engines
+                    .into_iter()
+                    .filter(|e| e.shared)
+                    .map(|e| e.id)
+                    .collect();
                 let h: Vec<_> = health.iter().filter(|h| shared.contains(&h.id)).collect();
                 v["health"] = serde_json::to_value(h).ok()?;
                 Some(v)
@@ -195,11 +242,24 @@ async fn live(mut socket: WebSocket, st: AppState, token: String, uid: String) {
     let is_admin = st.rt.user(&uid).is_some_and(|u| u.is_admin());
     let mut health = st.rt.health().await;
     if !is_admin {
-        let shared: Vec<String> = st.rt.engines().await.engines.into_iter().filter(|e| e.shared).map(|e| e.id).collect();
+        let shared: Vec<String> = st
+            .rt
+            .engines()
+            .await
+            .engines
+            .into_iter()
+            .filter(|e| e.shared)
+            .map(|e| e.id)
+            .collect();
         health.retain(|h| shared.contains(&h.id));
     }
-    let hello = serde_json::json!({"live": "hello", "locked": st.rt.is_locked().await, "health": health});
-    if socket.send(Message::Text(hello.to_string().into())).await.is_err() {
+    let hello =
+        serde_json::json!({"live": "hello", "locked": st.rt.is_locked().await, "health": health});
+    if socket
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .is_err()
+    {
         return;
     }
     loop {
@@ -229,7 +289,12 @@ async fn live(mut socket: WebSocket, st: AppState, token: String, uid: String) {
 /// Serve until SIGINT/SIGTERM, then stop agent runs so they resume next time.
 pub async fn serve(rt: Arc<Runtime>, opts: ServeOpts) -> Result<()> {
     let sessions = Arc::new(Sessions::new(opts.setup_code));
-    let state = AppState { rt: rt.clone(), sessions, tls: opts.tls, evals: Default::default() };
+    let state = AppState {
+        rt: rt.clone(),
+        sessions,
+        tls: opts.tls,
+        evals: Default::default(),
+    };
     activity::spawn_writer(rt.clone(), state.evals.clone());
     let app = router(state).into_make_service();
     let handle = axum_server::Handle::new();
@@ -237,7 +302,9 @@ pub async fn serve(rt: Arc<Runtime>, opts: ServeOpts) -> Result<()> {
     let rt2 = rt.clone();
     tokio::spawn(async move {
         shutdown_signal().await;
-        tracing::info!("shutting down: pausing agent runs (they resume on next start) and stopping VMs");
+        tracing::info!(
+            "shutting down: pausing agent runs (they resume on next start) and stopping VMs"
+        );
         rt2.shutdown().await;
         h2.graceful_shutdown(Some(std::time::Duration::from_secs(5)));
     });
@@ -253,7 +320,10 @@ pub async fn serve(rt: Arc<Runtime>, opts: ServeOpts) -> Result<()> {
             .serve(app)
             .await?;
     } else {
-        axum_server::bind(opts.addr).handle(handle).serve(app).await?;
+        axum_server::bind(opts.addr)
+            .handle(handle)
+            .serve(app)
+            .await?;
     }
     Ok(())
 }
@@ -264,7 +334,8 @@ async fn shutdown_signal() {
     };
     #[cfg(unix)]
     let term = async {
-        if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
             s.recv().await;
         }
     };

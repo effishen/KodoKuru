@@ -25,7 +25,10 @@ use tokio::process::Command;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use crate::{host::run_process, host::run_process_with, parse_gib, EnvContext, EnvStatus, Environment, ExecOutput, OutputOpts};
+use crate::{
+    host::run_process, host::run_process_with, parse_gib, EnvContext, EnvStatus, Environment,
+    ExecOutput, OutputOpts,
+};
 
 /// Lima release installed automatically when none is found.
 pub const LIMA_VERSION: &str = "2.2.1";
@@ -51,9 +54,19 @@ pub fn managed_dir(cache: &Path) -> PathBuf {
 
 impl LimaEnv {
     pub fn new(recipe: EnvRecipe, ctx: EnvContext) -> Self {
-        let short: String = ctx.workspace_id.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
+        let short: String = ctx
+            .workspace_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(8)
+            .collect();
         let instance = format!("kk-{short}-{}", recipe.name.replace('_', "-"));
-        Self { recipe, ctx, instance, busy: Mutex::new(()) }
+        Self {
+            recipe,
+            ctx,
+            instance,
+            busy: Mutex::new(()),
+        }
     }
 
     fn limactl(&self) -> Result<PathBuf> {
@@ -106,7 +119,12 @@ impl LimaEnv {
         run_process(c, timeout, &CancellationToken::new()).await
     }
 
-    async fn run_logged(&self, mut c: Command, progress: &(dyn Fn(String) + Send + Sync), timeout: Duration) -> Result<()> {
+    async fn run_logged(
+        &self,
+        mut c: Command,
+        progress: &(dyn Fn(String) + Send + Sync),
+        timeout: Duration,
+    ) -> Result<()> {
         c.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -156,7 +174,9 @@ impl LimaEnv {
     }
 
     async fn instance_status(&self) -> Result<Option<String>> {
-        let o = self.simple(&["list", "--json"], Duration::from_secs(30)).await?;
+        let o = self
+            .simple(&["list", "--json"], Duration::from_secs(30))
+            .await?;
         if o.exit_code != Some(0) {
             bail!("limactl list failed: {}", o.stderr.trim());
         }
@@ -203,7 +223,9 @@ impl LimaEnv {
                     std::os::unix::fs::symlink(&target, &link)?;
                 }
                 LocalDir::Skip(why) => {
-                    progress(format!("local_dirs: leaving {d} in the shared folder: {why}"));
+                    progress(format!(
+                        "local_dirs: leaving {d} in the shared folder: {why}"
+                    ));
                     continue;
                 }
             }
@@ -217,9 +239,23 @@ impl LimaEnv {
             "sudo mkdir -p {all} && sudo chown \"$(id -u):$(id -g)\" {all}",
             all = quoted.join(" ")
         );
-        let o = self.exec(&script, "", Duration::from_secs(60), &CancellationToken::new()).await?;
-        anyhow::ensure!(o.exit_code == Some(0), "preparing local_dirs failed:\n{}", o.render());
-        progress(format!("local_dirs on the VM disk: {}", self.recipe.local_dirs.join(", ")));
+        let o = self
+            .exec(
+                &script,
+                "",
+                Duration::from_secs(60),
+                &CancellationToken::new(),
+            )
+            .await?;
+        anyhow::ensure!(
+            o.exit_code == Some(0),
+            "preparing local_dirs failed:\n{}",
+            o.render()
+        );
+        progress(format!(
+            "local_dirs on the VM disk: {}",
+            self.recipe.local_dirs.join(", ")
+        ));
         Ok(())
     }
 
@@ -244,7 +280,11 @@ impl LimaEnv {
         );
         let o = self.raw_exec(&script, Duration::from_secs(60)).await?;
         if o.exit_code != Some(0) {
-            bail!("could not enforce network isolation in VM {}, so it will not be used:\n{}", self.recipe.name, o.render());
+            bail!(
+                "could not enforce network isolation in VM {}, so it will not be used:\n{}",
+                self.recipe.name,
+                o.render()
+            );
         }
         Ok(())
     }
@@ -252,23 +292,37 @@ impl LimaEnv {
     /// Run a script in the VM as the VM user, unconfined (harness use only).
     async fn raw_exec(&self, script: &str, timeout: Duration) -> Result<ExecOutput> {
         let mut c = self.cmd()?;
-        c.args(["shell", "--workdir", "/", &self.instance, "--", "bash", "-c", script]);
+        c.args([
+            "shell",
+            "--workdir",
+            "/",
+            &self.instance,
+            "--",
+            "bash",
+            "-c",
+            script,
+        ]);
         run_process(c, timeout, &CancellationToken::new()).await
     }
 
     /// Whether the egress lock is in place right now.
     pub async fn network_locked(&self) -> bool {
-        self.raw_exec("sudo -n nft list chain inet kodokuru output 2>/dev/null | grep -q 'policy drop'", Duration::from_secs(30))
-            .await
-            .map(|o| o.exit_code == Some(0))
-            .unwrap_or(false)
+        self.raw_exec(
+            "sudo -n nft list chain inet kodokuru output 2>/dev/null | grep -q 'policy drop'",
+            Duration::from_secs(30),
+        )
+        .await
+        .map(|o| o.exit_code == Some(0))
+        .unwrap_or(false)
     }
 
     /// Re-point the shared folders at the workspace's current location (it
     /// may have been moved or copied from another machine).
     async fn repoint(&self, progress: &(dyn Fn(String) + Send + Sync)) -> Result<()> {
         let mut c = self.cmd()?;
-        c.args(["edit", "--tty=false", "--set"]).arg(self.mount_expr()).arg(&self.instance);
+        c.args(["edit", "--tty=false", "--set"])
+            .arg(self.mount_expr())
+            .arg(&self.instance);
         self.run_logged(c, progress, Duration::from_secs(120)).await
     }
 
@@ -282,17 +336,27 @@ impl LimaEnv {
             .arg(format!("--memory={mem}"))
             .arg(format!("--disk={disk}"));
         // limactl takes a single --set yq expression; chain edits with `|`.
-        let mut expr = format!("{} | .containerd.system = false | .containerd.user = false", self.mount_expr());
+        let mut expr = format!(
+            "{} | .containerd.system = false | .containerd.user = false",
+            self.mount_expr()
+        );
         if !self.recipe.provision.trim().is_empty() {
-            let script = format!("#!/bin/bash\nset -eux -o pipefail\n{}", self.recipe.provision);
+            let script = format!(
+                "#!/bin/bash\nset -eux -o pipefail\n{}",
+                self.recipe.provision
+            );
             expr.push_str(&format!(
                 " | .provision += [{{\"mode\": \"system\", \"script\": {}}}]",
                 serde_json::to_string(&script)?
             ));
         }
         c.arg("--set").arg(expr).arg(&self.recipe.image);
-        progress(format!("creating VM {} from {}", self.instance, self.recipe.image));
-        self.run_logged(c, progress, Duration::from_secs(30 * 60)).await
+        progress(format!(
+            "creating VM {} from {}",
+            self.instance, self.recipe.image
+        ));
+        self.run_logged(c, progress, Duration::from_secs(30 * 60))
+            .await
     }
 }
 
@@ -316,8 +380,12 @@ impl Environment for LimaEnv {
             Ok(None) => EnvStatus::Absent,
             Ok(Some(s)) if s == "Running" => EnvStatus::Running,
             Ok(Some(s)) if s == "Stopped" => EnvStatus::Stopped,
-            Ok(Some(s)) => EnvStatus::Broken { message: format!("Lima reports {s}") },
-            Err(e) => EnvStatus::Broken { message: format!("{e:#}") },
+            Ok(Some(s)) => EnvStatus::Broken {
+                message: format!("Lima reports {s}"),
+            },
+            Err(e) => EnvStatus::Broken {
+                message: format!("{e:#}"),
+            },
         }
     }
 
@@ -331,48 +399,84 @@ impl Environment for LimaEnv {
         let mut c = self.cmd()?;
         c.args(["start", "--tty=false", &self.instance]);
         progress(format!("starting VM {}", self.instance));
-        self.run_logged(c, progress, Duration::from_secs(30 * 60)).await?;
+        self.run_logged(c, progress, Duration::from_secs(30 * 60))
+            .await?;
         self.apply_network_policy(progress).await?;
         self.setup_local_dirs(progress).await
     }
-
 
     async fn stop(&self) -> Result<()> {
         let _g = self.busy.lock().await;
         if self.instance_status().await?.as_deref() != Some("Running") {
             return Ok(());
         }
-        let o = self.simple(&["stop", &self.instance], Duration::from_secs(120)).await?;
+        let o = self
+            .simple(&["stop", &self.instance], Duration::from_secs(120))
+            .await?;
         if o.exit_code == Some(0) {
             return Ok(());
         }
         // A guest that ignores the shutdown request: power it off.
-        let f = self.simple(&["stop", "--force", &self.instance], Duration::from_secs(60)).await?;
+        let f = self
+            .simple(
+                &["stop", "--force", &self.instance],
+                Duration::from_secs(60),
+            )
+            .await?;
         if f.exit_code != Some(0) {
-            bail!("limactl stop failed: {} / {}", o.stderr.trim(), f.stderr.trim());
+            bail!(
+                "limactl stop failed: {} / {}",
+                o.stderr.trim(),
+                f.stderr.trim()
+            );
         }
         Ok(())
     }
 
     async fn destroy(&self) -> Result<()> {
         let _g = self.busy.lock().await;
-        let o = self.simple(&["delete", "--force", &self.instance], Duration::from_secs(180)).await?;
-        if o.exit_code != Some(0) && !o.stderr.contains("not found") && !o.stderr.contains("not exist") {
+        let o = self
+            .simple(
+                &["delete", "--force", &self.instance],
+                Duration::from_secs(180),
+            )
+            .await?;
+        if o.exit_code != Some(0)
+            && !o.stderr.contains("not found")
+            && !o.stderr.contains("not exist")
+        {
             bail!("limactl delete failed: {}", o.stderr.trim());
         }
         Ok(())
     }
 
-    async fn exec_with(&self, command: &str, cwd: &str, timeout: Duration, cancel: &CancellationToken, out: &OutputOpts) -> Result<ExecOutput> {
+    async fn exec_with(
+        &self,
+        command: &str,
+        cwd: &str,
+        timeout: Duration,
+        cancel: &CancellationToken,
+        out: &OutputOpts,
+    ) -> Result<ExecOutput> {
         if self.instance_status().await?.as_deref() != Some("Running") {
             bail!(
                 "environment {:?} is not running; start it with env_start first",
                 self.recipe.name
             );
         }
-        let cwd = cwd.trim().trim_start_matches("/workspace").trim_matches('/');
-        anyhow::ensure!(!cwd.split('/').any(|c| c == ".."), "cwd may not contain '..'");
-        let workdir = if cwd.is_empty() { "/workspace".to_string() } else { format!("/workspace/{cwd}") };
+        let cwd = cwd
+            .trim()
+            .trim_start_matches("/workspace")
+            .trim_matches('/');
+        anyhow::ensure!(
+            !cwd.split('/').any(|c| c == ".."),
+            "cwd may not contain '..'"
+        );
+        let workdir = if cwd.is_empty() {
+            "/workspace".to_string()
+        } else {
+            format!("/workspace/{cwd}")
+        };
         let secs = timeout.as_secs().max(1);
         if !self.recipe.network && !self.network_locked().await {
             // The rules vanish when the VM reboots outside KodoKuru: re-apply.
@@ -384,10 +488,23 @@ impl Environment for LimaEnv {
             // Kernel-enforced: no privilege gain (sudo can't lift the network
             // lock or the read-only mounts), and for read-only calls
             // /workspace and /inputs read-only in a private mount namespace.
-            let ro: &[&str] = if out.read_only { &["/workspace", "/inputs"] } else { &[] };
-            c.arg("bash").args(crate::confine::confined_args(command, &workdir, ro, secs, None));
+            let ro: &[&str] = if out.read_only {
+                &["/workspace", "/inputs"]
+            } else {
+                &[]
+            };
+            c.arg("bash").args(crate::confine::confined_args(
+                command, &workdir, ro, secs, None,
+            ));
         } else {
-            c.args(["timeout", "--kill-after=5", &secs.to_string(), "bash", "-lc", command]);
+            c.args([
+                "timeout",
+                "--kill-after=5",
+                &secs.to_string(),
+                "bash",
+                "-lc",
+                command,
+            ]);
         }
         // Outer timeout is a safety net in case the guest hangs.
         run_process_with(c, timeout + Duration::from_secs(15), cancel, out).await
@@ -434,7 +551,9 @@ fn plan_local_dir(link: &Path, target: &Path) -> Result<LocalDir> {
             if std::fs::read_dir(link)?.next().is_none() {
                 Ok(LocalDir::Create)
             } else {
-                Ok(LocalDir::Skip("it already has files (delete it to move it onto the VM disk)".into()))
+                Ok(LocalDir::Skip(
+                    "it already has files (delete it to move it onto the VM disk)".into(),
+                ))
             }
         }
         Ok(_) => Ok(LocalDir::Skip("it is a file".into())),
@@ -443,7 +562,10 @@ fn plan_local_dir(link: &Path, target: &Path) -> Result<LocalDir> {
 
 /// Download and install the pinned Lima release into the cache, verifying
 /// the official SHA256SUMS. Returns the install directory.
-pub async fn install_managed(cache: &Path, progress: &(dyn Fn(String) + Send + Sync)) -> Result<PathBuf> {
+pub async fn install_managed(
+    cache: &Path,
+    progress: &(dyn Fn(String) + Send + Sync),
+) -> Result<PathBuf> {
     use sha2::{Digest, Sha256};
     let arch = match std::env::consts::ARCH {
         "x86_64" => "x86_64",
@@ -458,9 +580,17 @@ pub async fn install_managed(cache: &Path, progress: &(dyn Fn(String) + Send + S
     let asset = format!("lima-{LIMA_VERSION}-{os}-{arch}.tar.gz");
     let base = format!("https://github.com/lima-vm/lima/releases/download/v{LIMA_VERSION}");
     kk_core::crypto::install();
-    let http = reqwest::Client::builder().timeout(Duration::from_secs(600)).build()?;
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(600))
+        .build()?;
     progress(format!("downloading {base}/SHA256SUMS"));
-    let sums = http.get(format!("{base}/SHA256SUMS")).send().await?.error_for_status()?.text().await?;
+    let sums = http
+        .get(format!("{base}/SHA256SUMS"))
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
     let expected = sums
         .lines()
         .find_map(|l| {
@@ -471,7 +601,13 @@ pub async fn install_managed(cache: &Path, progress: &(dyn Fn(String) + Send + S
         })
         .with_context(|| format!("{asset} not listed in SHA256SUMS"))?;
     progress(format!("downloading {asset}"));
-    let bytes = http.get(format!("{base}/{asset}")).send().await?.error_for_status()?.bytes().await?;
+    let bytes = http
+        .get(format!("{base}/{asset}"))
+        .send()
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
     let got = hex::encode(Sha256::digest(&bytes));
     if got != expected {
         bail!("checksum mismatch for {asset}: expected {expected}, got {got}");
@@ -481,11 +617,19 @@ pub async fn install_managed(cache: &Path, progress: &(dyn Fn(String) + Send + S
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging)?;
     let gz = flate2::read::GzDecoder::new(&bytes[..]);
-    tar::Archive::new(gz).unpack(&staging).context("unpack Lima")?;
-    anyhow::ensure!(staging.join("bin/limactl").exists(), "archive has no bin/limactl");
+    tar::Archive::new(gz)
+        .unpack(&staging)
+        .context("unpack Lima")?;
+    anyhow::ensure!(
+        staging.join("bin/limactl").exists(),
+        "archive has no bin/limactl"
+    );
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::rename(&staging, &dest)?;
-    progress(format!("installed Lima {LIMA_VERSION} into {}", dest.display()));
+    progress(format!(
+        "installed Lima {LIMA_VERSION} into {}",
+        dest.display()
+    ));
     Ok(dest)
 }
 
@@ -495,7 +639,8 @@ mod tests {
 
     #[test]
     fn instance_names_and_mounts() {
-        let recipe: EnvRecipe = serde_json::from_value(serde_json::json!({"name": "dev_1", "kind": "lima"})).unwrap();
+        let recipe: EnvRecipe =
+            serde_json::from_value(serde_json::json!({"name": "dev_1", "kind": "lima"})).unwrap();
         let ctx = EnvContext {
             workspace_id: "1234abcd-5678".into(),
             files_dir: "/data/ws/files".into(),
@@ -506,8 +651,14 @@ mod tests {
         let e = LimaEnv::new(recipe, ctx);
         assert_eq!(e.instance, "kk-1234abcd-dev-1");
         let m = e.mount_expr();
-        assert!(m.contains("\"/data/ws/files\", \"mountPoint\": \"/workspace\", \"writable\": true"), "{m}");
-        assert!(m.contains("\"/data/ws/inputs\", \"mountPoint\": \"/inputs\", \"writable\": false"), "{m}");
+        assert!(
+            m.contains("\"/data/ws/files\", \"mountPoint\": \"/workspace\", \"writable\": true"),
+            "{m}"
+        );
+        assert!(
+            m.contains("\"/data/ws/inputs\", \"mountPoint\": \"/inputs\", \"writable\": false"),
+            "{m}"
+        );
         assert_eq!(e.data_dir(), PathBuf::from("/data/ws/envs/dev_1/lima"));
     }
 
@@ -515,7 +666,8 @@ mod tests {
     fn lima_home_links_per_vm_and_location() {
         let tmp = tempfile::tempdir().unwrap();
         let mk = |ws: &str, env: &str| {
-            let recipe: EnvRecipe = serde_json::from_value(serde_json::json!({"name": env, "kind": "lima"})).unwrap();
+            let recipe: EnvRecipe =
+                serde_json::from_value(serde_json::json!({"name": env, "kind": "lima"})).unwrap();
             LimaEnv::new(
                 recipe,
                 EnvContext {
@@ -532,8 +684,14 @@ mod tests {
         let moved = mk("moved", "dev").lima_home().unwrap();
         assert_ne!(a, b, "two VMs in one workspace must not share LIMA_HOME");
         assert_ne!(a, moved);
-        assert_eq!(std::fs::read_link(&a).unwrap(), tmp.path().join("ws/envs/dev/lima"));
-        assert_eq!(std::fs::read_link(&moved).unwrap(), tmp.path().join("moved/envs/dev/lima"));
+        assert_eq!(
+            std::fs::read_link(&a).unwrap(),
+            tmp.path().join("ws/envs/dev/lima")
+        );
+        assert_eq!(
+            std::fs::read_link(&moved).unwrap(),
+            tmp.path().join("moved/envs/dev/lima")
+        );
         // Socket paths stay short: <cache>/lh/<12 hex>/<instance>/ha.sock
         assert_eq!(a.file_name().unwrap().len(), 12);
     }
@@ -547,7 +705,10 @@ mod tests {
         std::fs::create_dir(&link).unwrap();
         assert_eq!(plan_local_dir(&link, &target).unwrap(), LocalDir::Create);
         std::fs::write(link.join("x"), "1").unwrap();
-        assert!(matches!(plan_local_dir(&link, &target).unwrap(), LocalDir::Skip(_)));
+        assert!(matches!(
+            plan_local_dir(&link, &target).unwrap(),
+            LocalDir::Skip(_)
+        ));
         let l2 = tmp.path().join("target");
         std::os::unix::fs::symlink(&target, &l2).unwrap();
         assert_eq!(plan_local_dir(&l2, &target).unwrap(), LocalDir::Ready);
@@ -573,7 +734,10 @@ mod tests {
         let tmpl = root.join("t.yaml");
         std::fs::write(
             &tmpl,
-            format!("images:\n- location: {}\n  arch: x86_64\nvmType: qemu\n", disk.display()),
+            format!(
+                "images:\n- location: {}\n  arch: x86_64\nvmType: qemu\n",
+                disk.display()
+            ),
         )
         .unwrap();
         let mk = |ws: &str| {
@@ -598,24 +762,48 @@ mod tests {
         let log = |l: String| eprintln!("  | {l}");
         let a = mk("ws1");
         a.create(&log).await.unwrap();
-        assert_eq!(a.instance_status().await.unwrap().as_deref(), Some("Stopped"));
+        assert_eq!(
+            a.instance_status().await.unwrap().as_deref(),
+            Some("Stopped")
+        );
         let inst = root.join("ws1/envs/dev/lima").join(&a.instance);
-        assert!(inst.join("lima.yaml").exists(), "instance lives in the workspace");
-        assert!(root.join("ws1/envs/dev/lima/_config/user").exists(), "ssh key lives in the workspace");
+        assert!(
+            inst.join("lima.yaml").exists(),
+            "instance lives in the workspace"
+        );
+        assert!(
+            root.join("ws1/envs/dev/lima/_config/user").exists(),
+            "ssh key lives in the workspace"
+        );
         let y = std::fs::read_to_string(inst.join("lima.yaml")).unwrap();
         assert!(y.contains(&root.join("ws1/files").to_string_lossy().to_string()));
 
         // Move: copy the folder, then open it from the new place.
-        let st = std::process::Command::new("cp").arg("-a").arg(root.join("ws1")).arg(root.join("ws2")).status().unwrap();
+        let st = std::process::Command::new("cp")
+            .arg("-a")
+            .arg(root.join("ws1"))
+            .arg(root.join("ws2"))
+            .status()
+            .unwrap();
         assert!(st.success());
         std::fs::remove_dir_all(root.join("ws1")).unwrap();
         let b = mk("ws2");
-        assert_eq!(b.instance_status().await.unwrap().as_deref(), Some("Stopped"), "Lima finds the moved VM");
+        assert_eq!(
+            b.instance_status().await.unwrap().as_deref(),
+            Some("Stopped"),
+            "Lima finds the moved VM"
+        );
         b.repoint(&log).await.unwrap();
         let inst2 = root.join("ws2/envs/dev/lima").join(&b.instance);
         let y2 = std::fs::read_to_string(inst2.join("lima.yaml")).unwrap();
-        assert!(y2.contains(&root.join("ws2/files").to_string_lossy().to_string()), "{y2}");
-        assert!(y2.contains(&root.join("ws2/inputs").to_string_lossy().to_string()), "{y2}");
+        assert!(
+            y2.contains(&root.join("ws2/files").to_string_lossy().to_string()),
+            "{y2}"
+        );
+        assert!(
+            y2.contains(&root.join("ws2/inputs").to_string_lossy().to_string()),
+            "{y2}"
+        );
         assert!(!y2.contains("/ws1/"), "no stale paths in lima.yaml");
         b.destroy().await.unwrap();
         assert_eq!(b.instance_status().await.unwrap(), None);
@@ -628,7 +816,13 @@ mod tests {
     #[test]
     fn egress_lock_blocks_outgoing_but_not_incoming() {
         let root = unsafe { libc::geteuid() } == 0;
-        let have = |c: &str| std::process::Command::new("sh").args(["-c", &format!("command -v {c}")]).output().map(|o| o.status.success()).unwrap_or(false);
+        let have = |c: &str| {
+            std::process::Command::new("sh")
+                .args(["-c", &format!("command -v {c}")])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        };
         if !(root && have("nft") && have("ip") && have("python3")) {
             eprintln!("skipped: needs root, nft, ip and python3");
             return;
@@ -661,11 +855,24 @@ echo "chains: $(ip netns exec {vm} nft list ruleset | grep -c 'chain output')"
 "#,
             lock = EGRESS_LOCK
         );
-        let o = std::process::Command::new("bash").args(["-c", &script]).output().unwrap();
-        let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
-        assert!(text.contains("before-out: OK"), "setup works without the lock: {text}");
+        let o = std::process::Command::new("bash")
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        let text =
+            String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+        assert!(
+            text.contains("before-out: OK"),
+            "setup works without the lock: {text}"
+        );
         assert!(text.contains("after-out: FAIL"), "outgoing blocked: {text}");
-        assert!(text.contains("after-in: OK"), "incoming (like ssh) still answered: {text}");
-        assert!(text.contains("chains: 1"), "re-applying is idempotent: {text}");
+        assert!(
+            text.contains("after-in: OK"),
+            "incoming (like ssh) still answered: {text}"
+        );
+        assert!(
+            text.contains("chains: 1"),
+            "re-applying is idempotent: {text}"
+        );
     }
 }

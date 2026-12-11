@@ -110,7 +110,10 @@ pub fn system_prompt(p: &PromptInput) -> String {
     }
     s.push_str("\n## Environments\n");
     let vm_only = p.manifest.settings.vm_only;
-    let has_vm = p.envs.iter().any(|e| matches!(e.kind, kk_core::EnvKind::Lima));
+    let has_vm = p
+        .envs
+        .iter()
+        .any(|e| matches!(e.kind, kk_core::EnvKind::Lima));
     if vm_only && !has_vm {
         s.push_str(
             "Commands in this workspace run only inside its own VMs, and none exist yet. You can read and write the \
@@ -121,7 +124,11 @@ pub fn system_prompt(p: &PromptInput) -> String {
         s.push_str("No command environments are defined; you can only use file tools.\n");
     } else {
         for e in p.envs {
-            let def = if Some(e.name.as_str()) == p.default_env { " (default)" } else { "" };
+            let def = if Some(e.name.as_str()) == p.default_env {
+                " (default)"
+            } else {
+                ""
+            };
             s.push_str(&format!(
                 "- `{}`{def}: {:?}{} — {}\n",
                 e.name,
@@ -131,7 +138,11 @@ pub fn system_prompt(p: &PromptInput) -> String {
                 } else {
                     String::new()
                 },
-                if e.description.is_empty() { "no description" } else { &e.description }
+                if e.description.is_empty() {
+                    "no description"
+                } else {
+                    &e.description
+                }
             ));
         }
         s.push_str("VMs start automatically on the first command (this can take minutes the first time).\n");
@@ -139,7 +150,11 @@ pub fn system_prompt(p: &PromptInput) -> String {
             s.push_str("Commands run only inside these VMs, never on the KodoKuru machine.\n");
         }
     }
-    let available: Vec<&Skill> = p.catalog.iter().filter(|c| !p.preloaded.iter().any(|x| x.name == c.name)).collect();
+    let available: Vec<&Skill> = p
+        .catalog
+        .iter()
+        .filter(|c| !p.preloaded.iter().any(|x| x.name == c.name))
+        .collect();
     if !available.is_empty() {
         s.push_str("\n## Skills you can load\n");
         for sk in available {
@@ -164,18 +179,32 @@ pub fn system_prompt(p: &PromptInput) -> String {
         }
     }
     if p.agent.is_main() {
-        let active: Vec<&kk_core::LedgerItem> = p.ledger.iter().filter(|e| e.status == "active").collect();
+        let active: Vec<&kk_core::LedgerItem> =
+            p.ledger.iter().filter(|e| e.status == "active").collect();
         s.push_str("\n## Engineering ledger\nLasting requirements, constraints, decisions, known failures and regression tests live in the ledger, not in the conversation. Record new ones with `ledger_record` as they come up; read details with `ledger_search`.\n");
         let key: Vec<&&kk_core::LedgerItem> = active
             .iter()
-            .filter(|e| matches!(e.kind, kk_core::LedgerKind::Requirement | kk_core::LedgerKind::Constraint | kk_core::LedgerKind::Decision))
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    kk_core::LedgerKind::Requirement
+                        | kk_core::LedgerKind::Constraint
+                        | kk_core::LedgerKind::Decision
+                )
+            })
             .take(40)
             .collect();
         for e in &key {
             s.push_str(&format!("- [{}] {:?}: {}\n", e.id, e.kind, e.title));
         }
-        let failures = active.iter().filter(|e| e.kind == kk_core::LedgerKind::Failure).count();
-        let tests = active.iter().filter(|e| e.kind == kk_core::LedgerKind::RegressionTest).count();
+        let failures = active
+            .iter()
+            .filter(|e| e.kind == kk_core::LedgerKind::Failure)
+            .count();
+        let tests = active
+            .iter()
+            .filter(|e| e.kind == kk_core::LedgerKind::RegressionTest)
+            .count();
         if failures + tests > 0 {
             s.push_str(&format!("Also {failures} open known failure(s) and {tests} regression test(s): see ledger_search.\n"));
         }
@@ -223,7 +252,12 @@ Current state, the exact next step, known problems, and things not to repeat.
 
 If a "Summary so far" is given, merge into it: keep what still holds, update what changed. Be specific; no chit-chat. Reply with the summary only."#;
 
-pub fn review_task(requests: &[String], reply: &str, checklist: &str, ledger: &[kk_core::LedgerItem]) -> String {
+pub fn review_task(
+    requests: &[String],
+    reply: &str,
+    checklist: &str,
+    ledger: &[kk_core::LedgerItem],
+) -> String {
     let mut t = String::from(
         "Independently review the work done in this workspace for the request below. Inspect the actual files (and run things if an environment is available); do not trust the summary. Do not change any files.\n\n## Request\n",
     );
@@ -237,7 +271,8 @@ pub fn review_task(requests: &[String], reply: &str, checklist: &str, ledger: &[
         t.push_str("\n\n## Its checklist\n");
         t.push_str(checklist);
     }
-    let active: Vec<&kk_core::LedgerItem> = ledger.iter().filter(|e| e.status == "active").collect();
+    let active: Vec<&kk_core::LedgerItem> =
+        ledger.iter().filter(|e| e.status == "active").collect();
     if !active.is_empty() {
         t.push_str("\n\n## The workspace's engineering ledger (check the work against it)\n");
         for e in active {
@@ -253,7 +288,9 @@ pub fn review_task(requests: &[String], reply: &str, checklist: &str, ledger: &[
             }
             t.push('\n');
         }
-        t.push_str("Run the regression tests if an environment is available; a failing one is a FAIL.");
+        t.push_str(
+            "Run the regression tests if an environment is available; a failing one is a FAIL.",
+        );
     }
     t.push_str("\n\nEnd with `VERDICT: PASS` or `VERDICT: FAIL` followed by the problems, as your skill describes.");
     t

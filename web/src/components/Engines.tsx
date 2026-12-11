@@ -145,8 +145,9 @@ export function Engines({ health }: { health: EngineHealth[] }) {
     <div className="engines">
       <p className="muted">
         Engines are the models workspaces use. Each workspace chooses its own
-        engine (and, optionally, separate engines for helpers and reviews) in
-        its settings or when you create it.
+        engine (and, optionally, separate engines for helpers and reviews) when
+        you create it, or later in its Workspace settings (right-click it in the
+        sidebar).
       </p>
       <div className="engine-list">
         {engines.map((e) => {
