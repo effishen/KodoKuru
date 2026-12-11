@@ -2610,3 +2610,20 @@ a.icon-btn {
   font-weight: 600;
   color: var(--muted);
 }
+.device-code {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 6px 0 10px;
+}
+.device-code span {
+  font-family: var(--mono);
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  padding: 6px 14px;
+  border: 1px dashed var(--accent);
+  border-radius: 8px;
+  background: var(--bg);
+  user-select: all;
+}

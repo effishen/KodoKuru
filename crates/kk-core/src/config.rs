@@ -54,6 +54,19 @@ pub enum EngineBackend {
     /// Signs in with the user's own Claude subscription (`kodokuru claude
     /// login`) or, when `api_key` is set, an Anthropic API key.
     ClaudeCode,
+    /// OpenAI's Codex CLI (`codex`), run unmodified in a sandbox, the same
+    /// way as Claude Code. Signs in with the user's own ChatGPT plan
+    /// (device-code sign-in from the web UI) or, when `api_key` is set, an
+    /// OpenAI API key.
+    Codex,
+}
+
+impl EngineBackend {
+    /// An agent program (Claude Code, Codex) runs whole agent turns itself;
+    /// KodoKuru can't make single model calls through it.
+    pub fn is_agent_program(self) -> bool {
+        matches!(self, EngineBackend::ClaudeCode | EngineBackend::Codex)
+    }
 }
 
 /// One entry in the global engine catalog (`engines.toml`).
@@ -62,7 +75,7 @@ pub struct EngineConfig {
     pub id: String,
     #[serde(default)]
     pub kind: EngineKind,
-    /// `openai` (default) or `claude_code`.
+    /// `openai` (default), `claude_code` or `codex`.
     #[serde(default, skip_serializing_if = "is_default_backend")]
     pub backend: EngineBackend,
     /// OpenAI-compatible base URL, e.g. `http://10.0.0.20:8000/v1`. For
@@ -70,7 +83,7 @@ pub struct EngineConfig {
     /// e.g. for a gateway.
     #[serde(default)]
     pub base_url: String,
-    /// `claude_code` only: path of the `claude` program (empty = find it
+    /// `claude_code`/`codex` only: path of the `claude`/`codex` program (empty = find it
     /// on PATH).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub command: String,
@@ -192,10 +205,10 @@ pub struct EngineLimits {
 
 impl EngineConfig {
     pub fn validate(&self) -> anyhow::Result<()> {
-        if self.backend == EngineBackend::ClaudeCode {
-            // Claude Code takes no sampling parameters; refuse rather than
-            // silently ignore them.
-            anyhow::ensure!(self.kind == EngineKind::Chat, "engine `{}`: backend claude_code must be a chat engine", self.id);
+        if self.backend.is_agent_program() {
+            // Claude Code and Codex take no sampling parameters; refuse
+            // rather than silently ignore them.
+            anyhow::ensure!(self.kind == EngineKind::Chat, "engine `{}`: backend {:?} must be a chat engine", self.id, self.backend);
             anyhow::ensure!(
                 self.temperature.is_none() && self.extra.is_empty(),
                 "engine `{}`: Claude Code does not accept temperature or extra parameters; remove them",
@@ -346,7 +359,7 @@ impl EnginesFile {
             anyhow::ensure!(crate::valid_ident(&e.id), "invalid engine id {:?}", e.id);
             anyhow::ensure!(seen.insert(&e.id), "duplicate engine id {:?}", e.id);
             anyhow::ensure!(
-                e.backend == EngineBackend::ClaudeCode || e.base_url.starts_with("http://") || e.base_url.starts_with("https://"),
+                e.backend.is_agent_program() || e.base_url.starts_with("http://") || e.base_url.starts_with("https://"),
                 "engine {}: base_url must start with http:// or https://",
                 e.id
             );

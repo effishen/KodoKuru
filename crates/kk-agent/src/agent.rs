@@ -270,6 +270,9 @@ pub async fn inspect(ws: &Arc<Workspace>) -> Result<serde_json::Value> {
     if engine.backend == EngineBackend::ClaudeCode {
         return crate::claude::inspect(ws, &agent, &engine).await;
     }
+    if engine.backend == EngineBackend::Codex {
+        return crate::codex::inspect(ws, &agent, &engine).await;
+    }
     let limits = rt.engine_limits(&engine).await;
     let tctx = ToolCtx {
         ws: ws.clone(),
@@ -319,6 +322,9 @@ async fn run_turns(ws: &Arc<Workspace>, agent: &AgentInfo, ctl: &RunCtl, mode: M
     let engine = rt.chat_engine(&settings, engine_choice(agent, &settings).as_deref()).await?;
     if engine.backend == EngineBackend::ClaudeCode {
         return crate::claude::run_turns(ws, agent, ctl, mode, &engine).await;
+    }
+    if engine.backend == EngineBackend::Codex {
+        return crate::codex::run_turns(ws, agent, ctl, mode, &engine).await;
     }
     let key = rt.resolve_key(&engine.api_key).await?;
     let tctx = ToolCtx { ws: ws.clone(), agent: agent.clone(), cancel: ctl.cancel.clone(), ctl: ctl.clone(), call_id: String::new(), read_only: false };
@@ -524,7 +530,8 @@ pub(crate) enum Gated {
 /// How a completion check is made for the agent's engine.
 pub(crate) enum Checker<'a> {
     Llm { engine: &'a EngineConfig, key: Option<&'a str>, system: &'a str, specs: &'a [kk_llm::ToolSpec], text_mode: bool, max_tokens: u32 },
-    Claude { engine: &'a EngineConfig },
+    /// An agent program (Claude Code, Codex) checks within its own session.
+    Program { engine: &'a EngineConfig },
 }
 
 /// KodoKuru's checks on a candidate final reply, the same for every engine:
@@ -575,8 +582,11 @@ pub(crate) async fn gate_final(
                 Checker::Llm { engine, key, system, specs, text_mode, max_tokens } => {
                     self_check(ws, agent, engine, key, system, specs, text_mode, max_tokens, ctl).await?
                 }
-                Checker::Claude { engine } => {
-                    let text = crate::claude::self_check(ws, agent, engine, ctl).await?;
+                Checker::Program { engine } => {
+                    let text = match engine.backend {
+                        EngineBackend::Codex => crate::codex::self_check(ws, agent, engine, ctl).await?,
+                        _ => crate::claude::self_check(ws, agent, engine, ctl).await?,
+                    };
                     let v = parse_verdict(&ChatResponse { content: text, ..Default::default() });
                     let _ = ws.emit(Some(&agent.id), EventKind::Notice { level: "check".into(), text: format!("Completion check: {}", verdict_label(&v)), link: None });
                     v
@@ -787,10 +797,11 @@ async fn call_llm(
     stream_ui: bool,
     purpose: &str,
 ) -> Result<ChatResponse, Abort> {
-    if engine.backend == EngineBackend::ClaudeCode {
+    if engine.backend.is_agent_program() {
         return Err(Abort::Fail(anyhow!(
-            "engine `{}` runs Claude Code, which runs whole agent turns, not single model calls ({purpose}); use an OpenAI-compatible engine for this",
-            engine.id
+            "engine `{}` runs {}, which runs whole agent turns, not single model calls ({purpose}); use an OpenAI-compatible engine for this",
+            engine.id,
+            if engine.backend == EngineBackend::Codex { "Codex" } else { "Claude Code" }
         )));
     }
     let rt = ws.rt.clone();

@@ -296,6 +296,17 @@ Setup from the web interface is tested too:
 - **Real-model behaviour:** for example, how well Claude follows the orchestration guidance.
 - **Bubblewrap as a non-root user** on Ubuntu 24.04+ (AppArmor's user-namespace restriction; Ubuntu's bwrap profile allows it). The tests ran as root.
 
+## Codex engine (ChatGPT plan)
+
+`backend = "codex"` runs OpenAI's official Codex program (`codex exec --json`) as an agent, the same way as Claude Code: KodoKuru keeps the event log, tools, approvals, checkpoints, verification and sessions; Codex runs the turns.
+
+- **Install** (Settings → Engines → ChatGPT): OpenAI publishes the native program in the npm package `@openai/codex`, version `<version>-linux-x64` (or `-arm64`). KodoKuru downloads it from the npm registry, checks the SHA-512 the registry publishes, unpacks only `vendor/<target>/bin/codex` into `<home>/tools/codex/<version>/`, checks that it reports that version, and switches `current`. About 150 MB to download.
+- **Sign-in**: `codex login --device-auth` prints a link and a one-time code. The UI shows both; the user opens the link on any device, signs in to ChatGPT and enters the code, and the program finishes by itself (the page polls). Credentials stay in Codex's folder, `<home>/codex/` (so they move with the home); KodoKuru never reads them. Device codes must be allowed in the ChatGPT account's security settings; if they're off, Codex would fall back to a browser callback on the KodoKuru machine, so KodoKuru stops and says how to turn them on. With `api_key` set, the key from the vault is passed as `CODEX_API_KEY` instead.
+- **Sandbox**: bubblewrap as for Claude Code, but the workspace's files are **read-only** to Codex, and its shell is off (`-c features.shell_tool=false`, `features.unified_exec=false`). So every read, change and command goes through KodoKuru's tools over MCP (the full set, file tools included), where checkpoints, plan-first, read-only agents, approvals and VM-only commands apply. Codex's own approvals and sandbox are off (`--dangerously-bypass-approvals-and-sandbox`) because bubblewrap and KodoKuru's rules replace them. `<home>/codex` is mounted with this workspace's own `codex/sessions/` over its `sessions/`, so workspaces never see each other's sessions.
+- **Turns**: the prompt goes on stdin; later turns use `codex exec … resume <thread_id> -`. KodoKuru's instructions are passed as `developer_instructions`. The JSON events map onto KodoKuru's: `reasoning` and `agent_message` items become the assistant turn, `mcp_tool_call` (and any `command_execution`, `file_change`, `web_search`, `todo_list`) items become tool calls and results, `turn.completed` carries the token usage.
+- **Usage limits**: Codex runs with `TZ=UTC`, so the reset time in its "You've hit your usage limit … try again at 3:45 PM" message reads back exactly; the run waits until then (within the workspace's engine wait limit) and continues. Sign-in errors pause the run with a pointer to Settings.
+- **Tested**: unit tests cover the event mapping, usage-limit and sign-in classification, the command line (TOML quoting, options before `resume`), the sandbox mounts and the device-code prompt; the UI steps were checked with the Codex API faked in the browser. It has not been run against a real ChatGPT account in development.
+
 ## The agent loop
 
 A **run** rebuilds the agent's history from the event log, calls the engine (streaming deltas to the UI), executes tool calls, and repeats until the agent gives a final reply that passes these checks:
@@ -559,7 +570,7 @@ UI conventions (every screen follows them):
 
 ## Status
 
-Built and tested (107 automated tests, plus browser runs against a mock engine):
+Built and tested (112 automated tests, plus browser runs against a mock engine):
 - **File explorer** (the real HTTP API, `kk-server/tests/files.rs`): upload into new folders, no silent overwrite, stale saves refused, binary detection, mkdir/rename/delete, moving a folder into itself refused, the top folder and paths outside it refused, the inputs root, folder downloads as .zip, HTML forced to download, and members locked out of others' files.
 - **Users and roles** (the real HTTP API, `kk-server/tests/users.rs`): members can't reach secrets, users, evals, Claude Code, Lock or engine changes; see only shared engines, without configuration; see only their own workspaces, and every route into someone else's answers "not found"; can't pick unshared engines at creation or in settings; can't unlock after a restart. Admins see everything and reassign workspaces. Password changes and resets end other sessions; removing a user ends theirs; admins can't remove or demote themselves. Vault tests cover version-1 migration, promotion and demotion, and the always-an-unlocking-admin rule.
 - **Inference** (mock OpenAI-compatible servers):

@@ -323,7 +323,10 @@ export function Inspector({
   }, [wsId, calls]);
   if (err) return <div className="error small">{err}</div>;
   if (!d) return <div className="muted small">Loading…</div>;
-  if ((d as any).backend === "claude_code")
+  if (
+    (d as any).backend === "claude_code" ||
+    (d as any).backend === "codex"
+  )
     return <ClaudeInspector d={d as any} wsId={wsId} />;
   const e = d.engine;
   const pct = Math.min(
@@ -500,14 +503,19 @@ function ClaudeInspector({ d, wsId }: { d: any; wsId: string }) {
   const e = d.engine;
   return (
     <div className="inspector">
-      <h4>Claude Code</h4>
+      <h4>{d.backend === "codex" ? "Codex (ChatGPT)" : "Claude Code"}</h4>
       <table className="kv">
         <tbody>
           <tr>
             <td>Engine</td>
             <td>
               <b>{e.id}</b> · model{" "}
-              <code>{e.model || "(Claude Code default)"}</code>
+              <code>
+                {e.model ||
+                  (d.backend === "codex"
+                    ? "(Codex default)"
+                    : "(Claude Code default)")}
+              </code>
               {e.reasoning_effort && <> · effort {e.reasoning_effort}</>}
             </td>
           </tr>
@@ -557,7 +565,11 @@ function ClaudeInspector({ d, wsId }: { d: any; wsId: string }) {
           </tr>
           <tr>
             <td>Built-in tools</td>
-            <td>{d.claude_tools.join(", ")} (no shell)</td>
+            <td>
+              {d.claude_tools
+                ? `${d.claude_tools.join(", ")} (no shell)`
+                : "none of its own: no shell, files read-only; everything goes through KodoKuru's tools"}
+            </td>
           </tr>
         </tbody>
       </table>

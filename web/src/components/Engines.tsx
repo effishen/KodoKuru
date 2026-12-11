@@ -38,7 +38,8 @@ export function defaultChat(info: EnginesInfo | null): string {
   return (info?.engines as any)?.default_chat ?? "";
 }
 
-type EngineType = "local" | "claude_sub" | "claude_key" | "provider";
+type EngineType =
+  "local" | "claude_sub" | "claude_key" | "chatgpt_sub" | "provider";
 
 const TYPES: { type: EngineType; title: string; blurb: string }[] = [
   {
@@ -57,6 +58,12 @@ const TYPES: { type: EngineType; title: string; blurb: string }[] = [
     type: "claude_key",
     title: "Claude: Anthropic API key",
     blurb: "The same, billed per token to an Anthropic API key.",
+  },
+  {
+    type: "chatgpt_sub",
+    title: "ChatGPT: your ChatGPT plan",
+    blurb:
+      "OpenAI's Codex as the agent, sandboxed to the workspace. Uses your plan's limits.",
   },
   {
     type: "provider",
@@ -78,6 +85,7 @@ const EFFORTS = ["", "low", "medium", "high", "xhigh", "max"];
 export function typeOf(e: EngineEntry): EngineType {
   if (e.backend === "claude_code")
     return e.api_key ? "claude_key" : "claude_sub";
+  if (e.backend === "codex") return "chatgpt_sub";
   if (e.api_key && (e.base_url ?? "").startsWith("https://")) return "provider";
   return "local";
 }
@@ -88,6 +96,7 @@ export function typeLabel(e: EngineEntry): string {
     local: "own server",
     claude_sub: "Claude subscription",
     claude_key: "Claude API key",
+    chatgpt_sub: "ChatGPT plan",
     provider: "API provider",
   }[typeOf(e)];
 }
@@ -116,6 +125,7 @@ export function Engines({ health }: { health: EngineHealth[] }) {
   const engines = engineList(info);
   const def = defaultChat(info);
   const hasClaude = engines.some((e) => e.backend === "claude_code");
+  const hasCodex = engines.some((e) => e.backend === "codex");
   const act = async (f: () => Promise<unknown>) => {
     setMsg(null);
     try {
@@ -254,6 +264,7 @@ export function Engines({ health }: { health: EngineHealth[] }) {
           signIn={engines.some((e) => typeOf(e) === "claude_sub")}
         />
       )}
+      {!edit && hasCodex && <CodexPanel />}
       <details className="advanced">
         <summary>
           Advanced: edit engines.toml (voice, image and other engine kinds,
@@ -287,6 +298,7 @@ function suggestId(t: EngineType, existing: string[]): string {
     local: "local",
     claude_sub: "claude",
     claude_key: "claude-api",
+    chatgpt_sub: "chatgpt",
     provider: "api",
   }[t];
   let id = base;
@@ -325,6 +337,9 @@ function EngineForm({
   const [busy, setBusy] = useState(false);
   const hasKey = !!entry?.api_key;
   const claude = type === "claude_sub" || type === "claude_key";
+  const codex = type === "chatgpt_sub";
+  // An agent program (Claude Code, Codex): no server address or context.
+  const agentProgram = claude || codex;
   // New Claude engines go step by step: install Claude Code, sign in (for a
   // subscription), then name and settings.
   const [cc, setCc] = useState<{
@@ -332,9 +347,9 @@ function EngineForm({
     signedIn: boolean;
   } | null>(null);
   const [signInLater, setSignInLater] = useState(false);
-  const needSignIn = type === "claude_sub";
+  const needSignIn = type === "claude_sub" || codex;
   const ccStep =
-    !claude || !isNew
+    !agentProgram || !isNew
       ? 0
       : !cc
         ? 1
@@ -357,7 +372,19 @@ function EngineForm({
     const nul = (v: string | number | null | undefined) =>
       v === "" || v == null ? null : v;
     let fields: Record<string, unknown>;
-    if (claude) {
+    if (codex) {
+      fields = {
+        id,
+        kind: "chat",
+        backend: "codex",
+        model: model || null,
+        reasoning_effort: nul(effort),
+        notes: notes || null,
+        cost: "subscription",
+        shared: shared || null,
+        api_key: null,
+      };
+    } else if (claude) {
       fields = {
         id,
         kind: "chat",
@@ -388,7 +415,7 @@ function EngineForm({
       return setErr("Paste the Anthropic API key.");
     if (type === "provider" && !key && !hasKey)
       return setErr("Paste the provider's API key.");
-    if (!claude && !url.trim())
+    if (!agentProgram && !url.trim())
       return setErr("The server address is required.");
     setBusy(true);
     try {
@@ -420,17 +447,23 @@ function EngineForm({
           ))}
         </div>
       )}
-      {claude && isNew && (
+      {agentProgram && isNew && (
         <div className="claude-steps">
           <p className="muted small">
-            Claude Code runs as the workspace's agent in a sandbox that sees
-            only that workspace; KodoKuru's tools, approvals and checks still
-            apply. Whatever it reads is sent to Anthropic.
+            {codex
+              ? "Codex runs as the workspace's agent in a sandbox that sees only that workspace, with no shell of its own: it reads, changes and runs things through KodoKuru's tools, so approvals and checks still apply. Whatever it reads is sent to OpenAI."
+              : "Claude Code runs as the workspace's agent in a sandbox that sees only that workspace; KodoKuru's tools, approvals and checks still apply. Whatever it reads is sent to Anthropic."}
           </p>
           <ol className="steps">
             {[
-              "Install Claude Code",
-              ...(needSignIn ? ["Sign in with your Claude account"] : []),
+              codex ? "Install Codex" : "Install Claude Code",
+              ...(needSignIn
+                ? [
+                    codex
+                      ? "Sign in with your ChatGPT account"
+                      : "Sign in with your Claude account",
+                  ]
+                : []),
               "Name and settings",
             ].map((label, i) => {
               const n = !needSignIn && i === 1 ? 3 : i + 1;
@@ -449,13 +482,28 @@ function EngineForm({
               );
             })}
           </ol>
-          <ClaudeCodePanel
-            signIn={needSignIn}
-            embedded
-            onState={(x) =>
-              setCc({ installed: !!x.installed, signedIn: !!x.auth?.signed_in })
-            }
-          />
+          {codex ? (
+            <CodexPanel
+              embedded
+              onState={(x) =>
+                setCc({
+                  installed: !!x.installed,
+                  signedIn: !!x.auth?.signed_in,
+                })
+              }
+            />
+          ) : (
+            <ClaudeCodePanel
+              signIn={needSignIn}
+              embedded
+              onState={(x) =>
+                setCc({
+                  installed: !!x.installed,
+                  signedIn: !!x.auth?.signed_in,
+                })
+              }
+            />
+          )}
           {ccStep === 2 && (
             <button className="link small" onClick={() => setSignInLater(true)}>
               Sign in later and set up the engine now
@@ -490,7 +538,7 @@ function EngineForm({
               </select>
             </label>
           )}
-          {!claude && (
+          {!agentProgram && (
             <label>
               Server address (OpenAI-compatible, ending in /v1)
               <input
@@ -527,6 +575,15 @@ function EngineForm({
                 />
               )}
             </label>
+          ) : codex ? (
+            <label>
+              Model (empty = Codex's default)
+              <input
+                value={model}
+                placeholder="e.g. gpt-5-codex"
+                onChange={(e) => setModel(e.target.value)}
+              />
+            </label>
           ) : (
             <label>
               Model (empty = the server's default)
@@ -540,12 +597,18 @@ function EngineForm({
             </label>
           )}
           <label>
-            Reasoning effort {claude ? "" : "(only for models that support it)"}
+            Reasoning effort{" "}
+            {agentProgram ? "" : "(only for models that support it)"}
             <select
               value={effort ?? ""}
               onChange={(e) => setEffort(e.target.value)}
             >
-              {(claude ? EFFORTS : ["", "low", "medium", "high"]).map((x) => (
+              {(claude
+                ? EFFORTS
+                : codex
+                  ? ["", "minimal", "low", "medium", "high", "xhigh"]
+                  : ["", "low", "medium", "high"]
+              ).map((x) => (
                 <option key={x} value={x}>
                   {x || "default"}
                 </option>
@@ -572,7 +635,7 @@ function EngineForm({
               </span>
             </label>
           )}
-          {!claude && (
+          {!agentProgram && (
             <>
               <label>
                 Requests at a time (1 for a single local machine)
@@ -617,11 +680,12 @@ function EngineForm({
             />{" "}
             Members can use this engine (admins always can)
           </label>
-          {shared && type === "claude_sub" && (
+          {shared && (type === "claude_sub" || codex) && (
             <p className="warn-text small">
-              A Claude subscription is for one person. Letting other people run
-              agents on yours likely breaks Anthropic's terms; give them an API
-              key engine instead.
+              {codex ? "A ChatGPT plan" : "A Claude subscription"} is for one
+              person. Letting other people run agents on yours likely breaks{" "}
+              {codex ? "OpenAI's" : "Anthropic's"} terms; give them an API key
+              engine instead.
             </p>
           )}
         </div>
@@ -629,6 +693,7 @@ function EngineForm({
       {claude && !isNew && (
         <ClaudeCodePanel signIn={type === "claude_sub"} embedded />
       )}
+      {codex && !isNew && <CodexPanel embedded />}
       {err && <div className="error small">{err}</div>}
       <div className="row-actions">
         {showRest && (
@@ -877,6 +942,229 @@ export function ClaudeCodePanel({
                 which keeps the sign-in; KodoKuru doesn't store it.
               </p>
             </div>
+          )}
+        </>
+      )}
+      {msg && (
+        <div className={msg.ok ? "ok small" : "error small"}>{msg.text}</div>
+      )}
+    </div>
+  );
+}
+
+interface CodexState {
+  installed: { path: string; managed: boolean; version: string | null } | null;
+  bubblewrap: boolean;
+  job: {
+    state: string;
+    message: string;
+    done_bytes: number;
+    total_bytes: number;
+    version?: string | null;
+  };
+  auth: { version?: string; signed_in?: boolean; method?: string } | null;
+  login: {
+    state: "idle" | "waiting" | "done" | "error";
+    url?: string | null;
+    code?: string | null;
+    message: string;
+  };
+}
+
+/** Install, update and sign in Codex (device code: a link and a code to
+ *  enter on any device). */
+export function CodexPanel({
+  embedded,
+  onState,
+}: {
+  embedded?: boolean;
+  onState?: (s: CodexState) => void;
+}) {
+  const [s, setS] = useState<CodexState | null>(null);
+  const [latest, setLatest] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [copied, setCopied] = useState(false);
+  const load = () =>
+    api.get<CodexState>("/codex").then((r) => {
+      setS(r);
+      onState?.(r);
+      return r;
+    });
+  useEffect(() => {
+    load().then((r) => {
+      if (!r.installed)
+        api.get<{ version: string }>("/codex/latest").then(
+          (x) => setLatest(x.version),
+          () => {},
+        );
+    });
+  }, []);
+  // Poll while installing or while a sign-in waits for the user.
+  const polling = s?.job.state === "running" || s?.login.state === "waiting";
+  useEffect(() => {
+    if (!polling) return;
+    const t = window.setInterval(load, 2000);
+    return () => window.clearInterval(t);
+  }, [polling]);
+  const run = async (f: () => Promise<void>) => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      await f();
+    } catch (e: any) {
+      setMsg({ ok: false, text: e.message });
+    } finally {
+      setBusy(false);
+      load();
+    }
+  };
+  if (!s) return null;
+  const installed = s.installed;
+  const signedIn = !!s.auth?.signed_in;
+  const pct = s.job.total_bytes
+    ? Math.round((s.job.done_bytes / s.job.total_bytes) * 100)
+    : 0;
+  const login = s.login;
+  return (
+    <div className={`claude-panel ${embedded ? "embedded" : ""}`}>
+      {!embedded && <h3>Codex (ChatGPT)</h3>}
+      {!s.bubblewrap && (
+        <p className="warn-text small">
+          The sandbox program (bubblewrap) is missing on this machine, so Codex
+          can't run yet. Restart KodoKuru with <code>./kodokuru.sh</code> (it
+          installs it), or run <code>kodokuru doctor --fix</code>.
+        </p>
+      )}
+      <div className="claude-row">
+        <span className={`dot-s ${installed ? "online" : "offline"}`} />
+        <div className="grow">
+          <b>Program</b>
+          <div className="muted small">
+            {installed
+              ? `Codex ${installed.version ?? ""} ${installed.managed ? "· installed by KodoKuru (moves with the KodoKuru folder)" : `· ${installed.path}`}`
+              : `Not installed${latest ? ` · latest is ${latest}` : ""}. KodoKuru downloads OpenAI's official program (about 150 MB) and verifies its checksum.`}
+          </div>
+          {s.job.state === "running" && (
+            <div className="small">
+              {s.job.message}
+              {s.job.total_bytes > 0 && ` · ${pct}%`}
+              <div className="meter">
+                <div style={{ width: `${pct}%` }} />
+              </div>
+            </div>
+          )}
+          {s.job.state === "error" && (
+            <div className="error small">{s.job.message}</div>
+          )}
+          {s.job.state === "done" && (
+            <div className="ok small">{s.job.message}</div>
+          )}
+        </div>
+        <button
+          className={`btn small ${installed ? "" : "primary"}`}
+          disabled={busy || s.job.state === "running"}
+          onClick={() => run(() => api.post("/codex/install").then(() => {}))}
+        >
+          {installed
+            ? installed.managed
+              ? "Update"
+              : "Install a managed copy"
+            : "Install Codex"}
+        </button>
+      </div>
+      {/* Signing in needs the program: the step appears once it is installed. */}
+      {installed && (
+        <>
+          <div className="claude-row">
+            <span className={`dot-s ${signedIn ? "online" : "offline"}`} />
+            <div className="grow">
+              <b>Sign-in (ChatGPT)</b>
+              <div className="muted small">
+                {signedIn
+                  ? `Signed in${s.auth?.method === "api_key" ? " with an API key" : " with ChatGPT"}`
+                  : login.state === "waiting"
+                    ? "Waiting for you to enter the code…"
+                    : "Not signed in."}
+              </div>
+            </div>
+            {!signedIn && login.state !== "waiting" && (
+              <button
+                className="btn small primary"
+                disabled={busy}
+                onClick={() =>
+                  run(() => api.post("/codex/login").then(() => {}))
+                }
+              >
+                Sign in
+              </button>
+            )}
+            {signedIn && (
+              <button
+                className="btn small ghost"
+                disabled={busy}
+                onClick={() =>
+                  confirm("Sign Codex out on this machine?") &&
+                  run(() => api.post("/codex/logout").then(() => {}))
+                }
+              >
+                Sign out
+              </button>
+            )}
+          </div>
+          {login.state === "waiting" && login.url && login.code && (
+            <div className="claude-login">
+              <ol className="small">
+                <li>
+                  Open{" "}
+                  <a href={login.url} target="_blank" rel="noreferrer noopener">
+                    {login.url.replace("https://", "")}
+                  </a>{" "}
+                  on any device and sign in to ChatGPT.
+                </li>
+                <li>Enter this code (it expires in 15 minutes):</li>
+              </ol>
+              <div className="device-code">
+                <span>{login.code}</span>
+                <button
+                  className="btn small ghost"
+                  onClick={() =>
+                    navigator.clipboard?.writeText(login.code!).then(
+                      () => (
+                        setCopied(true),
+                        setTimeout(() => setCopied(false), 2000)
+                      ),
+                      () => {},
+                    )
+                  }
+                >
+                  {copied ? "Copied ✓" : "Copy"}
+                </button>
+              </div>
+              <div className="row-actions">
+                <span className="spinner" />
+                <span className="muted small grow">
+                  This page updates by itself when you're signed in.
+                </span>
+                <button
+                  className="btn small ghost"
+                  onClick={() =>
+                    run(() => api.post("/codex/login/cancel").then(() => {}))
+                  }
+                >
+                  Cancel
+                </button>
+              </div>
+              <p className="muted small">
+                Never share this code. The official Codex program keeps the
+                sign-in; KodoKuru doesn't see it. If ChatGPT says device codes
+                are off, turn on device code authorization in ChatGPT → Settings
+                → Security.
+              </p>
+            </div>
+          )}
+          {login.state === "error" && (
+            <div className="error small">{login.message}</div>
           )}
         </>
       )}

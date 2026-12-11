@@ -337,8 +337,8 @@ async fn check(rt: &Arc<Runtime>, ws: &Arc<Workspace>, c: &Check, reply: &str) -
 async fn judge(rt: &Arc<Runtime>, ws: &Workspace, rubric: &str, files: &[String], reply: &str) -> Result<(bool, String)> {
     let engine = rt.chat_engine(&ws.settings(), None).await?;
     anyhow::ensure!(
-        engine.backend != EngineBackend::ClaudeCode,
-        "the judge needs an OpenAI-compatible engine; engine `{}` runs Claude Code (set the workspace's helper or default engine to a local one for judged evals)",
+        !engine.backend.is_agent_program(),
+        "the judge needs an OpenAI-compatible engine; engine `{}` runs an agent program (set the workspace's helper or default engine to a local one for judged evals)",
         engine.id
     );
     let key = rt.resolve_key(&engine.api_key).await?;
