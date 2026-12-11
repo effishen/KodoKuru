@@ -537,6 +537,11 @@ The base image stays cached for the first real VM. The result is stored per mach
 
 React + TypeScript, built by Vite and embedded in the binary (`rust-embed`). It's a thin client: REST for actions and state, plus one WebSocket carrying events, streamed deltas, VM logs, engine health and lock changes. It catches up with `events?after=seq` after reconnecting. Light and dark themes follow the system.
 
+UI conventions (every screen follows them):
+- **Workflow order.** When one action depends on another, the later one doesn't appear until the earlier one is done. Example: a new Claude engine shows "Install Claude Code" first; signing in appears once it is installed, and the name, model and **Add engine** appear once it is signed in, or after "sign in later". A numbered step strip shows where you are. The next action is the primary (filled) button.
+- **Spacing and sizing.** Buttons in a column keep their natural width (only `.btn.wide` spans it). Groups of buttons go in `.row-actions` or `.actions-row`. Text areas fill their container. Check-box labels are block-level.
+- **Narrow screens.** Below 860 px, the workspace list and the side panel open as overlays.
+
 ## Status
 
 Built and tested (97 automated tests, plus browser runs against a mock engine):

@@ -317,6 +317,25 @@ function EngineForm({
   const [busy, setBusy] = useState(false);
   const hasKey = !!entry?.api_key;
   const claude = type === "claude_sub" || type === "claude_key";
+  // New Claude engines go step by step: install Claude Code, sign in (for a
+  // subscription), then name and settings.
+  const [cc, setCc] = useState<{
+    installed: boolean;
+    signedIn: boolean;
+  } | null>(null);
+  const [signInLater, setSignInLater] = useState(false);
+  const needSignIn = type === "claude_sub";
+  const ccStep =
+    !claude || !isNew
+      ? 0
+      : !cc
+        ? 1
+        : !cc.installed
+          ? 1
+          : needSignIn && !cc.signedIn && !signInLater
+            ? 2
+            : 3;
+  const showRest = ccStep === 0 || ccStep === 3;
   const pickType = (t: EngineType) => {
     setType(t);
     if (isNew) {
@@ -391,163 +410,206 @@ function EngineForm({
           ))}
         </div>
       )}
-      <div className="form">
-        <label>
-          Name (used in settings)
-          <input
-            value={id}
-            disabled={!isNew}
-            onChange={(e) =>
-              setId(e.target.value.replace(/[^A-Za-z0-9._-]/g, "-"))
-            }
-          />
-        </label>
-        {type === "provider" && (
-          <label>
-            Provider
-            <select
-              value={PROVIDERS.find((p) => p.url === url)?.url ?? ""}
-              onChange={(e) => setUrl(e.target.value)}
-            >
-              {PROVIDERS.map((p) => (
-                <option key={p.name} value={p.url}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        {!claude && (
-          <label>
-            Server address (OpenAI-compatible, ending in /v1)
-            <input
-              value={url}
-              placeholder="http://10.0.0.20:8000/v1"
-              onChange={(e) => setUrl(e.target.value)}
-            />
-          </label>
-        )}
-        {claude ? (
-          <label>
-            Model
-            <select
-              value={CLAUDE_MODELS.includes(model) ? model : "custom"}
-              onChange={(e) =>
-                setModel(
-                  e.target.value === "custom"
-                    ? model || "claude-"
-                    : e.target.value,
-                )
-              }
-            >
-              {CLAUDE_MODELS.map((m) => (
-                <option key={m} value={m}>
-                  {m || "Claude Code's default"}
-                </option>
-              ))}
-              <option value="custom">a specific model name…</option>
-            </select>
-            {!CLAUDE_MODELS.includes(model) && (
-              <input value={model} onChange={(e) => setModel(e.target.value)} />
-            )}
-          </label>
-        ) : (
-          <label>
-            Model (empty = the server's default)
-            <input
-              value={model}
-              placeholder={
-                type === "provider" ? "e.g. gpt-5" : "as the server lists it"
-              }
-              onChange={(e) => setModel(e.target.value)}
-            />
-          </label>
-        )}
-        <label>
-          Reasoning effort {claude ? "" : "(only for models that support it)"}
-          <select
-            value={effort ?? ""}
-            onChange={(e) => setEffort(e.target.value)}
-          >
-            {(claude ? EFFORTS : ["", "low", "medium", "high"]).map((x) => (
-              <option key={x} value={x}>
-                {x || "default"}
-              </option>
-            ))}
-          </select>
-        </label>
-        {(type === "claude_key" || type === "provider" || type === "local") && (
-          <label>
-            API key {type === "local" ? "(only if your server needs one)" : ""}
-            <input
-              type="password"
-              autoComplete="off"
-              value={key}
-              placeholder={
-                hasKey ? "stored in the vault: leave empty to keep it" : ""
-              }
-              onChange={(e) => setKey(e.target.value)}
-            />
-            <span className="muted small">
-              Stored encrypted in KodoKuru's vault; agents never see it.
-            </span>
-          </label>
-        )}
-        {!claude && (
-          <>
-            <label>
-              Requests at a time (1 for a single local machine)
-              <input
-                type="number"
-                min={1}
-                max={64}
-                value={slots}
-                onChange={(e) => setSlots(Math.max(1, +e.target.value))}
-              />
-            </label>
-            {type === "local" && (
-              <label>
-                Context window in tokens (empty = what the server reports)
-                <input
-                  type="number"
-                  value={ctx}
-                  onChange={(e) => setCtx(e.target.value)}
-                />
-              </label>
-            )}
-          </>
-        )}
-        <label>
-          Notes for agents (what it's good at)
-          <input value={notes} onChange={(e) => setNotes(e.target.value)} />
-        </label>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={makeDefault}
-            onChange={(e) => setMakeDefault(e.target.checked)}
-          />{" "}
-          Default engine for workspaces that don't choose one
-        </label>
-      </div>
-      {claude && (
-        <>
+      {claude && isNew && (
+        <div className="claude-steps">
           <p className="muted small">
             Claude Code runs as the workspace's agent in a sandbox that sees
             only that workspace; KodoKuru's tools, approvals and checks still
-            apply. Whatever it reads is sent to Anthropic.{" "}
-            {type === "claude_sub"
-              ? "Install it and sign in here:"
-              : "Install it here (no sign-in is needed with an API key):"}
+            apply. Whatever it reads is sent to Anthropic.
           </p>
-          <ClaudeCodePanel signIn={type === "claude_sub"} embedded />
-        </>
+          <ol className="steps">
+            {[
+              "Install Claude Code",
+              ...(needSignIn ? ["Sign in with your Claude account"] : []),
+              "Name and settings",
+            ].map((label, i) => {
+              const n = !needSignIn && i === 1 ? 3 : i + 1;
+              const state =
+                ccStep > n ? "done" : ccStep === n ? "current" : "todo";
+              return (
+                <li key={label} className={state}>
+                  <span className="step-n">
+                    {state === "done" ? "✓" : i + 1}
+                  </span>
+                  {label}
+                  {n === 2 && signInLater && !cc?.signedIn && (
+                    <span className="muted small"> · later</span>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+          <ClaudeCodePanel
+            signIn={needSignIn}
+            embedded
+            onState={(x) =>
+              setCc({ installed: !!x.installed, signedIn: !!x.auth?.signed_in })
+            }
+          />
+          {ccStep === 2 && (
+            <button className="link small" onClick={() => setSignInLater(true)}>
+              Sign in later and set up the engine now
+            </button>
+          )}
+        </div>
+      )}
+      {showRest && (
+        <div className="form">
+          <label>
+            Name (used in settings)
+            <input
+              value={id}
+              disabled={!isNew}
+              onChange={(e) =>
+                setId(e.target.value.replace(/[^A-Za-z0-9._-]/g, "-"))
+              }
+            />
+          </label>
+          {type === "provider" && (
+            <label>
+              Provider
+              <select
+                value={PROVIDERS.find((p) => p.url === url)?.url ?? ""}
+                onChange={(e) => setUrl(e.target.value)}
+              >
+                {PROVIDERS.map((p) => (
+                  <option key={p.name} value={p.url}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {!claude && (
+            <label>
+              Server address (OpenAI-compatible, ending in /v1)
+              <input
+                value={url}
+                placeholder="http://10.0.0.20:8000/v1"
+                onChange={(e) => setUrl(e.target.value)}
+              />
+            </label>
+          )}
+          {claude ? (
+            <label>
+              Model
+              <select
+                value={CLAUDE_MODELS.includes(model) ? model : "custom"}
+                onChange={(e) =>
+                  setModel(
+                    e.target.value === "custom"
+                      ? model || "claude-"
+                      : e.target.value,
+                  )
+                }
+              >
+                {CLAUDE_MODELS.map((m) => (
+                  <option key={m} value={m}>
+                    {m || "Claude Code's default"}
+                  </option>
+                ))}
+                <option value="custom">a specific model name…</option>
+              </select>
+              {!CLAUDE_MODELS.includes(model) && (
+                <input
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                />
+              )}
+            </label>
+          ) : (
+            <label>
+              Model (empty = the server's default)
+              <input
+                value={model}
+                placeholder={
+                  type === "provider" ? "e.g. gpt-5" : "as the server lists it"
+                }
+                onChange={(e) => setModel(e.target.value)}
+              />
+            </label>
+          )}
+          <label>
+            Reasoning effort {claude ? "" : "(only for models that support it)"}
+            <select
+              value={effort ?? ""}
+              onChange={(e) => setEffort(e.target.value)}
+            >
+              {(claude ? EFFORTS : ["", "low", "medium", "high"]).map((x) => (
+                <option key={x} value={x}>
+                  {x || "default"}
+                </option>
+              ))}
+            </select>
+          </label>
+          {(type === "claude_key" ||
+            type === "provider" ||
+            type === "local") && (
+            <label>
+              API key{" "}
+              {type === "local" ? "(only if your server needs one)" : ""}
+              <input
+                type="password"
+                autoComplete="off"
+                value={key}
+                placeholder={
+                  hasKey ? "stored in the vault: leave empty to keep it" : ""
+                }
+                onChange={(e) => setKey(e.target.value)}
+              />
+              <span className="muted small">
+                Stored encrypted in KodoKuru's vault; agents never see it.
+              </span>
+            </label>
+          )}
+          {!claude && (
+            <>
+              <label>
+                Requests at a time (1 for a single local machine)
+                <input
+                  type="number"
+                  min={1}
+                  max={64}
+                  value={slots}
+                  onChange={(e) => setSlots(Math.max(1, +e.target.value))}
+                />
+              </label>
+              {type === "local" && (
+                <label>
+                  Context window in tokens (empty = what the server reports)
+                  <input
+                    type="number"
+                    value={ctx}
+                    onChange={(e) => setCtx(e.target.value)}
+                  />
+                </label>
+              )}
+            </>
+          )}
+          <label>
+            Notes for agents (what it's good at)
+            <input value={notes} onChange={(e) => setNotes(e.target.value)} />
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={makeDefault}
+              onChange={(e) => setMakeDefault(e.target.checked)}
+            />{" "}
+            Default engine for workspaces that don't choose one
+          </label>
+        </div>
+      )}
+      {claude && !isNew && (
+        <ClaudeCodePanel signIn={type === "claude_sub"} embedded />
       )}
       {err && <div className="error small">{err}</div>}
       <div className="row-actions">
-        <button className="btn primary" disabled={busy || !id} onClick={save}>
-          {busy ? "Saving…" : isNew ? "Add engine" : "Save"}
-        </button>
+        {showRest && (
+          <button className="btn primary" disabled={busy || !id} onClick={save}>
+            {busy ? "Saving…" : isNew ? "Add engine" : "Save"}
+          </button>
+        )}
         <button className="btn ghost" onClick={onCancel}>
           Cancel
         </button>
@@ -556,7 +618,7 @@ function EngineForm({
   );
 }
 
-interface ClaudeState {
+export interface ClaudeState {
   installed: { path: string; managed: boolean; version: string | null } | null;
   bubblewrap: boolean;
   job: {
@@ -580,9 +642,12 @@ interface ClaudeState {
 export function ClaudeCodePanel({
   signIn = true,
   embedded,
+  onState,
 }: {
   signIn?: boolean;
   embedded?: boolean;
+  /** Called with every refreshed state (for step-by-step forms). */
+  onState?: (s: ClaudeState) => void;
 }) {
   const [s, setS] = useState<ClaudeState | null>(null);
   const [latest, setLatest] = useState<string | null>(null);
@@ -594,6 +659,7 @@ export function ClaudeCodePanel({
   const load = () =>
     api.get<ClaudeState>("/claude").then((r) => {
       setS(r);
+      onState?.(r);
       if (r.login_pending) setUrl(r.login_pending);
       return r;
     });
@@ -675,7 +741,7 @@ export function ClaudeCodePanel({
           )}
         </div>
         <button
-          className="btn small"
+          className={`btn small ${installed ? "" : "primary"}`}
           disabled={busy || s.job.state === "running"}
           onClick={() =>
             run(() =>
@@ -690,18 +756,17 @@ export function ClaudeCodePanel({
             : "Install Claude Code"}
         </button>
       </div>
-      {signIn && (
+      {/* Signing in needs the program: the step appears once it is installed. */}
+      {signIn && installed && (
         <>
           <div className="claude-row">
             <span className={`dot-s ${signedIn ? "online" : "offline"}`} />
             <div className="grow">
               <b>Sign-in (Claude subscription)</b>
               <div className="muted small">
-                {!installed
-                  ? "Install Claude Code first."
-                  : signedIn
-                    ? `Signed in${s.auth?.plan ? ` · ${s.auth.plan} plan` : ""}${s.auth?.method && s.auth.method !== "claude.ai" ? ` · ${s.auth.method}` : ""}`
-                    : "Not signed in. Engines with an API key don't need this."}
+                {signedIn
+                  ? `Signed in${s.auth?.plan ? ` · ${s.auth.plan} plan` : ""}${s.auth?.method && s.auth.method !== "claude.ai" ? ` · ${s.auth.method}` : ""}`
+                  : "Not signed in. Engines with an API key don't need this."}
               </div>
             </div>
             {installed && !signedIn && !url && (
