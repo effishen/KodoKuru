@@ -1600,6 +1600,34 @@ async fn attach_file_puts_a_result_in_the_conversation() {
 }
 
 #[tokio::test]
+async fn the_workspace_thinking_level_reaches_the_model() {
+    let s = script(vec![text("Thought hard.")], vec![]);
+    let (_d, rt) = setup(s.clone(), 1).await;
+    let ws = rt.create_workspace("Think", "general", "").await.unwrap();
+    ws.update_manifest(|m| {
+        m.settings.verification = Verification::Off;
+        m.settings.thinking = Some("high".into());
+    })
+    .unwrap();
+    let main = ws.main_agent().unwrap();
+    ws.send_user_message("think about it").unwrap();
+    wait_idle(&ws, &main.id, 1).await;
+    let call = ws
+        .store()
+        .agent_events(&main.id, 0)
+        .unwrap()
+        .into_iter()
+        .find_map(|e| match e.kind {
+            EventKind::LlmCall {
+                reasoning_effort, ..
+            } => Some(reasoning_effort),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(call.as_deref(), Some("high"));
+}
+
+#[tokio::test]
 async fn ledger_survives_compaction_and_reaches_reviewers() {
     let s = script(
         vec![

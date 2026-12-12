@@ -342,7 +342,10 @@ pub async fn inspect(ws: &Arc<Workspace>) -> Result<serde_json::Value> {
     let agent = ws.main_agent()?;
     let settings = ws.settings();
     let rt = &ws.rt;
-    let engine = rt.chat_engine(&settings, agent.engine.as_deref()).await?;
+    let engine = rt
+        .chat_engine(&settings, agent.engine.as_deref())
+        .await?
+        .with_thinking(&settings);
     if engine.backend == EngineBackend::ClaudeCode {
         return crate::claude::inspect(ws, &agent, &engine).await;
     }
@@ -416,7 +419,8 @@ async fn run_turns(
     let settings = ws.settings();
     let engine = rt
         .chat_engine(&settings, engine_choice(agent, &settings).as_deref())
-        .await?;
+        .await?
+        .with_thinking(&settings);
     if engine.backend == EngineBackend::ClaudeCode {
         return crate::claude::run_turns(ws, agent, ctl, mode, &engine).await;
     }

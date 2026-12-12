@@ -289,15 +289,30 @@ fn transcript(
                 total_ms,
                 waited_ms,
                 phases,
+                waits,
                 ..
             } => {
-                out.push_str(&format!(
-                    "_Time taken: {} s (waited for the user {} s)",
-                    total_ms / 1000,
-                    waited_ms / 1000
-                ));
-                for p in phases {
-                    out.push_str(&format!("; {}: {} s", p.label, p.ms / 1000));
+                out.push_str(&format!("_Time taken: {} s", total_ms / 1000));
+                match waits {
+                    Some(w) => {
+                        out.push_str(&format!(
+                            " (working {} s, waiting {} s)",
+                            total_ms.saturating_sub(*waited_ms) / 1000,
+                            waited_ms / 1000
+                        ));
+                        for p in phases {
+                            out.push_str(&format!("; {}: {} s", p.label, p.ms / 1000));
+                        }
+                        for p in w {
+                            out.push_str(&format!("; {}: {} s", p.label, p.ms / 1000));
+                        }
+                    }
+                    None => {
+                        out.push_str(&format!(" (waited for the user {} s)", waited_ms / 1000));
+                        for p in phases {
+                            out.push_str(&format!("; {}: {} s", p.label, p.ms / 1000));
+                        }
+                    }
                 }
                 out.push_str("_\n\n");
             }
@@ -309,6 +324,9 @@ fn transcript(
                     format!(": {caption}")
                 }
             )),
+            EventKind::Shutdown {} => {
+                out.push_str(&format!("_KodoKuru shut down mid-run · {at}_\n\n"))
+            }
             EventKind::PlanApproved { .. } => {
                 out.push_str(&format!("_Plan approved by the user · {at}_\n\n"))
             }
