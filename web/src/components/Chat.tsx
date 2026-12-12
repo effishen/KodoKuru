@@ -21,6 +21,7 @@ import {
   Folder,
   Hourglass,
   Paperclip,
+  Plus,
   Pencil,
   Send,
   StopIcon,
@@ -31,7 +32,7 @@ import {
 } from "./Icons";
 import { ContextMenu, menuAt, type MenuAt } from "./Menu";
 import { rawUrl } from "./Explorer";
-import { engineList, type EnginesInfo } from "./Engines";
+import { defaultChat, engineList, type EnginesInfo } from "./Engines";
 import {
   dragHasFiles,
   filesFromDrop,
@@ -1496,70 +1497,175 @@ const THINKING: {
   { id: "max", label: "Max", claude: true },
 ];
 
-/** How hard the agent thinks, for this workspace (overrides the engine's
- *  own setting). Lists the levels the agent's engine has. */
-function ThinkingPicker({ ws }: { ws: WorkspaceDetail }) {
+/** The row under the chat box: attach on the left; on the right, quick
+ *  pickers for this workspace's engine, thinking level and way of working.
+ *  Each change saves the workspace settings and applies from the next model
+ *  call. */
+function ComposerBar({
+  ws,
+  onAttach,
+}: {
+  ws: WorkspaceDetail;
+  onAttach: () => void;
+}) {
   const [info, setInfo] = useState<EnginesInfo | null>(null);
-  const [value, setValue] = useState(ws.manifest.settings.thinking ?? "");
+  const [menu, setMenu] = useState<{
+    at: MenuAt;
+    which: "engine" | "thinking" | "mode";
+  } | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  useEffect(
-    () => setValue(ws.manifest.settings.thinking ?? ""),
-    [ws.manifest.id, ws.manifest.settings.thinking],
-  );
+  const [local, setLocal] = useState<
+    Partial<WorkspaceDetail["manifest"]["settings"]>
+  >({});
+  useEffect(() => setLocal({}), [ws.manifest.id, ws.manifest.settings]);
   useEffect(() => {
     api.get<EnginesInfo>("/engines").then(setInfo, () => {});
-  }, []);
-  const list = engineList(info);
-  const main = ws.agents.find((a) => a.agent.kind === "main");
-  const id =
-    main?.agent.engine ||
-    ws.manifest.settings.default_engine ||
-    (info?.engines.default_chat ?? "");
-  const engine = list.find((e) => e.id === id);
-  const claude = engine?.backend === "claude_code";
-  const levels = THINKING.filter((l) => (claude ? l.claude : l.others));
-  const own = engine?.reasoning_effort;
-  const save = async (v: string) => {
-    const prev = value;
-    setValue(v);
+  }, [ws.manifest.id]);
+  const settings = { ...ws.manifest.settings, ...local };
+  const save = async (patch: Partial<typeof settings>) => {
+    setLocal((l) => ({ ...l, ...patch }));
     setErr(null);
     try {
       await api.put(`/workspaces/${ws.manifest.id}/settings`, {
-        ...ws.manifest.settings,
-        thinking: v || null,
+        ...settings,
+        ...patch,
       });
     } catch (e: any) {
-      setValue(prev);
+      setLocal({});
       setErr(e.message);
     }
   };
-  const shown =
-    value && !levels.some((l) => l.id === value)
-      ? [...levels, THINKING.find((l) => l.id === value)!].filter(Boolean)
-      : levels;
+
+  // The agent's engine: its own, else the workspace's, else the default.
+  const chat = engineList(info).filter((e) => (e.kind ?? "chat") === "chat");
+  const main = ws.agents.find((a) => a.agent.kind === "main");
+  const fixed = main?.agent.engine;
+  const globalDefault = defaultChat(info);
+  const engineId = fixed || settings.default_engine || globalDefault;
+  const engine = chat.find((e) => e.id === engineId);
+  const health = (id: string) => info?.health.find((h) => h.id === id)?.status;
+  const claude = engine?.backend === "claude_code";
+  const levels = THINKING.filter((l) => (claude ? l.claude : l.others));
+  const thinking = settings.thinking ?? "";
+  const level = THINKING.find((l) => l.id === thinking);
+  const own = engine?.reasoning_effort;
+  const plan = settings.approval_mode === "plan_first";
+  const open =
+    (which: "engine" | "thinking" | "mode") => (e: React.MouseEvent) =>
+      setMenu({ at: menuAt(e, true), which });
+
+  const items =
+    menu?.which === "engine"
+      ? [
+          ...chat.map((e) => ({
+            label: e.id,
+            hint: [
+              e.model && e.model !== e.id
+                ? e.model
+                : e.backend === "claude_code" && !e.model
+                  ? "Claude"
+                  : "",
+              health(e.id) === "offline" ? "offline" : "",
+              e.id === globalDefault ? "KodoKuru's default" : "",
+            ]
+              .filter(Boolean)
+              .join(" · "),
+            checked: e.id === engineId,
+            onClick: () => save({ default_engine: e.id }),
+          })),
+        ]
+      : menu?.which === "thinking"
+        ? [
+            {
+              label: `Engine default${own ? ` (${own})` : ""}`,
+              hint: "Whatever the engine is set to",
+              checked: !thinking,
+              onClick: () => save({ thinking: null }),
+            },
+            ...levels.map((l) => ({
+              label: l.label,
+              checked: thinking === l.id,
+              onClick: () => save({ thinking: l.id }),
+            })),
+          ]
+        : [
+            {
+              label: "Auto",
+              hint: "The agent works through each request on its own",
+              checked: !plan,
+              onClick: () => save({ approval_mode: "autonomous" }),
+            },
+            {
+              label: "Plan first",
+              hint: "It only investigates, then waits for you to approve its plan",
+              checked: plan,
+              onClick: () => save({ approval_mode: "plan_first" }),
+            },
+          ];
+
   return (
-    <label
-      className={`think-pick ${value ? "set" : ""}`}
-      title={
-        err ??
-        "How hard the model thinks in this workspace. Applies from the next model call; it overrides the engine's own setting."
-      }
-    >
-      <Brain size={14} />
-      <span className="think-word">Thinking:</span>
-      <select
-        aria-label="Thinking level"
-        value={value}
-        onChange={(e) => save(e.target.value)}
+    <div className="composer-bar">
+      <button
+        className="bar-btn icon"
+        title="Attach files (or drop them anywhere on the chat, or paste)"
+        aria-label="Attach files"
+        onClick={onAttach}
       >
-        <option value="">Default{own ? ` (${own})` : ""}</option>
-        {shown.map((l) => (
-          <option key={l.id} value={l.id}>
-            {l.label}
-          </option>
-        ))}
-      </select>
-    </label>
+        <Plus size={17} />
+      </button>
+      {err && <span className="bar-err">{err}</span>}
+      <div className="bar-right">
+        <button
+          className="bar-btn"
+          title={
+            fixed
+              ? `This agent always uses ${fixed}`
+              : "Engine for this workspace's agent (from the next message)"
+          }
+          disabled={!!fixed}
+          aria-haspopup="menu"
+          onClick={open("engine")}
+        >
+          {health(engineId) === "offline" && (
+            <span className="status-dot error" />
+          )}
+          <span className="bar-label">
+            {engine?.model || engineId || "Engine"}
+          </span>
+          <span className="bar-sub">
+            {engine?.model && engine.model !== engineId ? engineId : ""}
+          </span>
+          <Chevron open size={12} />
+        </button>
+        <button
+          className={`bar-btn ${thinking ? "set" : ""}`}
+          title="How hard the model thinks in this workspace"
+          aria-haspopup="menu"
+          onClick={open("thinking")}
+        >
+          <span className="bar-label">
+            {level
+              ? level.label
+              : own
+                ? (THINKING.find((l) => l.id === own)?.label ?? own)
+                : "Thinking"}
+          </span>
+          <Chevron open size={12} />
+        </button>
+        <button
+          className={`bar-btn ${plan ? "set" : ""}`}
+          title="Way of working"
+          aria-haspopup="menu"
+          onClick={open("mode")}
+        >
+          <span className="bar-label">{plan ? "Plan first" : "Auto"}</span>
+          <Chevron open size={12} />
+        </button>
+      </div>
+      {menu && (
+        <ContextMenu at={menu.at} items={items} onClose={() => setMenu(null)} />
+      )}
+    </div>
   );
 }
 
@@ -1764,13 +1870,6 @@ export function Chat({
           </div>
         )}
         <div className="composer">
-          <button
-            className="icon-btn attach-btn"
-            title="Attach files (or drop them anywhere on the chat, or paste)"
-            onClick={() => pick.current?.click()}
-          >
-            <Paperclip size={17} />
-          </button>
           <input
             ref={pick}
             type="file"
@@ -1823,7 +1922,6 @@ export function Chat({
             }}
           />
           <div className="composer-actions">
-            <ThinkingPicker ws={ws} />
             {running && (
               <button className="icon-btn" title="Stop" onClick={stop}>
                 <StopIcon size={16} />
@@ -1841,6 +1939,7 @@ export function Chat({
             </button>
           </div>
         </div>
+        <ComposerBar ws={ws} onAttach={() => pick.current?.click()} />
       </div>
     </div>
   );
