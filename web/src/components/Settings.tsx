@@ -1202,6 +1202,25 @@ function WorkspaceSettingsView({
         </label>
       </details>
       <label>
+        Thinking level
+        <select
+          value={s.thinking ?? ""}
+          onChange={(e) => set("thinking", e.target.value || null)}
+        >
+          <option value="">Each engine's own setting</option>
+          <option value="minimal">Minimal</option>
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+          <option value="xhigh">Extra high (Claude)</option>
+          <option value="max">Max (Claude)</option>
+        </select>
+        <span className="muted small">
+          Also in the chat box. Engines without a level take the nearest one
+          (Claude has no Minimal; others stop at High).
+        </span>
+      </label>
+      <label>
         Time-taken summary under the agent's final reply
         <select
           value={s.time_summary ?? "long"}

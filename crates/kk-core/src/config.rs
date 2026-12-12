@@ -364,6 +364,36 @@ fn is_default_backend(b: &EngineBackend) -> bool {
     *b == EngineBackend::Openai
 }
 
+/// Thinking levels a workspace can choose, lowest first.
+pub const THINKING_LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// The effort to send for a chosen thinking level: the nearest one this
+/// backend has (Claude Code has no "minimal"; Codex and OpenAI-compatible
+/// servers stop at "high").
+pub fn effort_for(level: &str, backend: &EngineBackend) -> String {
+    let level = if THINKING_LEVELS.contains(&level) {
+        level
+    } else {
+        "medium"
+    };
+    match backend {
+        EngineBackend::ClaudeCode if level == "minimal" => "low".into(),
+        EngineBackend::ClaudeCode => level.into(),
+        _ if matches!(level, "xhigh" | "max") => "high".into(),
+        _ => level.into(),
+    }
+}
+
+impl EngineConfig {
+    /// This engine with the workspace's thinking level, if it chose one.
+    pub fn with_thinking(mut self, settings: &WorkspaceSettings) -> Self {
+        if let Some(level) = settings.thinking.as_deref().filter(|l| !l.is_empty()) {
+            self.reasoning_effort = Some(effort_for(level, &self.backend));
+        }
+        self
+    }
+}
+
 /// Effort levels Claude Code accepts (`--effort`).
 pub const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
@@ -521,6 +551,11 @@ pub struct WorkspaceSettings {
     /// Claude orchestrates and local models do the delegated work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helper_engine: Option<String>,
+    /// How hard the agents think, overriding their engines' own
+    /// `reasoning_effort`: minimal, low, medium, high, xhigh or max (None:
+    /// the engine's setting). Mapped to the nearest level the backend has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
     /// Engine ids the agent may use. Empty means all.
     #[serde(default)]
     pub allowed_engines: Vec<String>,
@@ -830,6 +865,50 @@ fn default_max_vms() -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn workspace_thinking_maps_to_each_backend() {
+        let e = |backend: &str| -> EngineConfig {
+            toml::from_str(&format!(
+                "id = \"e\"\nbackend = \"{backend}\"\nreasoning_effort = \"low\""
+            ))
+            .unwrap()
+        };
+        let mut ws = WorkspaceSettings::default();
+        assert_eq!(
+            e("openai").with_thinking(&ws).reasoning_effort.as_deref(),
+            Some("low"),
+            "no choice: the engine's own"
+        );
+        ws.thinking = Some("max".into());
+        assert_eq!(
+            e("openai").with_thinking(&ws).reasoning_effort.as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            e("codex").with_thinking(&ws).reasoning_effort.as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            e("claude_code")
+                .with_thinking(&ws)
+                .reasoning_effort
+                .as_deref(),
+            Some("max")
+        );
+        ws.thinking = Some("minimal".into());
+        assert_eq!(
+            e("claude_code")
+                .with_thinking(&ws)
+                .reasoning_effort
+                .as_deref(),
+            Some("low")
+        );
+        assert_eq!(
+            e("codex").with_thinking(&ws).reasoning_effort.as_deref(),
+            Some("minimal")
+        );
+    }
+
     use super::*;
 
     #[test]

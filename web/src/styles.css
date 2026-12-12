@@ -3055,3 +3055,62 @@ a.btn {
   gap: 6px;
   text-decoration: none;
 }
+
+/* A finished wait, in the conversation */
+.wait-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--warn);
+}
+.wait-line b {
+  font-variant-numeric: tabular-nums;
+}
+.time-taken ul ul {
+  margin: 0;
+  color: var(--muted);
+}
+
+/* Thinking level, in the chat box */
+.composer-actions {
+  align-items: center;
+}
+.think-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12.5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 4px 2px 8px;
+  cursor: pointer;
+}
+.think-pick.set {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.think-pick select {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 2px 2px;
+  cursor: pointer;
+  max-width: 200px;
+}
+.think-pick select:focus {
+  outline: none;
+}
+.think-pick:focus-within {
+  border-color: var(--accent);
+}
+@media (max-width: 600px) {
+  .think-word {
+    display: none;
+  }
+  .think-pick select {
+    max-width: 96px;
+  }
+}

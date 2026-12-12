@@ -160,9 +160,13 @@ type EventBody =
       started: string;
       ended: string;
       total_ms: number;
+      /** All waiting (in the total). Older summaries: approval only, not in it. */
       waited_ms: number;
       phases: { label: string; ms: number }[];
+      /** Waiting by kind; absent in older summaries. */
+      waits?: { label: string; ms: number }[];
     }
+  | { type: "shutdown" }
   | {
       type: "rewind";
       checkpoint: string;
@@ -359,6 +363,8 @@ export interface WorkspaceSettings {
   auto_checkpoints: boolean;
   keep_checkpoints: number;
   time_summary: "off" | "long" | "always";
+  /** Overrides the engines' thinking level (null: each engine's own). */
+  thinking?: string | null;
 }
 
 export interface WorkspaceDetail {

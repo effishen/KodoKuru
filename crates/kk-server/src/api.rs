@@ -1148,6 +1148,17 @@ pub async fn put_settings(
     Json(s): Json<WorkspaceSettings>,
 ) -> R {
     let w = ws(&st, &a, &id).await?;
+    if let Some(t) = s.thinking.as_deref().filter(|t| !t.is_empty()) {
+        if !kk_core::THINKING_LEVELS.contains(&t) {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "thinking level is one of {}",
+                    kk_core::THINKING_LEVELS.join(", ")
+                ),
+            ));
+        }
+    }
     for e in [
         Some(&s.default_engine),
         s.helper_engine.as_ref(),

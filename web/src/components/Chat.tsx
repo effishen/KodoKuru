@@ -31,6 +31,7 @@ import {
 } from "./Icons";
 import { ContextMenu, menuAt, type MenuAt } from "./Menu";
 import { rawUrl } from "./Explorer";
+import { engineList, type EnginesInfo } from "./Engines";
 import {
   dragHasFiles,
   filesFromDrop,
@@ -830,6 +831,7 @@ function Timeline({
     return m;
   }, [events]);
   const helpers = useMemo(() => helperMap(events, agentId), [events, agentId]);
+  const waits = useMemo(() => waitsOf(events, agentId), [events, agentId]);
   const agentsById = useMemo(
     () => new Map(ws.agents.map((a) => [a.agent.id, a])),
     [ws.agents],
@@ -1002,6 +1004,12 @@ function Timeline({
           </Collapsible>,
         );
         break;
+      case "run_state":
+      case "shutdown": {
+        const w = waits.get(e.seq);
+        if (w?.end) items.push(<WaitLine key={e.seq} start={e.ts} w={w} />);
+        break;
+      }
       case "attachment":
         items.push(<AttachmentCard key={e.seq} wsId={ws.manifest.id} e={e} />);
         break;
@@ -1196,30 +1204,135 @@ function TimeTaken({ e }: { e: Extract<KEvent, { type: "time_taken" }> }) {
       .find((p) => p.type === "timeZoneName")?.value ?? "";
   const day =
     a.toDateString() === b.toDateString() ? "" : `${b.toLocaleDateString()} `;
-  const active = Math.max(0, e.total_ms - e.waited_ms);
+  const when = (
+    <span className="muted">
+      ({hm(a)}–{day}
+      {hm(b)} {tz})
+    </span>
+  );
+  if (!e.waits) {
+    // An older summary: approval waits were left out of the total.
+    return (
+      <div className="time-taken">
+        <div>
+          <b>Time taken:</b> {durText(Math.max(0, e.total_ms - e.waited_ms))}{" "}
+          {when}
+        </div>
+        {e.phases.length > 1 && (
+          <ul>
+            {e.phases.map((p, i) => (
+              <li key={i}>
+                {p.label}: {durText(p.ms)}
+              </li>
+            ))}
+          </ul>
+        )}
+        {e.waited_ms >= 1000 && (
+          <div className="muted">
+            Waiting for your approval: {durText(e.waited_ms)} (not counted)
+          </div>
+        )}
+      </div>
+    );
+  }
+  const working = Math.max(0, e.total_ms - e.waited_ms);
   return (
     <div className="time-taken">
       <div>
-        <b>Time taken:</b> {durText(active)}{" "}
-        <span className="muted">
-          ({hm(a)}–{day}
-          {hm(b)} {tz})
-        </span>
+        <b>Time taken:</b> {durText(e.total_ms)} {when}
       </div>
-      {e.phases.length > 1 && (
-        <ul>
-          {e.phases.map((p, i) => (
-            <li key={i}>
-              {p.label}: {durText(p.ms)}
-            </li>
-          ))}
-        </ul>
-      )}
-      {e.waited_ms >= 1000 && (
-        <div className="muted">
-          Waiting for your approval: {durText(e.waited_ms)} (not counted)
-        </div>
-      )}
+      <ul>
+        <li>
+          Working: {durText(working)}
+          {e.phases.length > 1 && (
+            <ul>
+              {e.phases.map((p, i) => (
+                <li key={i}>
+                  {p.label}: {durText(p.ms)}
+                </li>
+              ))}
+            </ul>
+          )}
+        </li>
+        <li>
+          Waiting: {durText(e.waited_ms)}
+          {e.waits.length > 0 && (
+            <ul>
+              {e.waits.map((p, i) => (
+                <li key={i}>
+                  {p.label}: {durText(p.ms)}
+                </li>
+              ))}
+            </ul>
+          )}
+        </li>
+      </ul>
+    </div>
+  );
+}
+
+type Wait = { end: string | null; text: string };
+
+/** Finished waits of one agent, keyed by the event where each began: from a
+ *  waiting state (or KodoKuru shutting down) to when it ran again. */
+function waitsOf(events: KEvent[], agentId: string): Map<number, Wait> {
+  const out = new Map<number, Wait>();
+  let open: { seq: number; kind: string; text: string } | null = null;
+  const close = (ts: string) => {
+    if (open) out.set(open.seq, { end: ts, text: open.text });
+    open = null;
+  };
+  for (const e of events) {
+    if (e.agent_id !== agentId) continue;
+    if (e.type === "shutdown") {
+      if (open?.kind !== "restart") {
+        close(e.ts);
+        open = {
+          seq: e.seq,
+          kind: "restart",
+          text: "while KodoKuru restarted (stopped, then waiting to be unlocked)",
+        };
+      }
+      continue;
+    }
+    if (e.type !== "run_state") continue;
+    const s = e.state;
+    let kind = "";
+    let text = "";
+    if (s.state === "waiting_engine" && s.queued) {
+      kind = `queued:${s.engine}`;
+      text = `queued for ${s.engine}: ${s.reason}`;
+    } else if (s.state === "waiting_engine") {
+      kind = `engine:${s.engine}`;
+      text = `for ${s.engine}: ${s.reason}`;
+    } else if (s.state === "waiting_approval") {
+      kind = "approval";
+      text = "for your approval";
+    } else if (s.state === "locked") {
+      kind = open?.kind === "restart" ? "restart" : "locked";
+      text =
+        open?.kind === "restart" ? open.text : "for KodoKuru to be unlocked";
+    } else if (s.state === "paused" || s.state === "stopped") {
+      kind = "stopped";
+      text = "while stopped, until you continued";
+    }
+    if (kind && open?.kind === kind) continue;
+    close(e.ts);
+    if (kind) open = { seq: e.seq, kind, text };
+  }
+  return out;
+}
+
+/** A finished wait, where it happened in the conversation. */
+function WaitLine({ start, w }: { start: string; w: Wait }) {
+  const ms = Date.parse(w.end!) - Date.parse(start);
+  if (!(ms >= 1000)) return null;
+  return (
+    <div className="wait-line">
+      <Hourglass size={13} />
+      <span>
+        Waited <b>{sinceText(Math.round(ms / 1000) * 1000)}</b> {w.text}
+      </span>
     </div>
   );
 }
@@ -1366,6 +1479,87 @@ function ActivityLine({
         {detail && <div className="activity-detail">{detail}</div>}
       </div>
     </div>
+  );
+}
+
+const THINKING: {
+  id: string;
+  label: string;
+  claude?: boolean;
+  others?: boolean;
+}[] = [
+  { id: "minimal", label: "Minimal", others: true },
+  { id: "low", label: "Low", claude: true, others: true },
+  { id: "medium", label: "Medium", claude: true, others: true },
+  { id: "high", label: "High", claude: true, others: true },
+  { id: "xhigh", label: "Extra high", claude: true },
+  { id: "max", label: "Max", claude: true },
+];
+
+/** How hard the agent thinks, for this workspace (overrides the engine's
+ *  own setting). Lists the levels the agent's engine has. */
+function ThinkingPicker({ ws }: { ws: WorkspaceDetail }) {
+  const [info, setInfo] = useState<EnginesInfo | null>(null);
+  const [value, setValue] = useState(ws.manifest.settings.thinking ?? "");
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(
+    () => setValue(ws.manifest.settings.thinking ?? ""),
+    [ws.manifest.id, ws.manifest.settings.thinking],
+  );
+  useEffect(() => {
+    api.get<EnginesInfo>("/engines").then(setInfo, () => {});
+  }, []);
+  const list = engineList(info);
+  const main = ws.agents.find((a) => a.agent.kind === "main");
+  const id =
+    main?.agent.engine ||
+    ws.manifest.settings.default_engine ||
+    (info?.engines.default_chat ?? "");
+  const engine = list.find((e) => e.id === id);
+  const claude = engine?.backend === "claude_code";
+  const levels = THINKING.filter((l) => (claude ? l.claude : l.others));
+  const own = engine?.reasoning_effort;
+  const save = async (v: string) => {
+    const prev = value;
+    setValue(v);
+    setErr(null);
+    try {
+      await api.put(`/workspaces/${ws.manifest.id}/settings`, {
+        ...ws.manifest.settings,
+        thinking: v || null,
+      });
+    } catch (e: any) {
+      setValue(prev);
+      setErr(e.message);
+    }
+  };
+  const shown =
+    value && !levels.some((l) => l.id === value)
+      ? [...levels, THINKING.find((l) => l.id === value)!].filter(Boolean)
+      : levels;
+  return (
+    <label
+      className={`think-pick ${value ? "set" : ""}`}
+      title={
+        err ??
+        "How hard the model thinks in this workspace. Applies from the next model call; it overrides the engine's own setting."
+      }
+    >
+      <Brain size={14} />
+      <span className="think-word">Thinking:</span>
+      <select
+        aria-label="Thinking level"
+        value={value}
+        onChange={(e) => save(e.target.value)}
+      >
+        <option value="">Default{own ? ` (${own})` : ""}</option>
+        {shown.map((l) => (
+          <option key={l.id} value={l.id}>
+            {l.label}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }
 
@@ -1629,6 +1823,7 @@ export function Chat({
             }}
           />
           <div className="composer-actions">
+            <ThinkingPicker ws={ws} />
             {running && (
               <button className="icon-btn" title="Stop" onClick={stop}>
                 <StopIcon size={16} />

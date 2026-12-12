@@ -131,6 +131,8 @@ Per-workspace encryption under the vault key is on the roadmap if a threat model
 - an **Add engine** form for your own server, Claude (subscription), Claude (API key) or another API provider;
 - edit, make default and remove on each engine.
 
+**Thinking level.** Each engine can set `reasoning_effort`. A workspace can override it for its agents (`thinking`: minimal, low, medium, high, xhigh, max) from the chat box ("Thinking: …", next to Send) or its Workspace settings. It applies from the next model call, for the agent and its helpers; reviewers and compaction keep their engines' settings. Each backend gets the nearest level it has: Claude Code has no minimal (→ low), and Codex and OpenAI-compatible servers stop at high (xhigh and max → high). For OpenAI-compatible servers it's sent as `reasoning_effort`, which servers that don't support it may ignore.
+
 **Choosing a model.** Once a server address is filled in (and a key, if it needs one), the form asks the server for its models (`POST /engines/models`, admin only; `GET <address>/models` with the typed key or, when editing, the stored one) and offers them in a list with each one's context size where the server reports it. "Type a name instead" is always there; if the server can't be reached, the form says why and the field stays a text box.
 
 Form changes go through `toml_edit`, so comments and hand-written keys stay. Keys typed in the form go to the vault, never into the file. Each workspace picks its agent, helper and reviewer engines from dropdowns, and its agent engine already at creation. The raw file stays editable under *Advanced*, for every option and for voice and image engines.
@@ -474,11 +476,15 @@ The older checkpoint API (`/workspaces/{id}/checkpoints`, rewind to a checkpoint
 
 The sidebar shows the same under each workspace's name (`status` in `GET /workspaces`): *Working* (with the number of agents if more than one), *Queued for <engine>*, *Waiting for <engine>*, *Needs your approval*, *Paused*, or *Stopped: error*. A main agent that is only waiting for its helpers takes their state. The list refreshes as soon as a run state or approval changes in any workspace. `kodokuru status` reports queued agents too.
 
+**Waits in the conversation.** Every finished wait shows as a line where it happened, between the tool call and the reply it held up. It gives how long it lasted and why: *Waited 14 s queued for slowy: busy with 1 other request*, *for your approval*, *for local: offline*, *while KodoKuru restarted*, *while stopped, until you continued*. A wait that's still going shows in the activity box instead.
+
 **Time taken.** When a run ends with a final reply, KodoKuru adds a "Time taken" summary under it (`TimeTaken` event; `kk_agent::timing`). It's measured from the event log, not by the model:
 - start and end times, in the viewer's time zone;
-- the active total;
-- phases. When the agent kept a checklist, each item runs from when it was started (or the previous item finished) to when it was completed, plus "Getting started" and "Final checks and reply" when those took 30 s or more. Without a checklist, the phases are model time, tools and helpers, and time queued or waiting for engines;
-- time waiting for your approval, shown separately and not counted as active.
+- the **total is wall-clock time**, waits included, split into:
+  - **Working**, by phase. With a checklist, each item runs from when it was started (or the previous item finished) to when it was completed, plus "Getting started" and "Final checks and reply" when those took 30 s or more. Without one, the phases are model time and tools and helpers. Waits inside a phase are taken out of it, and anything left over is "Other".
+  - **Waiting**, by kind: your approval, queued for a busy engine, waiting for an offline engine (or a usage limit), KodoKuru restarting, stopped or paused until you continued.
+
+Working and waiting add up to the total. The kinds come from the agents' run states. A main agent that's only waiting for its helpers takes their state. KodoKuru records a `Shutdown` marker for agents that were mid-run when it stopped, so the downtime and the wait to be unlocked count as waiting, not working.
 
 Workspace setting `time_summary`: `long` (default: 2 min or more, a checklist of two or more items, or eight or more tool calls), `always` or `off`.
 
@@ -606,7 +612,7 @@ UI conventions (every screen follows them):
 
 ## Status
 
-Built and tested (120 automated tests, plus browser runs against a mock engine):
+Built and tested (124 automated tests, plus browser runs against a mock engine):
 - **File explorer** (the real HTTP API, `kk-server/tests/files.rs`): upload into new folders, no silent overwrite, stale saves refused, binary detection, mkdir/rename/delete, moving a folder into itself refused, the top folder and paths outside it refused, the inputs root, folder downloads as .zip, HTML forced to download, and members locked out of others' files.
 - **Users and roles** (the real HTTP API, `kk-server/tests/users.rs`): members can't reach secrets, users, evals, Claude Code, Codex or engine changes; see only shared engines, without configuration; see only their own workspaces, and every route into someone else's answers "not found"; can't pick unshared engines at creation or in settings; can't unlock after a restart (tested with a second server on the same home). Admins see everything and reassign workspaces. Password changes and resets end other sessions; removing a user ends theirs; admins can't remove or demote themselves. Vault tests cover version-1 migration, promotion and demotion, and the always-an-unlocking-admin rule.
 - **Inference** (mock OpenAI-compatible servers):
@@ -630,7 +636,8 @@ Built and tested (120 automated tests, plus browser runs against a mock engine):
   - editing a message rewinds files and conversation to just before it (only your own messages; no undo point);
   - `attach_file` adds a card for a workspace file, and refuses `/inputs` and missing paths;
   - the export has what was chosen and never workspace files or secret values (scrubbed), and a member's export holds only their own workspaces (`kk-server/tests/export.rs`);
-  - the time-taken summary follows its setting and lands under the final reply; its phases (checklist, approvals not counted, model/tools/engine waits) have unit tests;
+  - the time-taken summary follows its setting and lands under the final reply; its total includes waits (approval, queue, restart, helpers' waits), which are listed by kind and taken out of the phases (`timing` unit tests);
+  - the workspace thinking level reaches the model call, mapped per backend; its phases (checklist, approvals not counted, model/tools/engine waits) have unit tests;
   - earlier features: checklist nudge, skills, parallel helpers, reviewer FAIL then PASS, resume after a crash, locked runtime, evals, VM proposals, the memory budget, read-only `/inputs`.
 - **Kernel-level:**
   - read-only confinement against the real kernel (bind remount, `no_new_privs`, can't be undone);

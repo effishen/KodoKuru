@@ -322,6 +322,9 @@ pub enum EventKind {
         /// Size in bytes when attached (a folder: its files' total).
         size: u64,
     },
+    /// KodoKuru shut down while this agent was mid-run (it resumes after the
+    /// restart). Lets time summaries count the downtime as waiting.
+    Shutdown {},
     /// How long a run took, added under its final reply (see
     /// `WorkspaceSettings::time_summary`). Times are measured by KodoKuru,
     /// not by the model. `phases` follow the agent's checklist when it kept
@@ -330,9 +333,15 @@ pub enum EventKind {
         started: crate::Timestamp,
         ended: crate::Timestamp,
         total_ms: u64,
-        /// Time spent waiting for you (approvals); not counted as active.
+        /// Time spent waiting (all of `waits`); included in `total_ms`.
+        /// Before `waits` existed: only approval waits, not in the total.
         waited_ms: u64,
+        /// Working time, by phase.
         phases: Vec<TimePhase>,
+        /// Waiting time, by kind (approval, busy engine, offline engine,
+        /// restart, stopped or paused). Absent in older summaries.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waits: Option<Vec<TimePhase>>,
     },
     /// An agent that runs on an external agent engine (Claude Code) has a
     /// conversation there too: its session id, and the last event of this

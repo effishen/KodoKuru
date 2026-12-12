@@ -601,6 +601,10 @@ impl Workspace {
     }
 
     pub async fn shutdown(&self) {
+        let mid_run: Vec<String> = self.runs.lock().unwrap().keys().cloned().collect();
+        for id in mid_run {
+            let _ = self.emit(Some(&id), EventKind::Shutdown {});
+        }
         self.cancel_all(StopReason::Shutdown);
         for _ in 0..50 {
             if self.runs.lock().unwrap().is_empty() {
