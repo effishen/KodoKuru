@@ -4,10 +4,17 @@ export type MenuItem = {
   label: string;
   icon?: React.ReactNode;
   danger?: boolean;
+  /** The current choice (a check mark). */
+  checked?: boolean;
+  /** A second, muted line. */
+  hint?: string;
+  disabled?: boolean;
   onClick: () => void;
 };
 
-export type MenuAt = { x: number; y: number };
+/** Where to open: `up` puts the menu above the point (for controls near the
+ *  bottom of the window). */
+export type MenuAt = { x: number; y: number; up?: boolean };
 
 /** A small menu at a point (a right-click or a ⋯ button). Closes on a
  *  click elsewhere, Escape, scrolling or resizing; kept inside the window. */
@@ -26,12 +33,16 @@ export function ContextMenu({
     const el = ref.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
+    const y = at.up ? at.y - r.height - 6 : at.y;
     setPos({
       x: Math.max(8, Math.min(at.x, window.innerWidth - r.width - 8)),
-      y: Math.max(8, Math.min(at.y, window.innerHeight - r.height - 8)),
+      y: Math.max(8, Math.min(y, window.innerHeight - r.height - 8)),
     });
-    el.querySelector<HTMLButtonElement>("button")?.focus();
-  }, [at.x, at.y]);
+    (
+      el.querySelector<HTMLButtonElement>("button[aria-checked=true]") ??
+      el.querySelector<HTMLButtonElement>("button:not(:disabled)")
+    )?.focus();
+  }, [at.x, at.y, at.up]);
   useEffect(() => {
     const down = (e: PointerEvent) => {
       if (!ref.current?.contains(e.target as Node)) onClose();
@@ -69,15 +80,21 @@ export function ContextMenu({
       {items.map((it) => (
         <button
           key={it.label}
-          role="menuitem"
-          className={it.danger ? "danger" : undefined}
+          role={it.checked === undefined ? "menuitem" : "menuitemradio"}
+          aria-checked={it.checked}
+          disabled={it.disabled}
+          className={`${it.danger ? "danger" : ""} ${it.hint ? "two-line" : ""}`}
           onClick={() => {
             onClose();
             it.onClick();
           }}
         >
           {it.icon}
-          {it.label}
+          <span className="ctx-text">
+            <span>{it.label}</span>
+            {it.hint && <span className="ctx-hint">{it.hint}</span>}
+          </span>
+          {it.checked && <span className="ctx-check">✓</span>}
         </button>
       ))}
     </div>
@@ -86,8 +103,10 @@ export function ContextMenu({
 
 /** Where to open a menu for a right-click or for the button that was
  *  clicked (under it, right-aligned). */
-export function menuAt(e: React.MouseEvent): MenuAt {
+export function menuAt(e: React.MouseEvent, up = false): MenuAt {
   if (e.type === "contextmenu") return { x: e.clientX, y: e.clientY };
   const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-  return { x: r.right - 160, y: r.bottom + 4 };
+  return up
+    ? { x: r.right - 160, y: r.top, up: true }
+    : { x: r.right - 160, y: r.bottom + 4 };
 }

@@ -2635,13 +2635,6 @@ a.icon-btn {
   border-color: var(--err);
   color: var(--err);
 }
-.composer .attach-btn {
-  align-self: flex-end;
-  flex: none;
-}
-.composer {
-  padding-left: 8px;
-}
 
 /* ---- Token speeds ---- */
 .thinking-head .speed {
@@ -3072,45 +3065,111 @@ a.btn {
   color: var(--muted);
 }
 
-/* Thinking level, in the chat box */
+/* The row under the chat box: attach, then engine · thinking · mode */
 .composer-actions {
   align-items: center;
 }
-.think-pick {
+.composer-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 4px 0;
+  min-width: 0;
+}
+.bar-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.bar-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  color: var(--muted);
-  font-size: 12.5px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 2px 4px 2px 8px;
-  cursor: pointer;
-}
-.think-pick.set {
-  color: var(--accent);
-  border-color: var(--accent);
-}
-.think-pick select {
+  gap: 5px;
+  background: none;
   border: 0;
-  background: transparent;
-  color: inherit;
+  border-radius: 8px;
+  padding: 4px 8px;
   font: inherit;
-  padding: 2px 2px;
+  font-size: 13px;
+  color: var(--muted);
   cursor: pointer;
-  max-width: 200px;
+  min-width: 0;
+  white-space: nowrap;
 }
-.think-pick select:focus {
+.bar-btn.icon {
+  padding: 5px;
+  color: var(--text);
+}
+.bar-btn:hover:not(:disabled),
+.bar-btn:focus-visible {
+  background: var(--bubble);
+  color: var(--text);
   outline: none;
 }
-.think-pick:focus-within {
-  border-color: var(--accent);
+.bar-btn:disabled {
+  cursor: default;
+}
+.bar-btn.set {
+  color: var(--text);
+}
+.bar-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 220px;
+}
+.bar-sub {
+  font-size: 12px;
+  opacity: 0.75;
+}
+.bar-sub:empty {
+  display: none;
+}
+.bar-btn .chev {
+  flex: none;
+  opacity: 0.7;
+}
+.bar-err {
+  font-size: 12px;
+  color: var(--err);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 @media (max-width: 600px) {
-  .think-word {
+  .bar-sub {
     display: none;
   }
-  .think-pick select {
-    max-width: 96px;
+  .bar-label {
+    max-width: 110px;
   }
+  .bar-btn {
+    padding: 4px 6px;
+  }
+}
+.ctx-menu {
+  max-width: min(360px, calc(100vw - 16px));
+}
+.ctx-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+.ctx-hint {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: normal;
+}
+.ctx-menu button.two-line {
+  align-items: flex-start;
+}
+.ctx-menu button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.ctx-check {
+  color: var(--accent);
+  margin-left: 8px;
 }
