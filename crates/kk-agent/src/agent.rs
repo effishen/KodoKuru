@@ -491,6 +491,8 @@ async fn run_turns(
         .min(limits.max_output_tokens);
 
     let mut steps = 0u32;
+    // Rounds in a row with the same tool calls and the same results.
+    let (mut last_round, mut same_rounds) = (0u64, 0u32);
     let mut gate = Gate::default();
     let mut empty_replies = 0u32;
     let mut cutoffs = 0u32;
@@ -647,7 +649,7 @@ async fn run_turns(
 
         if !resp.tool_calls.is_empty() {
             did_work = true;
-            execute_calls(
+            let round = execute_calls(
                 ws,
                 &tctx,
                 &tools,
@@ -656,10 +658,31 @@ async fn run_turns(
             )
             .await?;
             steps += 1;
-            if steps >= settings.max_steps_per_run {
+            let limit = settings.max_steps_per_run;
+            if limit > 0 && steps >= limit {
                 return exit(Exit::Paused(format!(
-                    "reached the limit of {} tool steps in one run",
-                    settings.max_steps_per_run
+                    "reached the limit of {limit} tool steps in one run"
+                )));
+            }
+            // An agent that does the same thing again and again, with the
+            // same results, makes no progress: warn it, then pause.
+            if round == last_round {
+                same_rounds += 1;
+            } else {
+                (last_round, same_rounds) = (round, 1);
+            }
+            if same_rounds == STUCK_WARN {
+                harness(
+                    ws,
+                    &agent.id,
+                    &format!(
+                        "You made the same tool calls {STUCK_WARN} times in a row, and got the same results. \
+                         Do not do this again. Try a different approach, or report what stops you."
+                    ),
+                )?;
+            } else if same_rounds >= STUCK_PAUSE {
+                return exit(Exit::Paused(format!(
+                    "the agent made the same tool calls {STUCK_PAUSE} times in a row with the same results"
                 )));
             }
             continue;
@@ -968,17 +991,21 @@ async fn execute_calls(
     tools: &[Arc<dyn Tool>],
     calls: &[ToolCall],
     parallel: usize,
-) -> Result<(), Abort> {
+) -> Result<u64, Abort> {
+    use std::hash::{Hash, Hasher};
     let n = calls.len();
     let mut results: Vec<Option<(String, bool)>> = vec![None; n];
     let mut emitted = 0usize;
-    let flush =
+    // A fingerprint of the calls and their results, to find a stuck agent.
+    let mut print = std::collections::hash_map::DefaultHasher::new();
+    let mut flush =
         |results: &mut Vec<Option<(String, bool)>>, emitted: &mut usize| -> Result<(), Abort> {
             while *emitted < n {
                 let Some((output, is_error)) = results[*emitted].take() else {
                     break;
                 };
                 let c = &calls[*emitted];
+                (&c.name, &c.arguments, &output, is_error).hash(&mut print);
                 ws.emit(
                     Some(&ctx.agent.id),
                     EventKind::ToolResult {
@@ -1034,8 +1061,13 @@ async fn execute_calls(
         results[i] = Some(execute_tool(ws, ctx, tools, &calls[i]).await?);
         flush(&mut results, &mut emitted)?;
     }
-    Ok(())
+    Ok(print.finish())
 }
+
+/// Rounds in a row with the same calls and results before a warning, and
+/// before the run pauses.
+const STUCK_WARN: u32 = 3;
+const STUCK_PAUSE: u32 = 6;
 
 fn harness(ws: &Workspace, agent_id: &str, text: &str) -> Result<()> {
     // Emitted directly (not send_message) so it doesn't re-wake this run.

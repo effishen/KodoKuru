@@ -362,7 +362,8 @@ Only a `pass` from a reviewer shows as **Verified**. All other results show as w
 - Read-only helpers run in parallel. Helpers that can change files run one at a time, so their edits cannot mix. The event log keeps the source of each change.
 
 **Budgets** (all for each workspace, in its Workspace settings: right-click the workspace in the sidebar):
-- `max_steps_per_run` tool rounds (150). After that, the run is *paused*;
+- `max_steps_per_run` tool rounds (0: no limit, the default). After that, the run is *paused*;
+- a stuck agent: when the same tool calls give the same results 3 rounds in a row, the agent gets a warning. At 6 rounds, the run is *paused*. This applies with or without a step limit;
 - `max_parallel_helpers` (3), also limited by the `max_concurrent` of the engine;
 - `max_continuations` (3), `max_self_checks` (2), `max_reviews` (2), `checklist_reminders` (1);
 - `control_max_tokens`: the output budget for self-checks and summaries. By default, it is the full output budget of the engine with the sampling settings of the engine. Thus reasoning models have space to think.

@@ -1085,10 +1085,21 @@ function WorkspaceSettingsView({
         Max tool steps per run{" "}
         <input
           type="number"
-          value={s.max_steps_per_run}
-          onChange={(e) => set("max_steps_per_run", +e.target.value)}
+          min={0}
+          placeholder="No limit"
+          value={s.max_steps_per_run || ""}
+          onChange={(e) =>
+            set(
+              "max_steps_per_run",
+              Math.max(0, Math.floor(+e.target.value || 0)),
+            )
+          }
         />
       </label>
+      <p className="muted">
+        Empty or 0 means no limit. A run that repeats the same tool calls with
+        the same results pauses after 6 rounds.
+      </p>
       <details className="budgets">
         <summary>Orchestration budgets and limits</summary>
         <label>

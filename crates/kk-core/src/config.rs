@@ -564,6 +564,7 @@ pub struct WorkspaceSettings {
     /// in VMs (the host is shared with other users).
     #[serde(skip)]
     pub confined: bool,
+    /// Tool rounds in one run before it pauses. 0 means no limit.
     #[serde(default = "default_max_steps")]
     pub max_steps_per_run: u32,
     /// Helpers that may run at once (also bounded by engine capacity).
@@ -689,7 +690,7 @@ fn default_reviewer_skill() -> String {
     "review".into()
 }
 fn default_max_steps() -> u32 {
-    150
+    0
 }
 fn default_parallel() -> u32 {
     3
