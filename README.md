@@ -1,29 +1,29 @@
 # KodoKuru
 
-A local LLM harness written in Rust. You talk to **one agent per workspace**. It loads skills when a task needs them, hands self-contained jobs to fresh-context helpers when that genuinely helps, and can have an independent reviewer check its work before it reports back. Its conversation, tool calls, helper transcripts and checklist are visible in a web UI modelled on the Claude interface.
+KodoKuru is a local LLM harness. It is written in Rust. You talk to **one agent in each workspace**. The agent loads skills when a task needs them. It can give a self-contained job to a helper with a new, empty context. An independent reviewer can check its work before it tells you that the work is done. A web UI shows the conversation, the tool calls, the helper transcripts and the checklist. The UI is similar to the Claude interface.
 
-Each **workspace** is an isolated, portable folder with its own agent, skills, files, VM environments and history. Use it for software projects, reverse engineering, an LLM-run game, or anything else: templates choose the skills, verification mode and environments.
+Each **workspace** is an isolated folder that you can move to a different machine. It has its own agent, skills, files, VM environments and history. You can use a workspace for software projects, reverse engineering, a game that an LLM runs, or other work. A template sets the skills, the verification mode and the environments.
 
-- **Works like a careful engineer.** Agents plan with a checklist, work one step at a time, verify each step with tools, and their reply is checked before it counts as done: a self-check, or an independent reviewer (optionally on another model) that didn't see how the work was done. Only a reviewer's pass is shown as *Verified*; a failed, unclear or impossible review says so.
-- **Your model, as configured.** Temperature, reasoning and extra parameters reach the server unchanged. Context and output limits are read from the server where it reports them, shown, and adjustable. A reply cut off by the output limit is never taken as done, and its unfinished tool calls never run. Slow prefill gets its own timeout.
-- **You stay in control.** Optional *plan first* mode: the agent investigates, proposes a plan you can edit, and can't change anything until you approve (enforced by KodoKuru, not the prompt). Every budget is a setting. The Inference panel shows the exact prompt, tools, limits and every model call.
-- **Results come to you.** Agents attach the files you asked for to the conversation, to preview, open or download.
-- **Export for review.** Settings → Export makes one .zip of what you choose (conversations, prompts, skills, ledger, model-call record…) to share for review or with a bug report; never your files or secrets.
-- **You can see what it's doing.** Each workspace in the sidebar says whether it is working, queued for a busy engine, waiting for an engine or needs your approval; the chat says the same in more detail, with how long it has been. Waits (for an engine, your approval, a restart) show where they happened, and long runs end with a "time taken" summary measured by KodoKuru: the total, split into working and waiting.
-- **Choose how hard it thinks** per workspace, right in the chat box, without adding another engine.
-- **Durable memory and undo.** A ledger of requirements, decisions, known failures and regression tests survives compaction and goes to reviewers. Files are checkpointed before every run, so you can edit or remove any of your messages (hover or right-click it): the conversation and the files go back to just before it.
-- **Skills, loaded on demand.** Only skill descriptions sit in the prompt; the agent loads a skill's instructions (and the tools it unlocks) when it needs them, and can write new skills. A skills report flags unused, oversized, overlapping or untested skills.
-- **Helpers for the right jobs.** Independent checks, context-heavy exploration and parallel subtasks go to short-lived helpers with a fresh context; several run at once.
-- **Evals.** Small end-to-end test tasks, including real build-and-test tasks in disposable VMs, run several times each in throwaway workspaces, to see whether an engine, prompt profile, verification mode or skill edit actually helps on your hardware. Skill edits are promoted to the library only if they score at least as well as the previous version.
-- **Any OpenAI-compatible engine** (oMLX, llama.cpp, vLLM, Ollama…), plus text-to-speech and image engines as tools.
-- **Claude, with your own subscription.** A `claude_code` engine runs the official Claude Code program as the workspace's agent, sandboxed to that workspace. KodoKuru's tools reach it over MCP: commands in the workspace's VMs, the ledger, plans and approvals. Hand delegated work to local models with a *helper engine*, so Claude orchestrates while your hardware does the rest. Install and sign in from Settings → Engines (Anthropic's own sign-in); usage counts against your plan, and when a limit is reached the agent waits for the reset.
-- **ChatGPT, with your own plan.** A `codex` engine does the same with OpenAI's official Codex program: install it and sign in with ChatGPT from Settings → Engines (a link and a one-time code you enter on any device). Codex gets no shell of its own and a read-only view of the files, so everything it reads, changes and runs goes through KodoKuru's tools.
-- **Survives restarts and outages.** Agent work resumes after a restart, waits while an engine is offline, and compacts long conversations in stages (old tool output first, then a structured summary) without losing the originals, which the agent can recall.
-- **Work happens in the workspace's own VMs.** While designing, the agent proposes the VMs the work needs; you edit or approve them, KodoKuru creates them (with Lima), and from then on commands run only inside them. Workspace files are shared into the VMs at `/workspace` (and read-only inputs at `/inputs`), never copied. VMs set to no network really have none (an egress firewall the agent can't lift).
-- **Files.** A file explorer for each workspace: upload (drag and drop, folders too), download (folders as .zip), edit, rename, move and delete. Drop or paste files into the chat box to hand them to the agent.
-- **Users and roles.** Admins see and manage everything, including every user's workspaces and chats. Members see only their own workspaces, use only the engines an admin shares with them, and their workspaces run commands only inside their own VMs. An admin's password unlocks KodoKuru and decrypts your secrets, Proton-style, with a recovery key; a member's password can't decrypt anything.
-- **Post-quantum where possible.** The web UI and all outbound HTTPS use TLS 1.3 with the hybrid ML-KEM key exchange (X25519MLKEM768); the vault uses 256-bit symmetric keys; release updates must carry both an Ed25519 and an ML-DSA-65 signature. Settings → Security shows what your connection actually got. Workspace data isn't encrypted by KodoKuru: put the home folder on an encrypted disk (see [the assessment](docs/DESIGN.md#at-rest-protection-assessment)).
-- **Portable.** Everything, VM disks included, lives in the home folder. Stop KodoKuru (it shuts the VMs down) and copy the folder to another Ubuntu machine.
+- **It works like a careful engineer.** The agent makes a plan as a checklist. It does one step at a time and uses tools to verify each step. KodoKuru checks the final reply before the work counts as done. The check is a self-check or an independent reviewer. The reviewer did not see how the agent did the work, and it can use a different model. Only a pass from a reviewer shows as *Verified*. If a review fails, is not clear or is not possible, the UI tells you.
+- **It uses your model as you configure it.** KodoKuru sends the temperature, the reasoning settings and extra parameters to the server with no change. KodoKuru reads the context limit and the output limit from the server, if the server gives them. The UI shows these limits, and you can change them. If the output limit cuts a reply, KodoKuru does not accept the reply as done. It does not run the unfinished tool calls in that reply. Slow prompt processing has its own timeout.
+- **You stay in control.** In the optional *plan first* mode, the agent examines the task and proposes a plan. You can edit the plan. The agent cannot change anything until you approve the plan. KodoKuru enforces this, not the prompt. All budgets are settings. The Inference panel shows the exact prompt, the tools, the limits and each model call.
+- **You get the results.** The agent attaches the files that you asked for to the conversation. You can preview, open or download them.
+- **You can export for a review.** Settings → Export makes one .zip file with the parts that you select: conversations, prompts, skills, the ledger, the model-call record and more. You can share it for a review or with a problem report. It never contains your files or your secrets.
+- **You can see what the agent does.** The sidebar shows the status of each workspace: working, queued for a busy engine, waiting for an engine, or waiting for your approval. The chat shows the same status with more detail and the time that has passed. Each wait (for an engine, for your approval, for a restart) shows where it occurred. At the end of a long run, KodoKuru shows a "time taken" summary that it measures itself. The summary gives the total time, divided into working time and waiting time.
+- **You select how much the model thinks.** You set the thinking level for each workspace in the chat box. You do not need an additional engine for this.
+- **It keeps memory and lets you go back.** A ledger records requirements, decisions, known failures and regression tests. The ledger stays after compaction, and KodoKuru sends it to reviewers. KodoKuru makes a checkpoint of the files before each run. Thus you can edit or remove each of your messages (move the pointer over the message, or right-click it). The conversation and the files then go back to the state before that message.
+- **It loads skills only when necessary.** The prompt contains only the skill descriptions. The agent loads the instructions of a skill (and the tools that the skill enables) when it needs them. The agent can also write new skills. A skills report shows skills that are not used, too large, overlapping or not tested.
+- **It uses helpers for the correct jobs.** Independent checks, exploration that needs a large context and parallel subtasks go to short-lived helpers with a new context. Many helpers can run at the same time.
+- **It has evals.** An eval is a small end-to-end test task. Some evals build and test real software in disposable VMs. KodoKuru runs each eval many times in temporary workspaces. The results show if an engine, a prompt profile, a verification mode or a skill edit helps on your hardware. KodoKuru adds a skill edit to the library only if it scores the same as the previous version or better.
+- **It works with all OpenAI-compatible engines** (oMLX, llama.cpp, vLLM, Ollama and others). Text-to-speech engines and image engines are available as tools.
+- **It works with Claude and your own subscription.** A `claude_code` engine runs the official Claude Code program as the agent of the workspace. A sandbox limits Claude Code to that workspace. Claude Code gets the KodoKuru tools through MCP: commands in the VMs of the workspace, the ledger, plans and approvals. With a *helper engine*, local models do the work that Claude gives to helpers. Thus Claude directs the work, and your hardware does the rest. You install Claude Code and sign in from Settings → Engines, with the Anthropic sign-in. Usage counts against your plan. When you reach a limit, the agent waits for the reset.
+- **It works with ChatGPT and your own plan.** A `codex` engine does the same with the official Codex program from OpenAI. Install Codex and sign in with ChatGPT from Settings → Engines. You open a link and enter a one-time code on a device. Codex has no shell of its own, and it can only read the files. Thus all reads, changes and commands go through the KodoKuru tools.
+- **It continues after restarts and outages.** Agent work continues after a restart. If an engine is offline, the agent waits. KodoKuru compacts long conversations in steps: first old tool output, then a structured summary. It keeps the original text, and the agent can get it again.
+- **Work occurs in the VMs of the workspace.** During the design, the agent proposes the VMs that the work needs. You edit or approve them, and KodoKuru makes them with Lima. After that, commands run only in these VMs. The VMs share the workspace files at `/workspace` and the read-only inputs at `/inputs`. KodoKuru does not copy these files. A VM that has no network access really has no network access. An egress firewall prevents it, and the agent cannot remove the firewall.
+- **It has a file explorer.** Each workspace has a file explorer. You can upload files and folders (also with drag and drop), download them (folders as .zip), and edit, rename, move and delete them. To give files to the agent, drop or paste them into the chat box.
+- **It has users and roles.** Admins see and manage all things, which include the workspaces and chats of all users. Members see only their own workspaces. They can use only the engines that an admin shares with them. Their workspaces run commands only in their own VMs. The password of an admin unlocks KodoKuru and decrypts your secrets, as in Proton. A recovery key is also available. The password of a member cannot decrypt anything.
+- **It uses post-quantum cryptography where possible.** The web UI and all outbound HTTPS use TLS 1.3 with the hybrid ML-KEM key exchange (X25519MLKEM768). The vault uses 256-bit symmetric keys. A release update must have an Ed25519 signature and an ML-DSA-65 signature. Settings → Security shows what your connection uses. KodoKuru does not encrypt the workspace data. Put the home folder on an encrypted disk (see [the assessment](docs/DESIGN.md#at-rest-protection-assessment)).
+- **You can move it.** All data, which includes the VM disks, is in the home folder. Stop KodoKuru (this shuts down the VMs). Then copy the folder to a different Ubuntu machine.
 
 ## Quick start (Linux)
 
@@ -33,123 +33,126 @@ cd KodoKuru
 ./kodokuru.sh            # same as ./kodokuru.sh start
 ```
 
-`kodokuru.sh` is the only thing you run, the first time and every time after. When KodoKuru isn't running yet, it prepares everything and starts it. Before handing over to the `kodokuru` binary it:
+`kodokuru.sh` is the only command that you run, the first time and each time after. If KodoKuru does not run yet, the script prepares all things and starts KodoKuru. Before it starts the `kodokuru` binary, it does these steps:
 
-1. checks for an update (`git fetch`). If there is one, it lists the new commits and asks **Update now? [y/N]**. It never updates unasked: without a terminal to ask in, or when you answer no, it starts the version you have and tells you to run `./kodokuru.sh --update`;
-2. installs missing system packages through `sudo apt-get`: build tools, git and curl, bubblewrap (the sandbox for Claude engines), plus QEMU, `qemu-utils`, ssh and the SFTP server for VMs;
-3. adds you to the `kvm` group if needed and re-runs itself under that group, so you don't have to log out;
-4. installs Rust (rustup, your user only) and Node 22 (verified download into the cache) if they're missing or too old;
-5. rebuilds the web UI and the binary when the sources changed (the first build takes a few minutes; later starts take about a second).
+1. It looks for an update (`git fetch`). If an update is available, it shows the new commits and asks **Update now? [y/N]**. It does not update if you do not ask for it. If there is no terminal for the question, or if you answer no, it starts the version that you have. It then tells you to run `./kodokuru.sh --update`.
+2. It installs the system packages that are missing, with `sudo apt-get`: build tools, git, curl, bubblewrap (the sandbox for Claude engines), QEMU, `qemu-utils`, ssh and the SFTP server for VMs.
+3. If necessary, it adds you to the `kvm` group. It then runs again in that group, so you do not have to log out.
+4. If Rust or Node 22 is missing or too old, it installs it. Rust comes from rustup, for your user only. Node comes from a verified download into the cache.
+5. If the source code changed, it builds the web UI and the binary again. The first build takes some minutes. Later starts take approximately one second.
 
-The binary then installs Lima into the cache, runs the prerequisite check, and starts in the background.
+The binary then installs Lima into the cache, does the prerequisite check, and starts in the background.
 
-**When KodoKuru is already running**, `./kodokuru.sh` first tells you:
-- what is in progress: which workspace's agent is working, and on which engine; what is waiting for your approval, for an engine or for you to log in; and whether an eval run, the VM check or a Claude Code install is going;
-- whether a newer build is waiting.
+**If KodoKuru already runs**, `./kodokuru.sh` first tells you:
+- what is in progress: the agents that work, and their engines; the items that wait for your approval, for an engine or for your login; and if an eval run, the VM check or a Claude Code installation is in progress;
+- if a newer build is available.
 
-Then it asks two questions and does what you chose:
+Then it asks two questions and does what you select:
 1. **Restart KodoKuru now?**
-2. **Update?** Only asked when an update is available. With a restart, the update is pulled and built first, so the restart runs the new version. Without one, it is built and the running KodoKuru keeps going until you next restart.
+2. **Update?** It asks this only if an update is available. If you also restart, the script gets and builds the update first. Thus the restart runs the new version. If you do not restart, the script builds the update, and the running KodoKuru continues until the next restart.
 
-Both default to no; answering no to both changes nothing. Without a terminal to ask on (in a script, say), it changes nothing and prints the flags instead. The same choices as flags, without questions:
+The default answer to the two questions is no. If you answer no to the two questions, nothing changes. If there is no terminal for the questions (for example, in a script), nothing changes and the script shows the flags. These flags make the same selections without questions:
 
 ```sh
-./kodokuru.sh --update          # pull and build the newest version; the running KodoKuru keeps running
-./kodokuru.sh --force-restart   # stop everything cleanly (agent work, VMs) and start again
-./kodokuru.sh --update --force-restart   # both in one go
+./kodokuru.sh --update          # get and build the newest version; the running KodoKuru continues
+./kodokuru.sh --force-restart   # stop all work cleanly (agent work, VMs) and start again
+./kodokuru.sh --update --force-restart   # do the two steps together
 ```
 
-A restart first lists what it interrupts. It comes back on the same address, and agents carry on where they left off once you log in again. `./kodokuru.sh status` shows the same report without the hints.
+Before a restart, the script shows the work that the restart stops. KodoKuru then starts again on the same address. When you log in again, the agents continue from where they stopped. `./kodokuru.sh status` shows the same report without the hints.
 
-All other arguments are passed to `kodokuru` unchanged, so `./kodokuru.sh stop`, `./kodokuru.sh logs -f` and `./kodokuru.sh start --foreground --port 8443` all work. Two options are also honoured by the launcher itself: `--no-update` (no git pull, no release check) and `--no-doctor` (no package installs or prerequisite checks). Put it on your PATH with `ln -s "$PWD/kodokuru.sh" ~/.local/bin/kodokuru`.
+The script sends all other arguments to `kodokuru` with no change. Thus `./kodokuru.sh stop`, `./kodokuru.sh logs -f` and `./kodokuru.sh start --foreground --port 8443` all work. The script itself also uses two options: `--no-update` (no git pull and no release check) and `--no-doctor` (no package installation and no prerequisite check). To put the script on your PATH, use `ln -s "$PWD/kodokuru.sh" ~/.local/bin/kodokuru`.
 
-`start` prints the address (HTTPS with a self-signed certificate, port 7443) and, the first time, a **setup code**. Open the address, enter the code and create the first admin account. Save the recovery key it shows. The next page checks that VMs work on this machine: it boots a small throwaway VM (downloading Ubuntu once, about 600 MB) and tells you what to fix if it can't.
+`start` shows the address (HTTPS with a self-signed certificate, port 7443). The first time, it also shows a **setup code**. Open the address, enter the code and make the first admin account. Keep the recovery key that KodoKuru shows. The next page checks that VMs can run on this machine. It starts a small temporary VM. The first time, this downloads Ubuntu (approximately 600 MB). If the VM cannot start, the page tells you what to repair.
 
-Then everything else happens in the web interface, in **Settings → Engines → Add engine**. Pick what kind of engine it is:
+After that, you do all other steps in the web interface, in **Settings → Engines → Add engine**. Select the type of engine:
 
-- **Your own model server** (oMLX, llama.cpp, vLLM, Ollama…): its address, for example `http://192.168.1.50:8000/v1`, and the model. Add an API key only if the server needs one. A plain `http://` address on your network is flagged **unencrypted**, because prompts and code cross the LAN readable. Serving it over HTTPS (for example behind a reverse proxy on the Mac) gets you TLS, post-quantum when the proxy supports ML-KEM.
-- **Claude, your Claude subscription:** choose the model (Opus, Sonnet, Haiku or Claude Code's default). In the **Claude Code** box below the engines:
-  1. **Install Claude Code.** KodoKuru downloads Anthropic's official program, checks its published checksum and keeps it inside the KodoKuru folder.
-  2. **Sign in.** Open Anthropic's sign-in page, approve, and paste the code back. KodoKuru passes the code to the official program, which keeps the sign-in; KodoKuru doesn't store it.
+- **Your own model server** (oMLX, llama.cpp, vLLM, Ollama and others): enter its address, for example `http://192.168.1.50:8000/v1`, and the model. Add an API key only if the server needs one. The form shows a plain `http://` address on your network as **unencrypted**, because prompts and code go across the LAN as readable text. If you serve the model over HTTPS (for example, behind a reverse proxy on the Mac), you get TLS. You get post-quantum TLS if the proxy supports ML-KEM.
+- **Claude, with your Claude subscription:** select the model (Opus, Sonnet, Haiku or the default of Claude Code). Then use the **Claude Code** box below the engines:
+  1. **Install Claude Code.** KodoKuru downloads the official program from Anthropic, checks its published checksum and keeps it in the KodoKuru folder.
+  2. **Sign in.** Open the Anthropic sign-in page, approve, and paste the code into KodoKuru. KodoKuru gives the code to the official program, which keeps the sign-in. KodoKuru does not keep it.
 
-  Usage counts against your plan, and when a limit is reached the agent waits for the reset.
-- **Claude, Anthropic API key:** the same, billed per token. Paste the key and install Claude Code; no sign-in is needed.
-- **Another API provider** (OpenAI, OpenRouter, any OpenAI-compatible service): the provider, the model and the API key.
+  Usage counts against your plan. When you reach a limit, the agent waits for the reset.
+- **Claude, with an Anthropic API key:** this is the same, but you pay for each token. Paste the key and install Claude Code. You do not need to sign in.
+- **A different API provider** (OpenAI, OpenRouter or a different OpenAI-compatible service): enter the provider, the model and the API key.
 
-API keys go straight into the encrypted vault; agents never see them. One engine is the **default**.
+KodoKuru puts API keys directly into the encrypted vault. Agents never see them. One engine is the **default**.
 
-Each workspace chooses its own engines, when you create it or later in its Workspace settings (right-click the workspace in the sidebar):
-- **Agent engine:** the model the workspace's agent runs on.
-- **Helper engine:** where delegated work runs. With Claude as the agent and your local model here, Claude orchestrates while your hardware does the delegated work, without using your Claude quota.
-- **Reviewer engine:** who checks finished work.
+Each workspace has its own engines. You select them when you make the workspace, or later in its Workspace settings (right-click the workspace in the sidebar):
+- **Agent engine:** the model that the agent of the workspace uses.
+- **Helper engine:** the engine that does the work that the agent gives to helpers. If Claude is the agent engine and your local model is the helper engine, Claude directs the work and your hardware does the helper work. This does not use your Claude quota.
+- **Reviewer engine:** the engine that checks the finished work.
 
-Claude Code runs sandboxed to its workspace, with no shell of its own: its commands go through KodoKuru into the workspace's VMs. Whatever it reads goes to Anthropic, so use local engines for anything that must stay on your hardware. Details are in [DESIGN.md](docs/DESIGN.md#claude-code-engine).
+A sandbox limits Claude Code to its workspace, and Claude Code has no shell of its own. Its commands go through KodoKuru into the VMs of the workspace. All data that Claude Code reads goes to Anthropic. Thus, use local engines for data that must stay on your hardware. [DESIGN.md](docs/DESIGN.md#claude-code-engine) gives the details.
 
-Every engine option (timeouts, context and output limits, reasoning settings, voice and image engines) is in **Advanced: edit engines.toml** on the same page. Form changes keep your comments in that file.
+All engine options (timeouts, context and output limits, reasoning settings, voice engines and image engines) are in **Advanced: edit engines.toml** on the same page. When you use the form, the comments in that file stay.
 
-Create a workspace from a template and start talking to its agent.
+Make a workspace from a template and start to talk to its agent.
 
 ## Commands
 
 | Command | |
 |---|---|
-| `kodokuru start [--foreground] [--port N] [--no-tls]` | Start (in the background unless `--foreground`) |
-| `kodokuru stop` / `restart` / `status` | Agent work resumes on the next start |
-| `kodokuru logs [-f]` | Show or follow the log |
-| `kodokuru doctor [--fix]` | Check and install VM prerequisites (KVM, QEMU, Lima…) |
-| `kodokuru update` | Install the newest release now (also checked on every start) |
-| `kodokuru claude login` / `status` / `logout` | The same as the Claude Code box in Settings → Engines, from a terminal |
+| `kodokuru start [--foreground] [--port N] [--no-tls]` | Start (in the background, if you do not use `--foreground`) |
+| `kodokuru stop` / `restart` / `status` | Agent work continues on the next start |
+| `kodokuru logs [-f]` | Show the log, or follow it |
+| `kodokuru doctor [--fix]` | Check and install the VM prerequisites (KVM, QEMU, Lima and others) |
+| `kodokuru update` | Install the newest release now (KodoKuru also looks for it on each start) |
+| `kodokuru claude login` / `status` / `logout` | Do the same as the Claude Code box in Settings → Engines, from a terminal |
 
 Global options: `--home DIR` (default `$KODOKURU_HOME` or `~/.local/share/kodokuru`) and `--cache DIR` (default `~/.cache/kodokuru`).
 
-## Where things live
+## Where KodoKuru keeps data
 
-- **App:** the `kodokuru` binary, including the web UI and built-in skills, templates and evals. Replace it any time.
-- **Home:** settings, engines, encrypted vault, skill library, evals and workspaces. Each workspace folder holds its files, its read-only `inputs/` (Attachments in the UI), its history and its VMs' disks. To migrate, run `kodokuru stop` (VMs shut down cleanly), copy the home folder, and start KodoKuru on the new machine.
-- **Cache:** the managed Lima, Ubuntu base images and other downloads. Safe to delete; it is filled again as needed.
+- **App:** the `kodokuru` binary. It contains the web UI and the built-in skills, templates and evals. You can replace it at any time.
+- **Home:** the settings, the engines, the encrypted vault, the skill library, the evals and the workspaces. Each workspace folder contains its files, its read-only `inputs/` (Attachments in the UI), its history and the disks of its VMs. To move KodoKuru to a different machine, do these steps:
+  1. Run `kodokuru stop`. This shuts down the VMs cleanly.
+  2. Copy the home folder to the new machine.
+  3. Start KodoKuru on the new machine.
+- **Cache:** the managed Lima, the Ubuntu base images and other downloads. You can safely delete it. KodoKuru fills it again when necessary.
 
 ## VMs on Proxmox
 
-KodoKuru runs its VMs with Lima inside the KodoKuru machine, so a Proxmox guest needs **nested virtualization**. You only do this once.
+KodoKuru uses Lima to run its VMs in the KodoKuru machine. Thus a Proxmox guest must have **nested virtualization**. You do these steps only one time.
 
-**1. On the Proxmox host** (its shell, as root), check whether nesting is on:
+**1. On the Proxmox host** (in its shell, as root), check if nesting is on:
 
 ```sh
 cat /sys/module/kvm_intel/parameters/nested    # Intel CPU
 cat /sys/module/kvm_amd/parameters/nested      # AMD CPU
 ```
 
-`Y` or `1` means it's on; skip to step 2. If you see `N` or `0`:
+If the result is `Y` or `1`, nesting is on. Go to step 2. If the result is `N` or `0`, do this:
 
 ```sh
 echo "options kvm-intel nested=Y" > /etc/modprobe.d/kvm-intel.conf   # Intel
 echo "options kvm-amd nested=1"   > /etc/modprobe.d/kvm-amd.conf     # AMD
 ```
 
-Then shut down all VMs and reload the module (`modprobe -r kvm_intel && modprobe kvm_intel`, or `kvm_amd`), or simply reboot the host. Check again; it should say `Y`/`1`.
+Then shut down all VMs and load the module again (`modprobe -r kvm_intel && modprobe kvm_intel`, or `kvm_amd`). Alternatively, restart the host. Check again. The result must be `Y` or `1`.
 
-**2. Set the KodoKuru VM's CPU type to `host`.** In the web UI: select the VM → **Hardware** → **Processors** → **Edit** → **Type: host**. Or on the host: `qm set <vmid> --cpu host`. Then **shut the VM down and start it again** from Proxmox; a reboot from inside the guest doesn't apply hardware changes.
+**2. Set the CPU type of the KodoKuru VM to `host`.** In the web UI, select the VM → **Hardware** → **Processors** → **Edit** → **Type: host**. Alternatively, on the host, use `qm set <vmid> --cpu host`. Then **shut down the VM and start it again** from Proxmox. A restart from the guest does not apply hardware changes.
 
-**3. Check inside the VM:**
+**3. Check in the VM:**
 
 ```sh
 grep -cE 'vmx|svm' /proc/cpuinfo   # more than 0
-ls -l /dev/kvm                     # exists
+ls -l /dev/kvm                     # the file is there
 ```
 
-Run KodoKuru as your normal user, not root: Lima refuses to run as root. `kodokuru.sh` handles the `kvm` group and packages.
+Run KodoKuru as your usual user, not as root. Lima does not run as root. `kodokuru.sh` sets the `kvm` group and installs the packages.
 
 ## Development
 
 ```sh
 ./kodokuru.sh start --foreground --no-update   # build and run in the foreground
 cargo test --workspace
-cd web && npm run dev     # UI dev server proxying to https://127.0.0.1:7443
+cd web && npm run dev     # UI development server, which sends requests to https://127.0.0.1:7443
 ```
 
-Release binaries (from a `v*` tag) don't need the launcher: they update themselves from GitHub releases and install Lima on start. In a source checkout run through `kodokuru.sh`, git pull is the update mechanism.
+Release binaries (from a `v*` tag) do not need the launcher. They update themselves from GitHub releases and install Lima when they start. In a source checkout that you run through `kodokuru.sh`, git pull is the update method.
 
-See [docs/DESIGN.md](docs/DESIGN.md) for the architecture and the decisions behind it.
+[docs/DESIGN.md](docs/DESIGN.md) describes the architecture and the decisions behind it.
 
 ## License
 
