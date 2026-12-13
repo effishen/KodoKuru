@@ -1,45 +1,45 @@
 # KodoKuru design
 
-KodoKuru is a local LLM harness: a server you run on a Linux machine that gives local (or remote) models a structured way to work. One agent per workspace works with tools and on-demand skills inside isolated environments, handing self-contained jobs to fresh-context helpers when that helps, and you can see everything they do in a web UI. This document records the architecture and the decisions behind it.
+KodoKuru is a local LLM harness. It is a server that you run on a Linux machine. It gives local (or remote) models a structured method to do work. In each workspace, one agent works with tools and with skills that it loads when necessary. The agent works in isolated environments. It can give a self-contained job to a helper with a new context when this helps. A web UI shows all the work. This document records the architecture and the decisions behind it.
 
 ## Goals
 
-1. **Behave like a strong, careful agent**, even with smaller local models: plan, keep a checklist, do one thing at a time, verify with evidence, report honestly. The harness enforces what it can; the model's capability is still the ceiling.
-2. **Never handicap the model or override its configuration silently.** What the user configures for an engine reaches the server unchanged; every limit KodoKuru applies is visible and adjustable; anything it can't honour is refused with a reason rather than worked around quietly.
-3. **One agent, not an org chart.** The user talks to one agent per workspace. It loads skills when a task needs them and delegates to short-lived helpers only for independent checks, context-heavy exploration or genuinely parallel work. All of it is visible.
-4. **Domain-agnostic.** The same core handles software development, reverse engineering and an LLM-run game. Templates, skills and tools change; the core doesn't.
-5. **Isolated, portable workspaces.** One folder per workspace, and copying it moves it.
-6. **Robust.** Survive restarts, engine outages, cut-off generations and context limits without losing work or claiming success that wasn't verified.
+1. **Work like a strong, careful agent**, also with smaller local models. The agent makes a plan, keeps a checklist, does one thing at a time, verifies with evidence and reports honestly. The harness enforces what it can. The capability of the model is still the upper limit.
+2. **Never limit the model or change its configuration without telling the user.** The engine settings of the user go to the server with no change. The user can see and adjust each limit that KodoKuru applies. If KodoKuru cannot do something, it refuses and gives the reason. It does not find a different method without telling the user.
+3. **One agent, not an organization chart.** The user talks to one agent in each workspace. The agent loads skills when a task needs them. It gives work to short-lived helpers only for independent checks, exploration that needs a large context, or work that can really occur in parallel. The UI shows all of it.
+4. **Independent of the domain.** The same core does software development, reverse engineering and a game that an LLM runs. Templates, skills and tools change. The core does not change.
+5. **Isolated, portable workspaces.** Each workspace is one folder. To move a workspace, copy its folder.
+6. **Robust.** KodoKuru continues after restarts, engine outages, cut generations and context limits. It does not lose work. It does not report success that nobody verified.
 
 ## Hierarchy
 
 ```
-Machine (one KodoKuru process per home folder)
+Machine (one KodoKuru process for each home folder)
  ├── Engines catalog       chat, tts, image, stt, embeddings — global
  ├── Skill library         built-ins (in the binary) + user skills (home/skills)
  ├── Templates             built-ins + user templates
  ├── Evals                 built-ins + user cases (home/evals), results
  └── Workspaces            isolated from each other
       ├── Environments     0..n (none / host / lima), recipe in the workspace
-      ├── Skills           copies of the skills this workspace uses
-      ├── Agent            the one agent you talk to, plus short-lived helpers
+      ├── Skills           copies of the skills that this workspace uses
+      ├── Agent            the one agent that you talk to, plus short-lived helpers
       ├── Task board, world state, checklists
-      └── Event log        everything, append-only (SQLite)
+      └── Event log        all events, append-only (SQLite)
 ```
 
-HarnessyXO's "Workspace → Project/Chat" became "Workspace/Project → Agent": the isolation unit is the workspace, and it has one conversation with one agent.
+The "Workspace → Project/Chat" structure of HarnessyXO became "Workspace/Project → Agent". The isolation unit is the workspace. It has one conversation with one agent.
 
 ## Locations
 
 | | Contents | Lifecycle |
 |---|---|---|
-| **App** | `kodokuru` binary: server, web UI (embedded), built-in skills/templates/evals | Replace any time; never writes to its own folder |
-| **Home** | `kodokuru.toml`, `engines.toml`, `vault.json`, `skills/`, `templates/`, `evals/` (+ `evals/results/`), `machines/<id>.toml`, `workspaces/`, `logs/`, `run/` | Portable: copy to migrate |
-| **Cache** | Lima install, Ubuntu base images (Lima's download cache), short `LIMA_HOME` links, VM check scratch | Disposable: everything in it is downloaded or recreated |
+| **App** | `kodokuru` binary: server, web UI (embedded), built-in skills, templates and evals | You can replace it at any time. It never writes to its own folder. |
+| **Home** | `kodokuru.toml`, `engines.toml`, `vault.json`, `skills/`, `templates/`, `evals/` (+ `evals/results/`), `machines/<id>.toml`, `workspaces/`, `logs/`, `run/` | Portable: copy it to move KodoKuru. |
+| **Cache** | Lima installation, Ubuntu base images (the Lima download cache), short `LIMA_HOME` links, temporary files of the VM check | Disposable: KodoKuru downloads or makes again all of its contents. |
 
-Per-machine settings (VM CPU limits, port overrides, TLS certificate) live in the home under `machines/<machine-id>`. The machine id is derived from `/etc/machine-id`, so a copied home picks the right settings on each machine and starts from defaults on a new one.
+Settings for each machine (VM CPU limits, port overrides, TLS certificate) are in the home folder, in `machines/<machine-id>`. KodoKuru gets the machine id from `/etc/machine-id`. Thus a copied home folder uses the correct settings on each machine, and it starts with the default settings on a new machine.
 
-The home and workspaces carry a **schema version**. A newer KodoKuru upgrades older data (backing up the config first); an older KodoKuru refuses newer data instead of damaging it.
+The home folder and the workspaces have a **schema version**. A newer KodoKuru upgrades older data. It makes a backup of the configuration first. An older KodoKuru refuses newer data, and does not damage it.
 
 ## Workspace folder
 
@@ -47,148 +47,159 @@ The home and workspaces carry a **schema version**. A newer KodoKuru upgrades ol
 <workspace>/
   workspace.toml   id, name, template, schema version, settings (policies, limits)
   kodokuru.db      event log + projections (SQLite, WAL)
-  files/           the project's files — mounted read-write at /workspace in VMs
-  inputs/          material the agent may read but not change — read-only at /inputs
-  outputs/         full command output and oversized tool results, readable at /outputs (pruned: 300 files / 2 GiB)
-  checkpoints/     content-addressed file snapshots for rewind
+  files/           the project files — mounted read-write at /workspace in VMs
+  inputs/          files that the agent can read but not change — read-only at /inputs
+  outputs/         full command output and tool results that are too large, readable at /outputs (limit: 300 files / 2 GiB)
+  checkpoints/     content-addressed file snapshots to go back to
   debug/requests/  exact request bodies, only while "capture requests" is on
-  skills/<name>/   SKILL.md for each skill used here (copied in, so the folder works anywhere)
-  claude/          Claude Code engine only: this workspace's Claude Code transcripts (projects/) and its skills plugin
-  envs/<name>/     env.toml recipe + lima/ (Lima's LIMA_HOME: the VM disk, its config and ssh key)
+  skills/<name>/   SKILL.md for each skill that the workspace uses (copied in, so the folder works on all machines)
+  claude/          Claude Code engine only: the Claude Code transcripts of this workspace (projects/) and its skills plugin
+  envs/<name>/     env.toml recipe + lima/ (the LIMA_HOME of Lima: the VM disk, its configuration and ssh key)
   attachments/
-  .lock            held while open; prevents two KodoKuru processes sharing it
+  .lock            held while the workspace is open; prevents two KodoKuru processes from sharing it
 ```
 
 ## Security
 
-- **Vault, modelled on Proton.** A random 256-bit master key encrypts the secrets (XChaCha20-Poly1305). The master key is stored wrapped once per **admin**, under a key derived from that admin's password (Argon2id, 64 MiB, 3 passes), and once under a key derived from the **recovery key**. Only ciphertext, salts, wrapped keys and password hashes are on disk. A wrong password fails authentication. Changing a password re-wraps only the master key.
-- **Users and roles** (`vault.json` version 2; a version-1 vault becomes one admin called `admin` on first start):
-  - Every user has an Argon2id password hash. **Admins** also have their own wrap of the master key, so an admin's password unlocks KodoKuru after a restart. **Members** have no wrap: they log in only while KodoKuru is unlocked, and their password can never decrypt anything. While locked, a member's correct password gets "an admin needs to log in first".
-  - A member made admin gets their wrap at their next login (it needs their password). An admin made member loses it at once. KodoKuru always keeps at least one admin who can unlock it, and admins can't remove or demote themselves.
-  - The recovery key sets a new password for an admin. Admins reset members' passwords. A reset or password change ends that user's other sessions; removing a user ends all of theirs.
-  - Removing an admin doesn't rotate the master key: someone who kept a copy of `vault.json` and knows that admin's password can still decrypt it. After removing an admin, rotate the API keys in the vault.
-- **Workspace ownership.** `workspace.toml` records the owner's user id. Admins see every workspace, grouped by owner in the sidebar, and can give one to another user (right-click the workspace in the sidebar → Workspace settings → Owner). Members see and act only in their own: every workspace route, file download and live message checks the owner, and someone else's workspace is "not found". Workspaces with no owner, or an owner this KodoKuru doesn't know (copied from elsewhere), are for admins only.
-- **Member workspaces are confined**, whatever their stored settings say:
-  - only engines an admin marked *shared with members* (`shared = true` in `engines.toml`); members don't see other engines, keys or addresses;
-  - commands only inside the workspace's own VMs, because the host and its other workspaces belong to everyone;
-  - no saving skills to the shared library, no secrets, engines, evals, users or VM check.
-  A Claude subscription engine shouldn't be shared: the plan is for one person.
-- **Locked at start.** After a (re)start the engine is locked. The first admin login decrypts the master key in memory, and queued agent work resumes. **Log out** ends the browser session only; agents keep working. There is no lock button: the key is forgotten only when KodoKuru stops (it is never written to disk), and someone who can read the machine's memory could equally read the files or catch the password at the next login, so a lock would add little. Unattended auto-unlock was deliberately left out.
-- **First-run setup** needs a one-time code printed in the terminal, so nobody else on the LAN can claim the instance.
-- **Sessions:** HttpOnly + SameSite=Strict cookie. State-changing requests require an `X-KodoKuru` header (CSRF), and the WebSocket checks Origin. Login attempts back off after failures.
-- **HTTPS by default**, TLS 1.3 only, with a per-machine self-signed certificate; its SHA-256 fingerprint is printed at startup.
-- **Agents never see secrets.** KodoKuru resolves `secret:<name>` itself when calling engines.
-- File tools are sandboxed to the workspace `files/` folder: `..`, absolute paths and symlink escapes are refused.
-- **File explorer** (side panel → Files, and a large window): browse, open, edit and save text files, upload (button, or drag and drop with folders), download (folders as .zip), new file or folder, rename/move, delete, with multi-select in the window. Two roots, each explained in the explorer: *Files* (the agent's working folder, `files/`, `/workspace` in VMs) and *Attachments* (files you give the agent to read, chat attachments included; it can't change them: `inputs/`, `/inputs` in VMs). The same path checks apply as for the agent's tools. Uploads stream to a temporary file and are renamed into place, so a broken upload never leaves half a file; there is no size limit. Saving an edit sends the file's timestamp and is refused if the file changed since it was opened (by the agent, say). Downloads of HTML, SVG and XML are forced to download with a sandboxing Content-Security-Policy, so a workspace file can never run as a page on KodoKuru's origin.
-- **Attachments in the chat box**: drop files or folders anywhere on the chat, paste (screenshots too) or use the paperclip. They upload into the attachments (`inputs/`; a taken name gets " (2)"), show as chips with progress, and the message lists them as `/inputs/...` paths for the agent. Removing a chip before sending deletes the upload.
+- **The vault works like Proton.** A random 256-bit master key encrypts the secrets (XChaCha20-Poly1305). KodoKuru keeps the master key wrapped one time for each **admin**. The wrapping key comes from the password of that admin (Argon2id, 64 MiB, 3 passes). KodoKuru also keeps the master key wrapped one time with a key from the **recovery key**. The disk contains only ciphertext, salts, wrapped keys and password hashes. An incorrect password fails authentication. A password change wraps only the master key again.
+- **Users and roles** (`vault.json` version 2; at the first start, a version-1 vault becomes one admin with the name `admin`):
+  - Each user has an Argon2id password hash. **Admins** also have their own wrap of the master key. Thus the password of an admin unlocks KodoKuru after a restart. **Members** do not have a wrap. They can log in only while KodoKuru is unlocked, and their password can never decrypt anything. While KodoKuru is locked, a member with the correct password gets the message "an admin needs to log in first".
+  - If a member becomes an admin, the member gets a wrap at the next login (the wrap needs the password). If an admin becomes a member, the wrap is removed immediately. KodoKuru always keeps at least one admin who can unlock it. Admins cannot remove themselves or make themselves members.
+  - The recovery key sets a new password for an admin. Admins reset the passwords of members. A reset or a password change ends the other sessions of that user. When you remove a user, all sessions of that user end.
+  - When you remove an admin, KodoKuru does not replace the master key. A person who kept a copy of `vault.json` and knows the password of that admin can still decrypt it. Thus, after you remove an admin, replace the API keys in the vault.
+- **Workspace ownership.** `workspace.toml` records the user id of the owner. Admins see all workspaces, grouped by owner in the sidebar. An admin can give a workspace to a different user (right-click the workspace in the sidebar → Workspace settings → Owner). Members see and change only their own workspaces. Each workspace route, file download and live message checks the owner. The workspace of a different user shows as "not found". Some workspaces have no owner, or an owner that this KodoKuru does not know (for example, after a copy from a different machine). Only admins can see these workspaces.
+- **Member workspaces are confined**, whatever their stored settings are:
+  - They use only the engines that an admin marked *shared with members* (`shared = true` in `engines.toml`). Members do not see other engines, keys or addresses.
+  - Commands run only in the VMs of the workspace, because the host and its other workspaces belong to all users.
+  - Members cannot save skills to the shared library, and they have no access to secrets, engines, evals, users or the VM check.
+
+  Do not share a Claude subscription engine. The plan is for one person.
+- **Locked at start.** After a start or restart, the engine is locked. The first admin login decrypts the master key in memory, and the queued agent work continues. **Log out** ends only the browser session. The agents continue to work. There is no lock button. KodoKuru forgets the key only when it stops, and it never writes the key to the disk. A person who can read the memory of the machine can also read the files or get the password at the next login. Thus a lock button would give little protection. We did not add an automatic unlock without a user. This is a decision.
+- **First setup** needs a one-time code that KodoKuru shows in the terminal. Thus nobody else on the LAN can take the instance.
+- **Sessions:** HttpOnly + SameSite=Strict cookie. Requests that change state must have an `X-KodoKuru` header (CSRF), and the WebSocket checks the Origin. After failed login attempts, KodoKuru waits longer before the next attempt.
+- **HTTPS is the default.** KodoKuru uses only TLS 1.3, with a self-signed certificate for each machine. At start, KodoKuru shows the SHA-256 fingerprint of the certificate.
+- **Agents never see secrets.** KodoKuru itself resolves `secret:<name>` when it calls engines.
+- The file tools can use only the `files/` folder of the workspace. They refuse `..`, absolute paths and symbolic links that go outside it.
+- **File explorer** (side panel → Files, and a large window): you can browse, open, edit and save text files. You can upload (with a button, or with drag and drop, folders too) and download (folders as .zip). You can make a new file or folder, rename or move, and delete. The window lets you select many items. The explorer has two roots, and it explains each root:
+  - *Files*: the working folder of the agent (`files/`, `/workspace` in VMs).
+  - *Attachments*: files that you give the agent to read, which include chat attachments. The agent cannot change them (`inputs/`, `/inputs` in VMs).
+
+  The explorer uses the same path checks as the tools of the agent. An upload goes into a temporary file, and then KodoKuru renames the file into its location. Thus a broken upload never leaves half a file. There is no size limit. When you save an edit, the UI sends the timestamp of the file. If the file changed after you opened it (for example, because the agent changed it), KodoKuru refuses the save. HTML, SVG and XML files always download with a sandbox Content-Security-Policy. Thus a workspace file can never run as a page on the KodoKuru origin.
+- **Attachments in the chat box:** drop files or folders on the chat, paste (also screenshots), or use the paperclip. KodoKuru uploads them into the attachments (`inputs/`). If a name is already used, KodoKuru adds " (2)". The files show as chips with progress. The message gives the agent their `/inputs/...` paths. If you remove a chip before you send the message, KodoKuru deletes the upload.
 
 ## Cryptography: post-quantum where possible
 
-The rule is post-quantum protection wherever it is possible today, and saying plainly where it isn't.
+The rule is: use post-quantum protection where it is possible today, and clearly say where it is not possible.
 
-| What | Protection | Post-quantum? |
+| Item | Protection | Post-quantum? |
 |---|---|---|
-| Browser ↔ KodoKuru | TLS 1.3, key exchange **X25519MLKEM768** (X25519 + ML-KEM-768) preferred | Yes, for browsers that support it (Chrome 131+, Firefox 132+, Safari 26+). Older ones fall back to X25519, and Settings → Security shows which one *this* connection got. |
-| KodoKuru → engines, GitHub, Lima downloads | rustls with the same provider | Yes when the server supports ML-KEM; classical otherwise. Plain-HTTP engines on the network are flagged **unencrypted** in Settings → Engines. |
-| Vault (secrets) | XChaCha20-Poly1305 with a 256-bit master key; Argon2id-derived wrapping keys | Yes: symmetric 256-bit keys keep ~128-bit security against Grover's search. |
-| Recovery key | 260 random bits | Yes (was 160 bits; raised for the same reason). |
-| KodoKuru ↔ VMs | OpenSSH (Lima) over a local port; 9p shared folders over virtio | OpenSSH 9.x already defaults to the hybrid `sntrup761x25519-sha512` key exchange, and this traffic never leaves the machine. |
-| TLS certificate signature | ECDSA P-256 | No: browsers don't accept ML-DSA certificates yet. Signatures matter only at connection time, so recorded traffic stays safe. |
-| Release updates | Manifest signed with Ed25519 **and** ML-DSA-65, both required | Yes: an attacker must break both. |
-| Claude Code engine → Anthropic | Claude Code's own TLS (not KodoKuru's rustls) | Claude Code 2.1.341 offers and negotiates **X25519MLKEM768** when the server supports it (tested against KodoKuru's own PQ server). Whether Anthropic's API servers choose it could not be checked from the build environment. |
-| Claude Code ↔ KodoKuru tools | Unix socket in the home's `run/` folder (mode 0600), one-time token per run | Local only: never on the network. |
-| Session tokens, CSRF | random 256-bit values | Not applicable (no public-key crypto). |
-| Workspace data at rest | Not encrypted by KodoKuru (see below) | Use full-disk encryption: AES-256 (LUKS, ZFS native encryption) is post-quantum safe. |
+| Browser ↔ KodoKuru | TLS 1.3, preferred key exchange **X25519MLKEM768** (X25519 + ML-KEM-768) | Yes, for browsers that support it (Chrome 131+, Firefox 132+, Safari 26+). Older browsers use X25519. Settings → Security shows which key exchange *this* connection uses. |
+| KodoKuru → engines, GitHub, Lima downloads | rustls with the same provider | Yes, if the server supports ML-KEM. If not, classical. Settings → Engines shows engines with plain HTTP on the network as **unencrypted**. |
+| Vault (secrets) | XChaCha20-Poly1305 with a 256-bit master key; wrapping keys from Argon2id | Yes. Symmetric 256-bit keys keep approximately 128-bit security against the Grover search. |
+| Recovery key | 260 random bits | Yes. It was 160 bits. We increased it for the same reason. |
+| KodoKuru ↔ VMs | OpenSSH (Lima) over a local port; 9p shared folders over virtio | OpenSSH 9.x already uses the hybrid `sntrup761x25519-sha512` key exchange by default. This traffic never leaves the machine. |
+| TLS certificate signature | ECDSA P-256 | No. Browsers do not accept ML-DSA certificates yet. Signatures are important only at connection time. Thus recorded traffic stays safe. |
+| Release updates | Manifest with an Ed25519 signature **and** an ML-DSA-65 signature, both necessary | Yes. An attacker must break the two signatures. |
+| Claude Code engine → Anthropic | The TLS of Claude Code (not the rustls of KodoKuru) | Claude Code 2.1.341 offers and negotiates **X25519MLKEM768** if the server supports it. We tested this against the PQ server of KodoKuru. We could not check from the build environment if the Anthropic API servers select it. |
+| Claude Code ↔ KodoKuru tools | Unix socket in the `run/` folder of the home (mode 0600), one-time token for each run | Local only. It is never on the network. |
+| Session tokens, CSRF | random 256-bit values | Not applicable (no public-key cryptography). |
+| Workspace data at rest | KodoKuru does not encrypt it (see below) | Use full-disk encryption. AES-256 (LUKS, ZFS native encryption) is post-quantum safe. |
 
-Implementation: every TLS connection goes through rustls with the aws-lc-rs backend (`kk_core::crypto`), installed as the process default before any client or server is built; `ring` is no longer a dependency. Tests handshake a client against the real server configuration and check that an ML-KEM-capable client gets `X25519MLKEM768` over TLS 1.3, and that an X25519-only client still connects and is reported as classical.
+Implementation: all TLS connections go through rustls with the aws-lc-rs backend (`kk_core::crypto`). KodoKuru installs it as the process default before it builds a client or a server. `ring` is no longer a dependency. Tests connect a client to the real server configuration. They check that a client with ML-KEM gets `X25519MLKEM768` over TLS 1.3. They also check that a client with only X25519 can still connect, and that KodoKuru reports it as classical.
 
-## At-rest protection (assessment)
+## At-rest protection assessment
 
-The vault is the only data KodoKuru encrypts itself. The rest of the home folder is **plaintext on disk**:
+The vault is the only data that KodoKuru encrypts itself. The remaining data in the home folder is **plaintext on the disk**:
 - workspace files, inputs and outputs;
-- the event log, which holds prompts, model replies, tool output and the ledger;
+- the event log, which contains prompts, model replies, tool output and the ledger;
 - checkpoints and captured requests;
 - VM disks;
-- `engines.toml`, apart from secrets, which are `secret:` references into the vault.
+- `engines.toml`, but not the secrets, which are `secret:` references into the vault.
 
-This is deliberate for now:
-- Agents, VMs (via shared folders), builds and the user's own tools need the files as ordinary files.
-- The event log must be readable while KodoKuru runs unattended after unlock.
-- Encrypting it with the vault key would add little against an attacker who can read the disk while KodoKuru is unlocked, while making crash recovery and migration harder.
+This is a decision for now:
+- Agents, VMs (through shared folders), builds and the tools of the user need the files as usual files.
+- KodoKuru must be able to read the event log while it runs without a user after the unlock.
+- Encryption with the vault key would give little protection against an attacker who can read the disk while KodoKuru is unlocked. It would also make crash recovery and migration more difficult.
 
-Exposure is to anyone who can read the disk while it is powered off, or as the KodoKuru user.
+The risk is from a person who can read the disk while the machine is off, or who can read it as the KodoKuru user.
 
 **Recommendation:**
-1. Put the home folder on a full-disk-encrypted volume: LUKS2 with AES-256-XTS on the Ubuntu VM, or ZFS native encryption (AES-256-GCM) on the Proxmox dataset holding it. 256-bit symmetric keys are not meaningfully weakened by quantum computers.
-2. Keep the folder mode 0700. KodoKuru sets new home and cache folders (and existing homes) to 0700, but never touches a shared folder such as `/tmp`.
-3. Treat copies made for migration like the original.
+1. Put the home folder on a volume with full-disk encryption: LUKS2 with AES-256-XTS on the Ubuntu VM, or ZFS native encryption (AES-256-GCM) on the Proxmox dataset that contains it. Quantum computers do not make 256-bit symmetric keys significantly weaker.
+2. Keep the folder mode at 0700. KodoKuru sets new home and cache folders (and current home folders) to 0700. It never changes a shared folder such as `/tmp`.
+3. Protect copies that you make for a migration in the same way as the original.
 
-Per-workspace encryption under the vault key is on the roadmap if a threat model needs it.
+Encryption of each workspace with the vault key is on the roadmap, if a threat model needs it.
 
 ## Engines
 
-`engines.toml` lists every engine. It is edited from Settings → Engines:
-- an **Add engine** form for your own server, Claude (subscription), Claude (API key) or another API provider;
-- edit, make default and remove on each engine.
+`engines.toml` lists all engines. You edit it from Settings → Engines:
+- an **Add engine** form for your own server, Claude (subscription), Claude (API key) or a different API provider;
+- edit, make default and remove for each engine.
 
-**Thinking level.** Each engine can set `reasoning_effort`. A workspace can override it for its agents (`thinking`: minimal, low, medium, high, xhigh, max) from the row under the chat box or its Workspace settings. It applies from the next model call, for the agent and its helpers; reviewers and compaction keep their engines' settings. Each backend gets the nearest level it has: Claude Code has no minimal (→ low), and Codex and OpenAI-compatible servers stop at high (xhigh and max → high). For OpenAI-compatible servers it's sent as `reasoning_effort`, which servers that don't support it may ignore.
+**Thinking level.** Each engine can set `reasoning_effort`. A workspace can override it for its agents (`thinking`: minimal, low, medium, high, xhigh, max). You set it from the row below the chat box or in the Workspace settings. It applies from the next model call, for the agent and its helpers. Reviewers and compaction keep the settings of their engines. Each backend gets the nearest level that it has. Claude Code has no minimal level (minimal → low). Codex and OpenAI-compatible servers stop at high (xhigh and max → high). For OpenAI-compatible servers, KodoKuru sends it as `reasoning_effort`. Servers that do not support it can ignore it.
 
-**Choosing a model.** Once a server address is filled in (and a key, if it needs one), the form asks the server for its models (`POST /engines/models`, admin only; `GET <address>/models` with the typed key or, when editing, the stored one) and offers them in a list with each one's context size where the server reports it. "Type a name instead" is always there; if the server can't be reached, the form says why and the field stays a text box.
+**How to select a model.** When you enter a server address (and a key, if the server needs one), the form asks the server for its models. It uses `POST /engines/models` (admin only), which sends `GET <address>/models` with the key that you typed or, during an edit, the stored key. The form shows the models in a list, with the context size of each model if the server gives it. "Type a name instead" is always available. If KodoKuru cannot connect to the server, the form tells you why, and the field stays a text box.
 
-Form changes go through `toml_edit`, so comments and hand-written keys stay. Keys typed in the form go to the vault, never into the file. Each workspace picks its agent, helper and reviewer engines from dropdowns, and its agent engine already at creation. The raw file stays editable under *Advanced*, for every option and for voice and image engines.
+Form changes go through `toml_edit`. Thus comments and keys that you wrote manually stay. Keys that you type in the form go into the vault, never into the file. Each workspace selects its agent, helper and reviewer engines from lists. It selects its agent engine when you make it. The raw file stays available for edits under *Advanced*, for all options and for voice and image engines.
 
- **Chat** engines are an agent's brain; other kinds (TTS, image) are capabilities the agent can use through the `media` tools once a skill unlocks them. Each engine has `max_concurrent`, and the scheduler holds one inference slot per request. With one slot (one Mac running oMLX), agents take turns, request by request.
+**Chat** engines are the brain of an agent. Other types (TTS, image) are capabilities that the agent can use through the `media` tools after a skill enables them. Each engine has `max_concurrent`, and the scheduler holds one inference slot for each request. With one slot (one Mac that runs oMLX), the agents take turns, one request at a time.
 
-**Speeds.** While a reply streams, KodoKuru notes when each part (thinking, reply, tool calls) starts and ends and how long it is. Under each turn the chat shows tokens, time and tokens/s for each part, the prompt's size and processing time (time to the first token, with prefill tokens/s), and the total. The server's completion count is shared out between the parts by length (marked `~`); when it reports none, ~4 characters per token. Spans shorter than 250 ms show no speed.
+**Speeds.** While a reply streams, KodoKuru records when each part (thinking, reply, tool calls) starts and ends, and how long it is. Below each turn, the chat shows tokens, time and tokens/s for each part. It also shows the size of the prompt and its processing time (the time to the first token, with prefill tokens/s), and the total. KodoKuru divides the completion count of the server between the parts by their length (marked `~`). If the server gives no count, KodoKuru uses approximately 4 characters for each token. Parts that take less than 250 ms show no speed.
 
-A background loop checks `GET /models` on every engine every 20 s, and the UI shows online/offline/busy. When an engine is unreachable, runs move to *waiting for engine* and retry with backoff (3 s → 60 s); they don't fail.
+A background loop sends `GET /models` to each engine every 20 s. The UI shows online, offline or busy. If KodoKuru cannot connect to an engine, runs go to *waiting for engine* and try again with an increasing delay (3 s → 60 s). They do not fail.
 
 Robustness for local models:
-- reasoning from `reasoning_content`/`reasoning` fields and from inline `<think>` tags (split correctly across stream chunks);
-- tool calls written as `<tool_call>{…}</tool_call>` text are parsed when the server didn't;
-- broken JSON arguments are repaired (code fences, trailing commas, unclosed brackets); unrecoverable ones go back to the model as a clear error;
-- `tool_call_mode = "text"` describes tools in the prompt for servers without native tool calling;
-- servers that ignore `stream: true` are handled.
+- KodoKuru reads reasoning from the `reasoning_content`/`reasoning` fields and from inline `<think>` tags (also when the tags are divided across stream chunks);
+- if the server did not parse tool calls written as `<tool_call>{…}</tool_call>` text, KodoKuru parses them;
+- KodoKuru repairs broken JSON arguments (code fences, trailing commas, brackets that are not closed). If it cannot repair them, it sends a clear error to the model;
+- `tool_call_mode = "text"` describes the tools in the prompt, for servers without native tool calls;
+- KodoKuru can use servers that ignore `stream: true`.
 
 ### Inference fidelity
 
-**Parameters reach the server as configured.** The request body is built in one place (`Client::request_body`), and a mock-server test asserts that model, temperature, reasoning effort, `extra` fields and the output budget arrive exactly as configured. KodoKuru omits a field rather than inventing a default (no forced temperature, no disabled thinking, no substituted model). `extra` may not set fields KodoKuru owns (`model`, `messages`, `stream`, `tools`, `tool_choice`, `max_tokens`, `max_completion_tokens`, `temperature`, `reasoning_effort`, `response_format`, `stream_options`): `engines.toml` with such an override is rejected with a pointer to the proper setting, because a hidden `max_tokens` would break the budget arithmetic below.
+**Parameters go to the server as you configure them.** KodoKuru builds the request body in one location (`Client::request_body`). A test with a mock server checks the model, the temperature, the reasoning effort, the `extra` fields and the output budget. They must arrive exactly as configured. If a value is not set, KodoKuru does not send the field. It does not add a default (no forced temperature, no disabled thinking, no different model). `extra` cannot set the fields that KodoKuru controls (`model`, `messages`, `stream`, `tools`, `tool_choice`, `max_tokens`, `max_completion_tokens`, `temperature`, `reasoning_effort`, `response_format`, `stream_options`). If `engines.toml` contains such an override, KodoKuru refuses it and tells you the correct setting, because a hidden `max_tokens` would break the budget calculation below.
 
-**Effective limits** (`EngineConfig::limits`) are computed, shown and used the same way everywhere:
-- context window: the configured `context_window`, or the server's own figure from `/models` (`max_model_len`, `context_length`, …) when that is smaller. With none configured, the server's figure is used however large (a 1,048,576-token model gets its full context), and 32,768 only when the server reports nothing; Settings → Engines says which;
-- output budget: `max_output_tokens`, reduced (with a note) only when it doesn't fit the context;
-- headroom: `context_headroom` (default 5%) for tokenizer estimate error;
+**Effective limits** (`EngineConfig::limits`): KodoKuru calculates, shows and uses them in the same way everywhere:
+- context window: the configured `context_window`, or the value of the server from `/models` (`max_model_len`, `context_length`, …) if that is smaller. If no value is configured, KodoKuru uses the value of the server, also if it is very large. For example, a model with 1,048,576 tokens gets its full context. It uses 32,768 only if the server gives no value. Settings → Engines tells you which value it uses;
+- output budget: `max_output_tokens`. KodoKuru makes it smaller (with a note) only if it does not fit the context;
+- headroom: `context_headroom` (default 5%), for errors in the tokenizer estimate;
 - prompt budget = context − output − headroom.
 
-Settings → Engines and the Inference panel show these figures with their source and any notes.
+Settings → Engines and the Inference panel show these values, their source and all notes.
 
-**Termination is explicit.** Every response ends as `Complete`, `Length` (output limit), `Filtered` (content filter or backend refusal) or `Incomplete` (the stream broke, or the server ended without a finish reason). Only `Complete` is accepted:
-- A cut-off reply is stored with `cut_off` set and the names of any unfinished tool calls. Those calls are **never executed**, and the reply never counts as final.
-- The agent is asked to continue and to re-issue tool calls in full, at most `max_continuations` times in a row (default 3). After that the run pauses with a visible reason.
-- `Filtered` pauses at once.
-- Retries never repeat a tool call that already ran.
+**Each response has an explicit end.** Each response ends with one of these results:
+- `Complete`;
+- `Length` (output limit);
+- `Filtered` (content filter or refusal from the backend);
+- `Incomplete` (the stream broke, or the server stopped without a finish reason).
 
-**Timeouts are separate:**
+KodoKuru accepts only `Complete`:
+- KodoKuru stores a cut reply with `cut_off` set, and with the names of all unfinished tool calls. KodoKuru **never executes** these calls, and the reply never counts as final.
+- KodoKuru asks the agent to continue and to send the tool calls again in full. It does this at most `max_continuations` times in sequence (default 3). After that, the run pauses and shows the reason.
+- `Filtered` pauses immediately.
+- A retry never repeats a tool call that already ran.
+
+**The timeouts are separate:**
 - `connect_timeout_secs` (10);
-- `first_token_timeout_secs` (1800), which covers long local prefill;
-- `idle_timeout_secs` (300) between tokens once generation has started.
+- `first_token_timeout_secs` (1800), which includes long local prefill;
+- `idle_timeout_secs` (300) between tokens after the generation starts.
 
-The UI distinguishes *reading the context* (prefill) from *generating*. A first-token timeout is reported as such. Re-sending an expensive request only happens when the engine was actually unreachable, waiting at most `engine_wait_minutes` (0 = until it is back).
+The UI shows *reading the context* (prefill) separately from *generating*. A first-token timeout shows as a first-token timeout. KodoKuru sends an expensive request again only if it could not connect to the engine. It waits at most `engine_wait_minutes` (0 = until the engine is available again).
 
-**Reasoning history is per engine** (`reasoning_history`):
-- `none`, the default: earlier reasoning is not sent back, which matches most chat templates;
-- `tool_loop`: reasoning is replayed within the current tool-calling loop, for interleaved-thinking models that require it;
+**Reasoning history is set for each engine** (`reasoning_history`):
+- `none`, the default: KodoKuru does not send earlier reasoning back. Most chat templates expect this;
+- `tool_loop`: KodoKuru sends the reasoning again in the current tool-call loop, for models with interleaved thinking that need it;
 - `all`.
 
-`reasoning_field` names the field the server expects (`reasoning_content`, `reasoning`, …). Parsing is tested for:
-- reasoning fields and `<think>` tags split across chunks;
-- UTF-8 characters split across SSE chunks (the stream is buffered as bytes);
-- literal `<` and `>` in normal text not being swallowed;
-- mixed native and text tool calls, malformed arguments, and a tool call cut off by the length limit.
+`reasoning_field` gives the name of the field that the server expects (`reasoning_content`, `reasoning`, …). Tests check the parser for:
+- reasoning fields and `<think>` tags that are divided across chunks;
+- UTF-8 characters that are divided across SSE chunks (KodoKuru buffers the stream as bytes);
+- literal `<` and `>` in usual text, which the parser must keep;
+- a mix of native and text tool calls, malformed arguments, and a tool call that the length limit cuts.
 
 ## Claude Code engine
 
-An engine with `backend = "claude_code"` runs the official, unmodified **Claude Code** CLI (`claude`) for the agent, instead of KodoKuru calling a model itself. The point is to use your own Claude subscription (Claude Code draws from the plan's usage limits) or an Anthropic API key, with KodoKuru still owning the project: workspace, VMs, permissions, ledger, checkpoints and verification. It is opt-in per engine. The built-in loop stays the default, and both can be mixed: Claude as the agent, local models as helpers.
+An engine with `backend = "claude_code"` runs the official, unmodified **Claude Code** CLI (`claude`) for the agent. KodoKuru does not call a model itself. The purpose is to use your own Claude subscription (Claude Code uses the usage limits of the plan) or an Anthropic API key. KodoKuru still controls the project: workspace, VMs, permissions, ledger, checkpoints and verification. You enable it for each engine. The built-in loop stays the default, and you can use the two together: Claude as the agent, local models as helpers.
 
 ```toml
 [[engine]]
@@ -201,215 +212,224 @@ reasoning_effort = "high"   # optional: low | medium | high | xhigh | max (--eff
 # command = "/path/to/claude"    # optional: default is `claude` on PATH
 ```
 
-Sampling settings (`temperature`, `extra`) are refused for this backend rather than silently ignored: Claude Code doesn't take them.
+KodoKuru refuses sampling settings (`temperature`, `extra`) for this backend, because Claude Code does not use them. It does not ignore them without telling the user.
 
-### Division of labour
+### Division of work
 
-- **Claude Code runs the agent loop**, including model calls, its own context compaction and its own subagents. KodoKuru sends it the agent's new messages and records its stream as ordinary assistant and tool events, so the chat, history, checkpoints, rewind and the Inference panel work unchanged. Each agent keeps one Claude Code session (`--resume`). A conversation rewind, or switching engines, starts a new session, which is given the visible conversation so far.
-- **KodoKuru's tools reach Claude Code over MCP.** Claude Code starts `kodokuru mcp-bridge` (from KodoKuru's binary) as a stdio MCP server inside the sandbox. The bridge relays to the daemon's Unix socket after sending the run's one-time token, which identifies the workspace, agent and run.
+- **Claude Code runs the agent loop.** This includes model calls, its own context compaction and its own subagents. KodoKuru sends it the new messages of the agent and records its stream as usual assistant and tool events. Thus the chat, the history, the checkpoints, the rewind and the Inference panel work with no change. Each agent keeps one Claude Code session (`--resume`). A conversation rewind, or a change of engine, starts a new session. KodoKuru gives the new session the visible conversation up to that point.
+- **Claude Code gets the KodoKuru tools through MCP.** Claude Code starts `kodokuru mcp-bridge` (from the KodoKuru binary) as a stdio MCP server in the sandbox. The bridge first sends the one-time token of the run, which identifies the workspace, the agent and the run. Then it relays the requests to the Unix socket of the daemon.
 
   Claude Code gets these KodoKuru tools:
-  - `run_command` (in the workspace's VMs);
+  - `run_command` (in the VMs of the workspace);
   - `delegate`;
-  - the checklist, ledger, `submit_plan` and VM proposals;
-  - task board, state, media, and saving skills.
+  - the checklist, the ledger, `submit_plan` and VM proposals;
+  - the task board, state, media and the tool that saves skills.
 
-  KodoKuru's file tools are left out, because Claude Code's own Read, Write, Edit, Glob and Grep do the same inside the sandbox. Tool calls run through `execute_tool`, the same path as KodoKuru's own loop, so approvals, plan-first, read-only and output caps all apply.
-- **KodoKuru's checks still decide when a reply is final.** New messages, open checklist items and verification work as for the built-in loop, through one shared function (`gate_final`):
-  - a self-check is a turn in Claude's session;
-  - a review is a fresh read-only helper, on `reviewer_engine` or the agent's engine.
-- **Orchestration.** `helper_engine` (workspace setting) chooses the engine for delegated helpers. With Claude as the agent and a local engine there, Claude plans and checks while local models do the delegated work, at no cost to the Claude quota. Claude Code's own subagents (Task) still work and use the quota.
+  The KodoKuru file tools are not included, because the Read, Write, Edit, Glob and Grep tools of Claude Code do the same in the sandbox. Tool calls go through `execute_tool`, the same path as the KodoKuru loop. Thus approvals, plan-first, read-only and output limits all apply.
+- **The KodoKuru checks still decide when a reply is final.** New messages, open checklist items and verification work as in the built-in loop, through one shared function (`gate_final`):
+  - a self-check is a turn in the Claude session;
+  - a review is a new read-only helper, on `reviewer_engine` or on the engine of the agent.
+- **Orchestration.** `helper_engine` (a workspace setting) selects the engine for helpers. If Claude is the agent and a local engine is the helper engine, Claude plans and checks while local models do the helper work. This does not use the Claude quota. The subagents of Claude Code (Task) still work, and they use the quota.
 
 ### Sandbox
 
-Claude Code runs under **bubblewrap** (`bwrap`; `kodokuru doctor --fix` installs it). The run is refused if bubblewrap is missing; there is no unsandboxed fallback.
+Claude Code runs in **bubblewrap** (`bwrap`; `kodokuru doctor --fix` installs it). If bubblewrap is missing, KodoKuru refuses the run. There is no alternative without a sandbox.
 
-The root is an empty tmpfs. Only these are mounted:
+The root is an empty tmpfs. KodoKuru mounts only these items:
 - system folders (`/usr`, `/etc`, `/opt`, `/lib*`, …), read-only;
-- the Claude Code program itself, if installed elsewhere, read-only;
+- the Claude Code program, if it is installed in a different location, read-only;
 - the workspace files at `/workspace`, read-only for read-only agents;
 - `/inputs`, read-only;
 - `/outputs`;
-- Claude Code's config folder from the home (`claude-code/`, holding its sign-in), with this workspace's transcript folder mounted over its `projects/`;
-- the workspace's skills, as a Claude Code plugin;
-- the bridge program and socket.
+- the Claude Code configuration folder from the home (`claude-code/`, which contains its sign-in), with the transcript folder of this workspace mounted over its `projects/`;
+- the skills of the workspace, as a Claude Code plugin;
+- the bridge program and the socket.
 
-The vault, other workspaces, VM disks, the rest of the home and the user's home folder are not visible. Other isolation:
-- PID, IPC and UTS namespaces are separate;
-- all capabilities are dropped;
-- the sandbox dies with KodoKuru.
+The vault, other workspaces, VM disks, the remaining home folder and the home folder of the user are not visible. Other isolation:
+- the PID, IPC and UTS namespaces are separate;
+- the sandbox has no capabilities;
+- the sandbox stops when KodoKuru stops.
 
-The network is shared, because Claude Code has to reach Anthropic.
+The network is shared, because Claude Code must connect to Anthropic.
 
 Claude Code itself runs with:
-- `--restricted`: no shell or code-running tools, file tools confined to the working folders, user and project settings ignored;
-- `--strict-mcp-config`: only KodoKuru's MCP server;
-- an explicit `--tools` list, without Bash, Claude's task list or questions to the user;
+- `--restricted`: no shell or tools that run code, file tools only in the working folders, user and project settings ignored;
+- `--strict-mcp-config`: only the MCP server of KodoKuru;
+- an explicit `--tools` list, without Bash, the task list of Claude and questions to the user;
 - KodoKuru as its `--permission-prompt-tool`.
 
-The permission gate allows reads, search and skills. Edits are allowed only under `/workspace` and `/outputs`, and only while no restriction applies (plan-first before approval, read-only agents). `WebFetch` follows `command_policy`: with *ask*, the user approves each URL. Anything unknown is refused.
+The permission gate allows reads, search and skills. It allows edits only under `/workspace` and `/outputs`, and only when no restriction applies (plan-first before approval, read-only agents). `WebFetch` follows `command_policy`: with *ask*, the user approves each URL. The gate refuses all other requests.
 
-The environment is cleared: only PATH, HOME, the config folder, proxy settings and an optional API key are set. Telemetry and other non-essential traffic are off, as is self-update inside the sandbox.
+KodoKuru clears the environment. It sets only PATH, HOME, the configuration folder, proxy settings and an optional API key. Telemetry and other traffic that is not necessary are off. Self-update in the sandbox is also off.
 
-Commits and PRs stay the user's: KodoKuru sets Claude Code's attribution settings to empty, and its prompt forbids AI attribution lines.
+Commits and PRs stay with the user. KodoKuru sets the attribution settings of Claude Code to empty, and its prompt forbids AI attribution lines.
 
 ### Sign-in, limits and terms
 
-- **Install** (Settings → Engines → Claude Code → Install; nothing is installed until then). Anthropic publishes the native `claude` program per platform as an npm package (`@anthropic-ai/claude-code-linux-x64`, …). KodoKuru:
-  1. downloads that package from the npm registry over TLS, with no npm or Node.js involved;
-  2. checks the SHA-512 the registry publishes for it;
-  3. unpacks only the program into `<home>/tools/claude-code/<version>/`;
-  4. checks that it runs and reports that version;
-  5. switches `current` to it, keeping the previous version.
+- **Installation** (Settings → Engines → Claude Code → Install; KodoKuru installs nothing before this). Anthropic publishes the native `claude` program for each platform as an npm package (`@anthropic-ai/claude-code-linux-x64`, …). KodoKuru does these steps:
+  1. It downloads that package from the npm registry over TLS. It does not use npm or Node.js.
+  2. It checks the SHA-512 that the registry publishes for the package.
+  3. It unpacks only the program into `<home>/tools/claude-code/<version>/`.
+  4. It checks that the program runs and reports that version.
+  5. It sets `current` to the new version and keeps the previous version.
 
-  The install moves with the home folder. An engine's `command`, or a `claude` on PATH, is used if there's no managed copy. Update is the same button.
-- **Subscription sign-in** (Settings → Engines → Claude Code → Sign in). KodoKuru runs the official `claude auth login` with its config folder (`<home>/claude-code/`, so the sign-in moves with the home). It shows the sign-in link the program prints, and passes the code the user pastes back to the program's input. The program exchanges the code with Anthropic and stores the credentials. KodoKuru never stores or logs the code, and doesn't put it or the link in error messages. Settings shows only the version, whether it is signed in, and the plan type. `kodokuru claude login|status|logout` does the same from a terminal.
-- **API key:** entered in the engine form, stored in the vault as `engine-<id>` and referenced from `engines.toml`. It is passed from the vault to the sandboxed process only.
-- **Usage limits.** When the plan's limit is reached (Claude Code's `rate_limit_event`), the run waits until the reported reset time and continues the same session. It pauses instead if `engine_wait_minutes` is shorter. Usage warnings appear as notices, and API retries show as *waiting for engine*.
-- **Terms.** This is the use Anthropic's terms describe: the unmodified Claude Code binary, signed in by its owner through Anthropic's flow, for their own individual use. KodoKuru doesn't extract or reuse tokens, doesn't offer Claude to anyone else, and doesn't present itself as Claude Code. Subscription limits assume ordinary individual use; many unattended agents in parallel is the user's call to make.
-- **Data.** Whatever Claude reads (workspace files, command output, delegated reports) is sent to Anthropic. Choosing this engine for a workspace is that decision; local engines keep everything on your hardware.
+  The installation moves with the home folder. If there is no managed copy, KodoKuru uses the `command` of the engine, or a `claude` on PATH. To update, use the same button.
+- **Subscription sign-in** (Settings → Engines → Claude Code → Sign in). KodoKuru runs the official `claude auth login` with its configuration folder (`<home>/claude-code/`, so the sign-in moves with the home folder). It shows the sign-in link that the program gives. It sends the code that the user pastes to the input of the program. The program exchanges the code with Anthropic and stores the credentials. KodoKuru never stores or logs the code, and it does not put the code or the link in error messages. Settings shows only the version, the sign-in status and the plan type. `kodokuru claude login|status|logout` does the same from a terminal.
+- **API key:** you enter it in the engine form. KodoKuru stores it in the vault as `engine-<id>`, and `engines.toml` contains a reference to it. KodoKuru gives it from the vault to the sandboxed process only.
+- **Usage limits.** When you reach the limit of the plan (the `rate_limit_event` of Claude Code), the run waits until the reset time that Claude Code reports. Then it continues the same session. If `engine_wait_minutes` is shorter, the run pauses. Usage warnings show as notices, and API retries show as *waiting for engine*.
+- **Terms.** This is the use that the Anthropic terms describe: the unmodified Claude Code binary, with a sign-in by its owner through the Anthropic procedure, for the individual use of that person. KodoKuru does not extract or use tokens again. It does not give Claude to other persons. It does not show itself as Claude Code. Subscription limits are for usual individual use. If you run many agents without supervision at the same time, that is your decision.
+- **Data.** All data that Claude reads (workspace files, command output, helper reports) goes to Anthropic. When you select this engine for a workspace, you make that decision. Local engines keep all data on your hardware.
 
-### What differs from the built-in loop
+### Differences from the built-in loop
 
-- No sampling or output-limit control, and no KodoKuru compaction: Claude Code manages its own context.
-- The Inference panel shows the engine, session, sandbox, KodoKuru's prompt addition, the per-turn context and the MCP tools. Its runs table has one row per Claude Code run, with the reported tokens.
-- `max_concurrent` doesn't limit Claude Code runs. The plan's limits do, and holding a slot across a whole run could deadlock a run that delegates.
+- There is no control of sampling or of the output limit, and no KodoKuru compaction. Claude Code manages its own context.
+- The Inference panel shows the engine, the session, the sandbox, the prompt addition of KodoKuru, the context of each turn and the MCP tools. Its runs table has one row for each Claude Code run, with the reported tokens.
+- `max_concurrent` does not limit Claude Code runs. The limits of the plan do. A slot held during a full run could cause a deadlock in a run that gives work to helpers.
 - Single model calls (eval judges) need an OpenAI-compatible engine.
 
-### Tested
+### Tests
 
-These tests run the real `claude` 2.1.341, offline, against a fake Anthropic API with a dummy key (`crates/kodokuru/tests/claude_e2e.rs`; skipped where `claude` or `bwrap` is missing):
-- native writes land in the workspace, and writes to `/inputs` are refused;
-- the ledger, checklist and `delegate` (to a local OpenAI-compatible helper engine) work over MCP;
+These tests run the real `claude` 2.1.341, offline, against a fake Anthropic API with a dummy key (`crates/kodokuru/tests/claude_e2e.rs`). They are skipped where `claude` or `bwrap` is missing. They check that:
+- native writes go into the workspace, and writes to `/inputs` are refused;
+- the ledger, the checklist and `delegate` (to a local OpenAI-compatible helper engine) work through MCP;
 - the self-check runs as a session turn;
-- a follow-up resumes the same session with its history;
-- plan-first blocks Claude's edits until the plan is approved, then allows them in the same session;
+- a follow-up continues the same session with its history;
+- plan-first blocks the edits of Claude until the plan is approved, and then allows them in the same session;
 - the engine status reports the sign-in method;
-- the request Claude Code sends has KodoKuru's prompt addition and no shell tool.
+- the request that Claude Code sends has the prompt addition of KodoKuru and no shell tool.
 
-Unit tests cover the stream parser (including subagent messages, block merging and tool calls recorded before they run), the classification of usage limits, sign-in and failures, the command line, and the sandbox mounts. A headless-browser run against the same fakes checked the chat, the Inference panel and the engine status.
+Unit tests check these items:
+- the stream parser, which includes subagent messages, block merging and tool calls recorded before they run;
+- the classification of usage limits, sign-in and failures;
+- the command line and the sandbox mounts.
 
-Setup from the web interface is tested too:
-- the managed install against the real npm registry (download, SHA-512 check, unpack, version check, no-op reinstall; an ignored test, since it downloads ~100 MB);
-- the sign-in relay with the real `claude auth login` in a throwaway home: the link is shown, the code is passed on, and a failure is reported without echoing the code;
-- engine add, edit and remove keep comments and hand-written keys, and refuse invalid input without writing;
-- a browser run: add a local, a Claude-subscription and a Claude-API-key engine through the form, install Claude Code from the button, start the sign-in, create a workspace with Claude as its engine, and set a local helper engine.
+A run in a headless browser against the same fakes checked the chat, the Inference panel and the engine status.
+
+Tests also check the setup from the web interface:
+- the managed installation against the real npm registry (download, SHA-512 check, unpack, version check, a second installation that does nothing). This test is ignored by default, because it downloads approximately 100 MB;
+- the sign-in relay with the real `claude auth login` in a temporary home: the link shows, the code goes to the program, and a failure shows without the code;
+- engine add, edit and remove keep comments and keys that you wrote manually. They refuse incorrect input and then write nothing;
+- a browser run with these steps:
+  1. Add a local engine, a Claude subscription engine and a Claude API key engine through the form.
+  2. Install Claude Code from the button, and start the sign-in.
+  3. Make a workspace with Claude as its engine, and set a local helper engine.
 
 **Not verified:**
-- **Completing a subscription sign-in, and real usage-limit messages:** they need a real Claude account. Parsing follows the Agent SDK's documented `rate_limit_event`, plus the classic `usage limit reached|<epoch>` text.
-- **Real-model behaviour:** for example, how well Claude follows the orchestration guidance.
-- **Bubblewrap as a non-root user** on Ubuntu 24.04+ (AppArmor's user-namespace restriction; Ubuntu's bwrap profile allows it). The tests ran as root.
+- **A complete subscription sign-in, and real usage-limit messages:** these need a real Claude account. The parser follows the documented `rate_limit_event` of the Agent SDK, and also the classic `usage limit reached|<epoch>` text.
+- **Behavior with the real model:** for example, how well Claude follows the orchestration instructions.
+- **Bubblewrap as a user that is not root** on Ubuntu 24.04+ (the AppArmor limit on user namespaces; the bwrap profile of Ubuntu allows it). The tests ran as root.
 
 ## Codex engine (ChatGPT plan)
 
-`backend = "codex"` runs OpenAI's official Codex program (`codex exec --json`) as an agent, the same way as Claude Code: KodoKuru keeps the event log, tools, approvals, checkpoints, verification and sessions; Codex runs the turns.
+`backend = "codex"` runs the official Codex program from OpenAI (`codex exec --json`) as an agent, in the same way as Claude Code. KodoKuru keeps the event log, the tools, the approvals, the checkpoints, the verification and the sessions. Codex runs the turns.
 
-- **Install** (Settings → Engines → ChatGPT): OpenAI publishes the native program in the npm package `@openai/codex`, version `<version>-linux-x64` (or `-arm64`). KodoKuru downloads it from the npm registry, checks the SHA-512 the registry publishes, unpacks only `vendor/<target>/bin/codex` into `<home>/tools/codex/<version>/`, checks that it reports that version, and switches `current`. About 150 MB to download.
-- **Sign-in**: `codex login --device-auth` prints a link and a one-time code. The UI shows both; the user opens the link on any device, signs in to ChatGPT and enters the code, and the program finishes by itself (the page polls). Credentials stay in Codex's folder, `<home>/codex/` (so they move with the home); KodoKuru never reads them. Device codes must be allowed in the ChatGPT account's security settings; if they're off, Codex would fall back to a browser callback on the KodoKuru machine, so KodoKuru stops and says how to turn them on. With `api_key` set, the key from the vault is passed as `CODEX_API_KEY` instead.
-- **Sandbox**: bubblewrap as for Claude Code, but the workspace's files are **read-only** to Codex, and its shell is off (`-c features.shell_tool=false`, `features.unified_exec=false`). So every read, change and command goes through KodoKuru's tools over MCP (the full set, file tools included), where checkpoints, plan-first, read-only agents, approvals and VM-only commands apply. Codex's own approvals and sandbox are off (`--dangerously-bypass-approvals-and-sandbox`) because bubblewrap and KodoKuru's rules replace them. `<home>/codex` is mounted with this workspace's own `codex/sessions/` over its `sessions/`, so workspaces never see each other's sessions.
-- **Turns**: the prompt goes on stdin; later turns use `codex exec … resume <thread_id> -`. KodoKuru's instructions are passed as `developer_instructions`. The JSON events map onto KodoKuru's: `reasoning` and `agent_message` items become the assistant turn, `mcp_tool_call` (and any `command_execution`, `file_change`, `web_search`, `todo_list`) items become tool calls and results, `turn.completed` carries the token usage.
-- **Usage limits**: Codex runs with `TZ=UTC`, so the reset time in its "You've hit your usage limit … try again at 3:45 PM" message reads back exactly; the run waits until then (within the workspace's engine wait limit) and continues. Sign-in errors pause the run with a pointer to Settings.
-- **Tested**: unit tests cover the event mapping, usage-limit and sign-in classification, the command line (TOML quoting, options before `resume`), the sandbox mounts and the device-code prompt; the UI steps were checked with the Codex API faked in the browser. It has not been run against a real ChatGPT account in development.
+- **Installation** (Settings → Engines → ChatGPT): OpenAI publishes the native program in the npm package `@openai/codex`, version `<version>-linux-x64` (or `-arm64`). KodoKuru downloads it from the npm registry and checks the SHA-512 that the registry publishes. It unpacks only `vendor/<target>/bin/codex` into `<home>/tools/codex/<version>/`, checks that the program reports that version, and sets `current` to it. The download is approximately 150 MB.
+- **Sign-in:** `codex login --device-auth` gives a link and a one-time code. The UI shows the two. The user opens the link on a device, signs in to ChatGPT and enters the code. The program then completes the sign-in itself (the page checks it at intervals). The credentials stay in the Codex folder, `<home>/codex/`, so they move with the home folder. KodoKuru never reads them. The security settings of the ChatGPT account must allow device codes. If they do not, Codex would try a browser callback on the KodoKuru machine. Thus KodoKuru stops and tells you how to enable device codes. If `api_key` is set, KodoKuru gives the key from the vault as `CODEX_API_KEY`.
+- **Sandbox:** bubblewrap, as for Claude Code. But Codex can only read the workspace files, and its shell is off (`-c features.shell_tool=false`, `features.unified_exec=false`). Thus all reads, changes and commands go through the KodoKuru tools over MCP (the full set, which includes the file tools). There, checkpoints, plan-first, read-only agents, approvals and VM-only commands apply. The approvals and the sandbox of Codex itself are off (`--dangerously-bypass-approvals-and-sandbox`), because bubblewrap and the KodoKuru rules replace them. KodoKuru mounts `<home>/codex` with the `codex/sessions/` folder of this workspace over its `sessions/`. Thus workspaces never see the sessions of other workspaces.
+- **Turns:** the prompt goes to stdin. Later turns use `codex exec … resume <thread_id> -`. KodoKuru gives its instructions as `developer_instructions`. The JSON events become KodoKuru events: `reasoning` and `agent_message` items become the assistant turn. `mcp_tool_call` items (and `command_execution`, `file_change`, `web_search`, `todo_list` items) become tool calls and results. `turn.completed` gives the token usage.
+- **Usage limits:** Codex runs with `TZ=UTC`. Thus KodoKuru can read the exact reset time in the message "You've hit your usage limit … try again at 3:45 PM". The run waits until then (within the engine wait limit of the workspace) and continues. Sign-in errors pause the run and tell you to go to Settings.
+- **Tests:** unit tests check the event mapping and the classification of usage limits and sign-in errors. They also check the command line (TOML quotes, options before `resume`), the sandbox mounts and the device-code prompt. We checked the UI steps with a fake Codex API in the browser. Nobody has run it against a real ChatGPT account during development.
 
 ## The agent loop
 
-A **run** rebuilds the agent's history from the event log, calls the engine (streaming deltas to the UI), executes tool calls, and repeats until the agent gives a final reply that passes these checks:
+A **run** builds the history of the agent again from the event log and calls the engine. It streams the changes to the UI and executes the tool calls. It does this again until the agent gives a final reply that passes these checks:
 
-1. **New input first.** The agent always works through user messages that arrived during the run before finishing.
-2. **Checklist nudge.** If the checklist still has open items, the harness asks the agent to finish or update them (once per run).
-3. **Verification**, set per workspace (`verification`):
-   - `off`: no check (the game-master template uses this). The result is recorded as *not reviewed*, never as verified.
-   - `self_check`: after a run that used tools, the model judges its own reply as COMPLETE / CONTINUE / NEEDS_INPUT (bounded by `max_self_checks`, default 2). CONTINUE comes back as a harness message with the unmet requirement and the next action. A COMPLETE is labelled *self-assessed*.
-   - `reviewer`: a fresh-context **reviewer helper**, optionally on a different engine (`reviewer_engine`), gets:
-     - the user's requests, the final reply and the checklist (but not the transcript);
-     - the active ledger, including regression tests to run.
+1. **New input first.** Before the agent stops, it always does the work for the user messages that arrived during the run.
+2. **Checklist reminder.** If the checklist still has open items, the harness asks the agent to complete or update them (one time for each run).
+3. **Verification**, set for each workspace (`verification`):
+   - `off`: no check (the game-master template uses this). KodoKuru records the result as *not reviewed*, never as verified.
+   - `self_check`: after a run that used tools, the model judges its own reply as COMPLETE, CONTINUE or NEEDS_INPUT (at most `max_self_checks` times, default 2). A CONTINUE comes back as a harness message with the requirement that is not met and the next action. A COMPLETE gets the label *self-assessed*.
+   - `reviewer`: a **reviewer helper** with a new context, optionally on a different engine (`reviewer_engine`), gets:
+     - the requests of the user, the final reply and the checklist (but not the transcript);
+     - the active ledger, which includes the regression tests to run.
 
-     It loads the `review` skill (`reviewer_skill`) and ends with `VERDICT: PASS` or `VERDICT: FAIL` plus problems. A FAIL goes back to the agent as a harness message, at most `max_reviews` times (default 2). This is the "a separate agent checks the work, so the work doesn't grade itself" pattern.
+     It loads the `review` skill (`reviewer_skill`) and ends with `VERDICT: PASS` or `VERDICT: FAIL` and a list of problems. A FAIL goes back to the agent as a harness message, at most `max_reviews` times (default 2). This is the pattern "a separate agent checks the work, so the work does not grade itself".
 
-**Verification fails visibly, never open.** Each run ends with a `Verification` event whose status is one of:
+**A verification failure is always visible, and it never counts as a pass.** Each run ends with a `Verification` event. Its status is one of these:
 - `pass`;
-- `fail` (problems remain after the last allowed review);
-- `inconclusive` (no parsable verdict);
-- `unavailable` (reviewer skill missing, engine failure);
+- `fail` (problems stay after the last permitted review);
+- `inconclusive` (no verdict that KodoKuru can parse);
+- `unavailable` (the reviewer skill is missing, or the engine failed);
 - `not_reviewed`;
 - `needs_input`.
 
-Only `pass` from a reviewer is shown as **Verified**. Everything else is shown as what it is: a self-check pass reads "Self-assessed: complete (not independently verified)", and a failed or impossible review is never shown as success.
+Only a `pass` from a reviewer shows as **Verified**. All other results show as what they are. A self-check pass shows as "Self-assessed: complete (not independently verified)". A failed or impossible review never shows as success.
 
-**Reviewers and helpers are confined by KodoKuru, not by instructions.**
-- A reviewer is a *read-only* helper, and any helper it starts inherits that.
-- For a read-only agent, tools that change things are refused before they run (`Tool::changes_things`).
-- Its `run_command` runs with `/workspace` and `/inputs` re-mounted read-only in a private mount namespace, as the unprivileged user with `no_new_privs`, so `sudo` can't undo it (`kk_env::confine`, tested against the real kernel). The VM's own disk (`/tmp`, home, `local_dirs`) stays writable, so the reviewer can build and run tests there.
-- Read-only helpers run in parallel. Helpers that may change files run one at a time, so their edits can't interleave, and every change keeps its provenance in the event log.
+**KodoKuru limits reviewers and helpers. The instructions do not.**
+- A reviewer is a *read-only* helper. Each helper that it starts is also read-only.
+- For a read-only agent, KodoKuru refuses tools that change things before they run (`Tool::changes_things`).
+- Its `run_command` runs in a private mount namespace where `/workspace` and `/inputs` are mounted again as read-only. It runs as the user without privileges and with `no_new_privs`, so `sudo` cannot remove the limit (`kk_env::confine`, tested against the real kernel). The own disk of the VM (`/tmp`, home, `local_dirs`) stays writable. Thus the reviewer can build and run tests there.
+- Read-only helpers run in parallel. Helpers that can change files run one at a time, so their edits cannot mix. The event log keeps the source of each change.
 
-**Budgets** (all per workspace, in its Workspace settings: right-click it in the sidebar):
-- `max_steps_per_run` tool rounds (150), then *paused*;
-- `max_parallel_helpers` (3), also bounded by engine `max_concurrent`;
+**Budgets** (all for each workspace, in its Workspace settings: right-click the workspace in the sidebar):
+- `max_steps_per_run` tool rounds (150). After that, the run is *paused*;
+- `max_parallel_helpers` (3), also limited by the `max_concurrent` of the engine;
 - `max_continuations` (3), `max_self_checks` (2), `max_reviews` (2), `checklist_reminders` (1);
-- `control_max_tokens`: the output budget for self-checks and summaries. By default it is the engine's full output budget with the engine's own sampling settings, so reasoning models have room to think.
+- `control_max_tokens`: the output budget for self-checks and summaries. By default, it is the full output budget of the engine with the sampling settings of the engine. Thus reasoning models have space to think.
 
-Every limit that stops a run says which one it was.
+Each limit that stops a run tells which limit it is.
 
-The system prompt is rebuilt each turn but changes only when a skill is loaded or saved, so backends with prefix caching can reuse it.
+KodoKuru builds the system prompt again for each turn. But the prompt changes only when the agent loads or saves a skill. Thus backends with prefix caching can use it again.
 
-**Context compaction is staged, and nothing is lost.** When the prompt estimate reaches `compaction.trigger` × the prompt budget:
+**Context compaction occurs in steps, and no data is lost.** When the prompt estimate reaches `compaction.trigger` × the prompt budget, KodoKuru does these steps:
 
-1. **Trim.** Old tool results are replaced in the prompt by a one-line reference (`[#seq] … recall(#seq) for the original`), recorded as a `ContextTrim` event. This usually suffices.
-2. **Summarise.** If trimming isn't enough, older history (everything but the most recent `keep_recent` share) is summarised in chunks into a `Compaction` event with fixed headings:
+1. **Trim.** KodoKuru replaces old tool results in the prompt with a one-line reference (`[#seq] … recall(#seq) for the original`). It records this as a `ContextTrim` event. Usually this is sufficient.
+2. **Summarize.** If the trim is not sufficient, KodoKuru summarizes the older history (all but the most recent `keep_recent` part) in chunks. The result is a `Compaction` event with fixed headings:
    - user requests;
    - decisions and constraints;
    - evidence and test results;
-   - files changed;
+   - changed files;
    - open work.
 
-   A summary cut off by the output limit is retried in smaller chunks and never accepted half-written. The cut lands on a user-message or assistant boundary, so tool-call pairs stay intact.
-3. If compaction doesn't actually shrink the prompt, the run pauses with that reason instead of looping.
+   If the output limit cuts a summary, KodoKuru tries again with smaller chunks. It never accepts a half-written summary. The cut is always at the boundary of a user message or an assistant message. Thus pairs of tool calls and results stay together.
+3. If the compaction does not make the prompt smaller, the run pauses and gives this reason. It does not loop.
 
-What survives compaction:
-- **User requests are always kept verbatim**, outside the summary.
+These items stay after compaction:
+- **KodoKuru always keeps the user requests word for word**, outside the summary.
 - The **ledger** (below) is in the system prompt.
-- **Original events stay in the log.** `recall(#seq)` returns any of them in full.
+- **The original events stay in the log.** `recall(#seq)` gives each of them in full.
 
-If the server reports overflow anyway, KodoKuru compacts and retries once.
+If the server reports an overflow after this, KodoKuru compacts and tries again one time.
 
-**Resume.** Run state is an event. On start or unlock, the main agent is woken if it was running, waiting, or has unanswered input. Helpers that were mid-task are marked stopped; the main agent's interrupted `delegate` call gets an "interrupted" result and it decides whether to delegate again. A tool call with no recorded result (KodoKuru stopped mid-call) gets a synthetic result saying it was interrupted and its outcome is unknown, so the agent checks state before retrying.
+**Continue after a stop.** The run state is an event. At start or unlock, KodoKuru starts the main agent again if it was running or waiting, or if it has input with no answer. KodoKuru marks helpers that did not complete their task as stopped. The interrupted `delegate` call of the main agent gets an "interrupted" result, and the main agent decides if it gives the work again. A tool call with no recorded result (KodoKuru stopped during the call) gets a synthetic result. This result tells that the call was interrupted and that its result is not known. Thus the agent checks the state before it tries again.
 
-**Approvals.** Tools can require approval depending on workspace policy (`command_policy`, `paid_engine_policy`, `skill_policy`, `env_policy`; host environments always ask). The run waits, and the UI shows an approval card with an optional note to the agent. VM proposals and plans can be edited on the card before approving.
+**Approvals.** Some tools can need approval, as the workspace policy sets (`command_policy`, `paid_engine_policy`, `skill_policy`, `env_policy`; host environments always ask). The run waits, and the UI shows an approval card. You can add an optional note to the agent. You can edit VM proposals and plans on the card before you approve them.
 
-**Plan first** (`approval_mode = "plan_first"`). For each new request the agent may only investigate:
-- read, search, recall and look things up;
-- run commands, confined read-only as for reviewers;
-- delegate to read-only helpers.
+**Plan first** (`approval_mode = "plan_first"`). For each new request, the agent can only examine:
+- read, search, recall and look up information;
+- run commands, limited to read-only as for reviewers;
+- give work to read-only helpers.
 
-Then it calls `submit_plan`. Until the user approves (optionally editing the plan), every tool that changes things is refused by the harness, whatever the prompt says, and the restriction is shown in the Inference panel. Approval emits `PlanApproved` and lifts the restriction for that request. `autonomous` (the default) keeps the old behaviour.
+Then it calls `submit_plan`. Until the user approves the plan (with or without edits), the harness refuses each tool that changes things, whatever the prompt says. The Inference panel shows this limit. The approval makes a `PlanApproved` event and removes the limit for that request. `autonomous` (the default) does not use this limit.
 
 **Large files and long output.**
-- `read_file` pages by line or by byte offset, streaming from disk, so any part of a file of any size is reachable. Results state the range returned, the total size and whether the end was reached.
-- Command output is captured in full up to 256 MiB in `outputs/`. The model sees a bounded head and tail plus the path of the full file, which it can page through (`/outputs/...`).
-- Any tool result over `tool_output_limit` (60,000 bytes by default) is saved whole and replaced by a preview and a pointer, so nothing is silently dropped.
+- `read_file` reads in pages, by line or by byte offset, directly from the disk. Thus it can get all parts of a file of all sizes. The result tells the range, the total size and if it reached the end.
+- KodoKuru keeps the full command output, up to 256 MiB, in `outputs/`. The model sees a limited start and end of the output, and the path of the full file. It can read the full file in pages (`/outputs/...`).
+- If a tool result is larger than `tool_output_limit` (60,000 bytes by default), KodoKuru keeps the full result and gives a preview and a reference. Thus nothing is lost without a warning.
 
 ## Skills, helpers and evals
 
-This replaced an earlier design with a lead agent, role-based agents, a task board and automatic report routing. Anthropic's guidance of October 2026 is to fold subagents back into one main loop: a single agent with the whole context makes fewer hand-off mistakes, and the cost of coordination (lost context, ping-pong, duplicated work) usually outweighs the benefit. Multi-agent setups still help in three cases, and those are exactly what `delegate` is for.
+This replaced an earlier design that had a lead agent, agents with roles, a task board and automatic routing of reports. The Anthropic guidance of October 2026 is to put subagents back into one main loop. One agent with the full context makes fewer mistakes at handoffs. The cost of coordination (lost context, messages back and forth, the same work two times) is usually larger than the benefit. Multi-agent setups still help in three cases, and `delegate` is for these cases.
 
-**Skills (progressive disclosure).** A skill is a folder with a `SKILL.md`: front matter with `name`, `description` and optional `tools` (tool groups it unlocks), then the instructions. The system prompt lists only names and one-line descriptions. The agent calls `use_skill` to load a body when the task matches; that emits a `SkillLoaded` event, which also unlocks the skill's tool groups for the rest of the conversation. Templates choose which skills a workspace starts with and which are *preloaded* (always in the prompt). A skill that isn't in the workspace is copied in from the library on first use, so the folder stays self-contained.
+**Skills (progressive disclosure).** A skill is a folder with a `SKILL.md`. The file starts with front matter: `name`, `description` and optional `tools` (the tool groups that it enables). The instructions follow. The system prompt lists only the names and one-line descriptions. The agent calls `use_skill` to load the instructions when the task matches. This makes a `SkillLoaded` event, which also enables the tool groups of the skill for the remaining conversation. Templates select the skills that a workspace starts with, and the skills that are *preloaded* (always in the prompt). If a skill is not in the workspace, KodoKuru copies it from the library at the first use. Thus the folder stays self-contained.
 
-Built-in skills: `implementation`, `debugging`, `software-design`, `review`, `reverse-engineering`, `environments`, `game-master`, `continuity-check`, `media-production`, `report-writing`, `skill-authoring`. Tests keep every built-in under ~1,200 tokens and their descriptions from overlapping.
+Built-in skills: `implementation`, `debugging`, `software-design`, `review`, `reverse-engineering`, `environments`, `game-master`, `continuity-check`, `media-production`, `report-writing`, `skill-authoring`. Tests make sure that each built-in skill is smaller than approximately 1,200 tokens, and that their descriptions do not overlap.
 
-**Tool groups.** The main agent always has `fs`, `shell`, `checklist`, `tasks` (a simple task list), `core` (`use_skill`, `list_engines`…) and `delegate`. Helpers get `fs`, `shell`, `checklist` and `core`. `env`, `state` (world state + dice), `media` and `skills` (`save_skill`) are unlocked by skills.
+**Tool groups.** The main agent always has `fs`, `shell`, `checklist`, `tasks` (a simple task list), `core` (`use_skill`, `list_engines`…) and `delegate`. Helpers get `fs`, `shell`, `checklist` and `core`. Skills enable `env`, `state` (world state + dice), `media` and `skills` (`save_skill`).
 
-**Helpers (`delegate`).** The main agent passes a title, a self-contained task, context, and optionally a skill and an engine. The helper starts with an empty context, works with its own checklist, and its final reply is the tool result. Several `delegate` calls in one reply run in parallel. Helpers cannot delegate further. Use them for:
-1. **independent verification** (a reviewer that didn't see how the work was done);
-2. **context-heavy work** where only the conclusion matters (reading a large codebase or binary dump);
-3. **independent parallel subtasks**.
-The UI shows each helper's transcript inline under its `delegate` call.
+**Helpers (`delegate`).** The main agent gives a title, a self-contained task, context, and optionally a skill and an engine. The helper starts with an empty context and works with its own checklist. Its final reply is the tool result. Many `delegate` calls in one reply run in parallel. Helpers cannot give work to more helpers. Use helpers for:
+1. **independent verification** (a reviewer that did not see how the work was done);
+2. **work that needs a large context**, when only the conclusion is important (for example, to read a large codebase or a binary dump);
+3. **independent subtasks in parallel**.
 
-**Skill maintenance.** The agent can write or update skills with `save_skill` (approval per `skill_policy`); the `skill-authoring` skill tells it when that's worth it. Settings → Skills and the workspace Skills panel show a report per skill: size, uses and last use (from `SkillLoaded` events across workspaces), which workspaces have it, and eval coverage. Flags: *never used*, *large*, *overlaps another skill*, *no evals*, *only in this workspace*, *differs from library*. A workspace skill can be **promoted** to the library, and library skills added to or removed from a workspace.
+The UI shows the transcript of each helper below its `delegate` call.
 
-**Skill changes are measured before they are kept.**
-- Every save to the library keeps the previous version (`skills/<name>/history/`). The editor lists earlier versions and can load one back.
-- **Evaluate & promote** runs the skill's evals twice in throwaway workspaces, once with the library version (baseline) and once with the workspace version (candidate). It promotes only if the candidate's pass rate is at least the baseline's, and posts both report ids either way.
-- Promoting without evaluating stays possible, labelled as such.
+**Skill maintenance.** The agent can write or update skills with `save_skill` (approval as `skill_policy` sets). The `skill-authoring` skill tells it when this is worth the effort. Settings → Skills and the Skills panel of the workspace show a report for each skill: size, number of uses and last use (from `SkillLoaded` events in all workspaces), the workspaces that have it, and the eval coverage. The report shows these flags: *never used*, *large*, *overlaps another skill*, *no evals*, *only in this workspace*, *differs from library*. You can **promote** a workspace skill to the library. You can add library skills to a workspace or remove them.
+
+**KodoKuru measures skill changes before it keeps them.**
+- Each save to the library keeps the previous version (`skills/<name>/history/`). The editor lists the earlier versions and can load one again.
+- **Evaluate & promote** runs the evals of the skill two times in temporary workspaces: one time with the library version (the baseline) and one time with the workspace version (the candidate). It promotes the candidate only if its pass rate is the same as the baseline or better. In each case, it shows the two report ids.
+- You can still promote without an evaluation. The UI shows this with a label.
 
 **Evals.** An eval case is a TOML file with:
 - a template, a skill, a prompt and seed files;
@@ -418,272 +438,286 @@ The UI shows each helper's transcript inline under its `delegate` call.
   - files: `file_exists`, `file_absent`, `file_contains`, `file_not_contains`, `file_equals`;
   - replies: `reply_contains`, `reply_not_contains`;
   - `state_matches`;
-  - `command`: run a command in the case's VM and check its exit code or output;
-  - `judge`: the engine grades against a rubric.
+  - `command`: run a command in the VM of the case and check its exit code or output;
+  - `judge`: the engine grades the result against a rubric.
 
-Built-in cases live in the binary, user cases in `home/evals/` or a skill's `evals/` folder.
+Built-in cases are in the binary. User cases are in `home/evals/` or in the `evals/` folder of a skill.
 
-A suite runs each case several times (agents aren't deterministic) in throwaway workspaces under `home/evals/runs/`, with approvals on auto. It can override the engine, the verification mode or a skill. **VM cases** get a disposable VM provisioned before the run and destroyed after. They are reported as *skipped*, not failed, on a machine whose VM check hasn't passed. Built-in VM cases fix a failing Python test suite and build a C program.
+A suite runs each case many times (agents are not deterministic) in temporary workspaces under `home/evals/runs/`, with automatic approvals. It can override the engine, the verification mode or a skill. **VM cases** get a disposable VM before the run, and KodoKuru destroys the VM after the run. On a machine that did not pass the VM check, KodoKuru reports these cases as *skipped*, not as failed. The built-in VM cases repair a failing Python test suite and build a C program.
 
-Reports in `home/evals/results/` record per run:
-- pass rate and duration;
-- prompt and completion tokens, prefill time;
-- LLM and tool calls, helpers used, skills loaded.
+The reports in `home/evals/results/` record for each run:
+- the pass rate and the duration;
+- the prompt and completion tokens, and the prefill time;
+- the LLM calls and tool calls, the helpers used and the skills loaded.
 
-They also record the effective limits of each engine, so comparisons are made under known budgets. Metrics the server didn't report are stored as **unknown**, not zero, and skipped runs don't count towards pass rates.
+They also record the effective limits of each engine. Thus all comparisons use known budgets. If the server did not report a metric, KodoKuru stores it as **unknown**, not zero. Skipped runs do not count in pass rates.
 
 ## Engineering ledger
 
-Lasting facts are kept apart from the conversation in a per-workspace ledger (`LedgerEntry` events, projected into a table):
+KodoKuru keeps durable facts separate from the conversation, in a ledger for each workspace (`LedgerEntry` events, shown as a table):
 - requirements;
 - constraints;
 - decisions;
 - known failures;
-- regression tests, each with the command that runs it and what passing looks like.
+- regression tests, each with the command that runs it and the result that shows a pass.
 
-Entries have ids (R1, C2, D3, F4, T5), a status (active, resolved, retired, superseded via `supersedes`), references to the evidence (`#seq`) and who wrote them.
+Each entry has these items:
+- an id (R1, C2, D3, F4, T5);
+- a status (active, resolved, retired, or superseded through `supersedes`);
+- references to the evidence (`#seq`);
+- its author.
 
-- The agent writes them with `ledger_record` and searches them with `ledger_search`.
-- The active entries are in its system prompt, so they survive compaction and new conversations.
-- Reviewers receive them and are told to run the regression tests.
+- The agent writes entries with `ledger_record` and searches them with `ledger_search`.
+- The active entries are in its system prompt. Thus they stay after compaction and in new conversations.
+- Reviewers get the entries, and KodoKuru tells them to run the regression tests.
 - The user can add or edit entries in the Ledger panel.
 
 ## Checkpoints and rewind
 
-Before every agent run KodoKuru takes a checkpoint of the workspace `files/` (`auto_checkpoints`).
-- Checkpoints are content-addressed: unchanged files cost nothing, and files over 256 MiB are listed as skipped.
-- They record the event sequence number at that moment.
-- The newest `keep_checkpoints` (30) automatic ones are kept.
+Before each agent run, KodoKuru makes a checkpoint of the `files/` folder of the workspace (`auto_checkpoints`).
+- Checkpoints are content-addressed. Files that did not change use no additional space. KodoKuru lists files larger than 256 MiB as skipped.
+- Each checkpoint records the event sequence number at that time.
+- KodoKuru keeps the newest `keep_checkpoints` (30) automatic checkpoints.
 
-**Edit or remove a message.** Each of your messages to the agent has a menu (hover for ⋯, or right-click): *Edit* or *Remove*. Either one shows a warning first, because it rewinds the workspace to just before that message and can't be undone (`POST /workspaces/{id}/messages/{seq}/rewind` with `action` `edit` or `remove`):
-1. stops the agent if it is running;
-2. restores the files from the first checkpoint taken after the message (the one taken when the agent started on it), removing files created since; with none, the files are left as they are;
-3. emits a `Rewind` event that takes the message and everything after it out of the conversation: hidden from the agent's context and not shown in the chat (the events stay in the event log);
-4. for *Edit*, sends the edited text as a new message.
+**Edit or remove a message.** Each of your messages to the agent has a menu (move the pointer over the message to see ⋯, or right-click it): *Edit* or *Remove*. The two actions show a warning first. They put the workspace back to the state just before that message, and you cannot undo this. The API is `POST /workspaces/{id}/messages/{seq}/rewind` with `action` `edit` or `remove`. KodoKuru does these steps:
+1. It stops the agent if the agent is running.
+2. It restores the files from the first checkpoint after the message (the checkpoint from when the agent started on it). This removes files that the agent made after that time. If there is no checkpoint, the files do not change.
+3. It makes a `Rewind` event that takes the message and all items after it out of the conversation. The agent does not see them in its context, and the chat does not show them. The events stay in the event log.
+4. For *Edit*, it sends the edited text as a new message.
 
-No undo point is kept. External agent programs (Claude Code, Codex) start a fresh session that is given the visible conversation. VM disks are not part of checkpoints.
+KodoKuru does not keep an undo point. External agent programs (Claude Code, Codex) start a new session, and KodoKuru gives them the visible conversation. Checkpoints do not include VM disks.
 
-The older checkpoint API (`/workspaces/{id}/checkpoints`, rewind to a checkpoint with an undo point) is still there for scripts; the UI no longer has a History panel.
+The older checkpoint API (`/workspaces/{id}/checkpoints`, rewind to a checkpoint with an undo point) is still available for scripts. The UI no longer has a History panel.
 
-## What's happening, and how long it took
+## What occurs, and how long it took
 
-**Activity.** Under the conversation, while the agent runs, KodoKuru says what it is doing and for how long:
-- **Queued for <engine>** (highlighted): every slot of the engine is in use (`max_concurrent`, "Requests at a time"). The run state is `waiting_engine` with `queued: true`, and the reason gives how many requests it is busy with. It starts by itself when a slot frees up.
-- **Waiting for <engine>**: the engine is offline or at a usage limit; KodoKuru retries.
-- **Reading the prompt**: the request was sent and the first token hasn't arrived yet (prefill).
+**Activity.** While the agent runs, KodoKuru shows below the conversation what the agent does, and for how long:
+- **Queued for <engine>** (highlighted): all slots of the engine are in use (`max_concurrent`, "Requests at a time"). The run state is `waiting_engine` with `queued: true`, and the reason tells how many requests occupy the engine. The request starts automatically when a slot becomes free.
+- **Waiting for <engine>**: the engine is offline or at a usage limit. KodoKuru tries again.
+- **Reading the prompt**: KodoKuru sent the request, and the first token has not arrived yet (prefill).
 - **Running `<tool>`**, with the command or path.
-- **Waiting for helpers**, with each helper's own state.
+- **Waiting for helpers**, with the state of each helper.
 
-The sidebar shows the same under each workspace's name (`status` in `GET /workspaces`): *Working* (with the number of agents if more than one), *Queued for <engine>*, *Waiting for <engine>*, *Needs your approval*, *Paused*, or *Stopped: error*. A main agent that is only waiting for its helpers takes their state. The list refreshes as soon as a run state or approval changes in any workspace. `kodokuru status` reports queued agents too.
+The sidebar shows the same status below the name of each workspace (`status` in `GET /workspaces`): *Working* (with the number of agents if there are more than one), *Queued for <engine>*, *Waiting for <engine>*, *Needs your approval*, *Paused* or *Stopped: error*. If the main agent only waits for its helpers, it shows their state. The list updates immediately when a run state or an approval changes in a workspace. `kodokuru status` also reports queued agents.
 
-**Waits in the conversation.** Every finished wait shows as a line where it happened, between the tool call and the reply it held up. It gives how long it lasted and why: *Waited 14 s queued for slowy: busy with 1 other request*, *for your approval*, *for local: offline*, *while KodoKuru restarted*, *while stopped, until you continued*. A wait that's still going shows in the activity box instead.
+**Waits in the conversation.** Each completed wait shows as a line at the location where it occurred, between the tool call and the reply that it delayed. The line tells how long the wait was and why: *Waited 14 s queued for slowy: busy with 1 other request*, *for your approval*, *for local: offline*, *while KodoKuru restarted*, *while stopped, until you continued*. A wait that continues shows in the activity box.
 
-**Time taken.** When a run ends with a final reply, KodoKuru adds a "Time taken" summary under it (`TimeTaken` event; `kk_agent::timing`). It's measured from the event log, not by the model:
-- start and end times, in the viewer's time zone;
-- the **total is wall-clock time**, waits included, split into:
-  - **Working**, by phase. With a checklist, each item runs from when it was started (or the previous item finished) to when it was completed, plus "Getting started" and "Final checks and reply" when those took 30 s or more. Without one, the phases are model time and tools and helpers. Waits inside a phase are taken out of it, and anything left over is "Other".
-  - **Waiting**, by kind: your approval, queued for a busy engine, waiting for an offline engine (or a usage limit), KodoKuru restarting, stopped or paused until you continued.
+**Time taken.** When a run ends with a final reply, KodoKuru adds a "Time taken" summary below the reply (`TimeTaken` event; `kk_agent::timing`). KodoKuru measures it from the event log. The model does not measure it. The summary shows:
+- the start time and the end time, in the time zone of the viewer;
+- the **total, which is the wall-clock time**, waits included, divided into:
+  - **Working**, by phase. With a checklist, each item starts when the agent started it (or when the previous item was completed) and ends when the agent completed it. "Getting started" and "Final checks and reply" show if they took 30 s or more. Without a checklist, the phases are the model time and the time for tools and helpers. KodoKuru removes the waits from the phases. The remaining time is "Other".
+  - **Waiting**, by type: your approval, queued for a busy engine, waiting for an offline engine (or a usage limit), KodoKuru restart, stopped or paused until you continued.
 
-Working and waiting add up to the total. The kinds come from the agents' run states. A main agent that's only waiting for its helpers takes their state. KodoKuru records a `Shutdown` marker for agents that were mid-run when it stopped, so the downtime and the wait to be unlocked count as waiting, not working.
+Working time plus waiting time equals the total. The types come from the run states of the agents. If the main agent only waits for its helpers, it gets their state. KodoKuru records a `Shutdown` marker for agents that were running when it stopped. Thus the time when KodoKuru was off, and the wait for the unlock, count as waiting, not as working.
 
-Workspace setting `time_summary`: `long` (default: 2 min or more, a checklist of two or more items, or eight or more tool calls), `always` or `off`.
+Workspace setting `time_summary`: `long` (default: 2 min or more, a checklist with two or more items, or eight or more tool calls), `always` or `off`.
 
 ## Inference inspector and diagnostics
 
 The Inference panel shows exactly what the next request will contain:
-- engine and model;
-- sampling and reasoning settings, timeouts and tool-call mode;
-- effective limits with their source;
-- the current context estimate against the compaction threshold;
-- any permission restriction in force;
-- the full system prompt and every tool schema.
+- the engine and the model;
+- the sampling and reasoning settings, the timeouts and the tool-call mode;
+- the effective limits and their source;
+- the current context estimate, compared with the compaction threshold;
+- all permission limits that apply;
+- the full system prompt and all tool schemas.
 
-Below that is a table of past model calls (`LlmCall` events) with:
-- purpose (turn, self-check, compaction, review);
-- outcome and finish reason;
-- prompt and output tokens **as reported by the server** (or an estimate, marked as one);
-- prefill time and total time.
+Below that, a table shows the previous model calls (`LlmCall` events) with:
+- the purpose (turn, self-check, compaction, review);
+- the result and the finish reason;
+- the prompt and output tokens **as the server reports them** (or an estimate, marked as an estimate);
+- the prefill time and the total time.
 
-**Capture requests** (opt-in per workspace) saves the exact request bodies to the workspace's `debug/requests/`. API keys are never part of a body (they travel in headers KodoKuru adds), and the folder never leaves the workspace.
+**Capture requests** (you enable it for each workspace) saves the exact request bodies to the `debug/requests/` folder of the workspace. API keys are never in a body (they go in headers that KodoKuru adds), and the folder never leaves the workspace.
 
-**Export** (Settings → Export; the old per-workspace "Download diagnostics" is its *Diagnostics only* preset). One .zip, with what you choose:
-- always: versions, engines (without keys), engine health, `README.md` saying what's inside;
-- *Model-call record* (timings, engines, tokens, errors; no text);
-- *Conversations*: per workspace a readable `transcript.md` (every agent, rewound parts marked) and raw `events.jsonl`; optionally the models' *thinking* and *tool results* (cut at 20 kB each; they can quote file contents);
-- *Prompts* (profiles, each workspace's extra instructions), *Skills* (library and workspace), *Ledger, tasks and checklists*, *Evals*;
+**Export** (Settings → Export). The old "Download diagnostics" for each workspace is now its *Diagnostics only* preset. The export is one .zip file with the parts that you select:
+- always: the versions, the engines (without keys), the engine health, and a `README.md` that tells what the file contains;
+- *Model-call record* (times, engines, tokens, errors; no text);
+- *Conversations*: for each workspace, a readable `transcript.md` (all agents, with the rewound parts marked) and the raw `events.jsonl`. Optionally, it includes the *thinking* of the models and the *tool results* (cut at 20 kB each; they can contain parts of files);
+- *Prompts* (the profiles and the extra instructions of each workspace), *Skills* (library and workspace), *Ledger, tasks and checklists*, *Evals*;
 - *Saved request bodies* (off by default).
 
-Workspaces: all you can see, or chosen ones. Members export only their own workspaces, and never the profiles, library or evals. Never included: workspace files, attachments (`inputs/`), command outputs, checkpoints, VM disks, the vault and API keys; every secret value in the vault is replaced by `«secret:NAME»` wherever it appears in the text. `GET /export?ws=…&inc=…` builds it in a temporary file and streams it. KodoKuru sends no telemetry anywhere.
+Workspaces: all the workspaces that you can see, or the ones that you select. Members export only their own workspaces, and never the profiles, the library or the evals. The export never contains workspace files, attachments (`inputs/`), command outputs, checkpoints, VM disks, the vault or API keys. KodoKuru replaces each secret value from the vault with `«secret:NAME»` everywhere in the text. `GET /export?ws=…&inc=…` builds the file in a temporary location and streams it. KodoKuru sends no telemetry.
 
-**Prompt profiles.** The working-style part of the system prompt is a profile:
-- `engineering` (default for software work);
-- `creative` (used by the game-master template);
+**Prompt profiles.** The part of the system prompt that sets the working style is a profile:
+- `engineering` (the default for software work);
+- `creative` (the game-master template uses it);
 - `minimal`;
-- user profiles in `home/prompts/*.md`, which can also override built-ins.
+- user profiles in `home/prompts/*.md`, which can also override the built-in profiles.
 
-A workspace picks one and can add `prompt_extra`, and an engine can add `prompt_append` for model-specific needs. The rules that matter for safety (tool permissions, plan-first, read-only helpers, VM-only, approvals) are enforced in code, so editing prompts never weakens them.
+A workspace selects one profile and can add `prompt_extra`. An engine can add `prompt_append` for the needs of a specific model. The code enforces the rules that are important for safety (tool permissions, plan-first, read-only helpers, VM-only, approvals). Thus a prompt edit can never make them weaker.
 
 ## Environments
 
-Commands run inside **VMs that belong to the workspace**; by default a workspace is *VM-only* (`vm_only = true`), so nothing runs on the KodoKuru machine itself. The KodoKuru machine is already a VM on Proxmox, so workspace VMs are one level of nested virtualization (Proxmox → KodoKuru VM → workspace VMs); there is deliberately no extra "generic VM" layer, since a third level is unsupported and slow.
+Commands run in **VMs that belong to the workspace**. By default, a workspace is *VM-only* (`vm_only = true`), so nothing runs on the KodoKuru machine itself. The KodoKuru machine is already a VM on Proxmox. Thus the workspace VMs are one level of nested virtualization (Proxmox → KodoKuru VM → workspace VMs). There is no additional "generic VM" layer. This is a decision, because a third level is not supported and is slow.
 
-**How VMs come to exist.** Templates don't predefine VMs. While designing, the agent loads the `environments` skill and calls `propose_environments`: per VM a name, a purpose the user can judge, CPUs, memory, disk, a provision script and optional `local_dirs`. The proposal is checked against the machine first (CPUs per VM, total memory leaving 4 GiB for the host). The user sees an approval card where they can edit sizes and the script, then approve or reject with a note. On approval KodoKuru writes the recipes, sets the default VM, turns on VM-only mode, and creates and starts the VMs; the tool result tells the agent exactly what was created, including the user's edits. (`env_policy = "auto"` skips the card.)
+**How KodoKuru makes VMs.** Templates do not define VMs. During the design, the agent loads the `environments` skill and calls `propose_environments`. For each VM, it gives a name, a purpose that the user can judge, the CPUs, memory, disk, a provision script and optional `local_dirs`. KodoKuru first checks the proposal against the machine (CPUs for each VM, and total memory with 4 GiB left for the host). The user sees an approval card. There, the user can edit the sizes and the script, and then approve or reject with a note. After the approval, KodoKuru writes the recipes, sets the default VM, enables VM-only mode, and makes and starts the VMs. The tool result tells the agent exactly what KodoKuru made, with the edits of the user. (`env_policy = "auto"` does not show the card.)
 
 The `Environment` trait has three implementations:
-- `lima`: a Lima VM (QEMU/KVM) driven through `limactl`;
-- `host`: commands on the KodoKuru machine; refused in VM-only workspaces, otherwise always needs approval;
+- `lima`: a Lima VM (QEMU/KVM) that KodoKuru controls through `limactl`;
+- `host`: commands on the KodoKuru machine. KodoKuru refuses them in VM-only workspaces. In other workspaces, they always need approval;
 - `none`: file tools only.
 
-**Starting and stopping, in the UI.** Start, Stop and Rebuild each ask first, in a dialog that says what happens (the first start builds the VM; stopping cuts off running commands; rebuilding deletes the VM). While a VM starts, its card shows a progress bar with the current step (preparing, downloading the image, creating, booting, connecting with "check N of M", running setup, finishing), read from Lima's log lines; stopping shows a moving bar. The raw log is under a collapsed *Log* section.
+**How to start and stop VMs in the UI.** Start, Stop and Rebuild each ask first, in a dialog that tells what occurs. The first start builds the VM. A stop cuts off the commands that run. A rebuild deletes the VM. While a VM starts, its card shows a progress bar with the current step: preparing, downloading the image, creating, booting, connecting (with "check N of M"), running setup, finishing. KodoKuru reads the step from the log lines of Lima. A stop shows a moving bar. The raw log is in a collapsed *Log* section.
 
-**Files are shared, never copied.**
-- `files/` is mounted read-write at `/workspace`, `inputs/` read-only at `/inputs` (Lima's default 9p mount on QEMU). Edits on either side are visible on the other at once.
-- The agent's file tools use the same paths: `/workspace/...` or relative for files, `/inputs/...` for read-only reads.
-- Shared folders are slow for thousands of small files, so a recipe can list `local_dirs` (`node_modules`, `target`, `.venv`). Each becomes a symlink in `files/` to `/var/lib/kodokuru-local/<dir>` on the VM's own disk. The link dangles on the host, which only means build output stays in the VM.
+**KodoKuru shares files. It does not copy them.**
+- `files/` is mounted read-write at `/workspace`, and `inputs/` is mounted read-only at `/inputs` (the default 9p mount of Lima on QEMU). Edits on one side are immediately visible on the other side.
+- The file tools of the agent use the same paths: `/workspace/...` or a relative path for files, and `/inputs/...` for read-only reads.
+- Shared folders are slow for thousands of small files. Thus a recipe can list `local_dirs` (`node_modules`, `target`, `.venv`). Each of these becomes a symbolic link in `files/` to `/var/lib/kodokuru-local/<dir>` on the own disk of the VM. On the host, the link points to nothing. This only means that the build output stays in the VM.
 
-**Portability: the home folder holds everything.**
-- Each VM's Lima data lives in `envs/<name>/lima/`, used as `LIMA_HOME`: the disk, Lima's config and the ssh key the VM trusts.
-- Unix socket paths must stay short, so `LIMA_HOME` is reached through a link in the cache named after a hash of the folder's path; a moved workspace simply gets a new link.
-- Lima's image downloads go to the KodoKuru cache (`XDG_CACHE_HOME`), not `~/.cache`.
-- On every start the mounts are re-pointed at the workspace's current location (`limactl edit --set`).
-- `kodokuru stop` shuts all VMs down cleanly (in parallel, forcing after 2 minutes) and flushes the databases, so the home folder can be copied to another Ubuntu machine as is.
-- A test with the real Lima 2.2.1 creates a VM definition, moves the workspace and checks that Lima finds the VM at the new path with its mounts following.
+**Portability: the home folder contains all data.**
+- The Lima data of each VM is in `envs/<name>/lima/`, which KodoKuru uses as `LIMA_HOME`: the disk, the Lima configuration and the ssh key that the VM trusts.
+- Unix socket paths must stay short. Thus KodoKuru gets to `LIMA_HOME` through a link in the cache, with a name from a hash of the folder path. A moved workspace gets a new link.
+- The image downloads of Lima go to the KodoKuru cache (`XDG_CACHE_HOME`), not to `~/.cache`.
+- At each start, KodoKuru points the mounts to the current location of the workspace (`limactl edit --set`).
+- `kodokuru stop` shuts down all VMs cleanly (in parallel, with a forced stop after 2 minutes) and flushes the databases. Thus you can copy the home folder to a different Ubuntu machine as it is.
+- A test with the real Lima 2.2.1 makes a VM definition and moves the workspace. It then checks that Lima finds the VM at the new path, and that the mounts point to the new location.
 
-**Running commands.** `limactl shell --workdir /workspace/... bash -lc …` with a guest-side `timeout` plus a host-side safety timeout; the process group is killed on timeout or stop. The first command auto-starts a stopped VM; progress streams to the UI. Read-only agents' commands run confined (see Verification above); the `host` environment refuses them outright, since it can't confine them.
+**How commands run.** `limactl shell --workdir /workspace/... bash -lc …`, with a `timeout` in the guest and an additional safety timeout on the host. At a timeout or a stop, KodoKuru kills the process group. The first command starts a stopped VM automatically, and the UI shows the progress. The commands of read-only agents run with limits (see Verification above). The `host` environment refuses them, because it cannot limit them.
 
-**Network isolation is enforced.** A recipe with `network = false` gets an nftables egress lock inside the VM after provisioning: table `inet kodokuru`, output policy *drop*, accepting only loopback and replies on established connections. That keeps `limactl shell` (an inbound ssh) working. Agent commands then run as the unprivileged user with `no_new_privs`, so they can't remove the table. KodoKuru checks the lock before every command and re-applies it if it is missing. A test builds two network namespaces joined by a veth pair and checks that the same ruleset blocks outgoing connections while incoming ones still work. The VM check confirms the lock inside a real VM.
+**KodoKuru enforces network isolation.** After provisioning, a recipe with `network = false` gets an nftables egress lock in the VM: table `inet kodokuru`, output policy *drop*, which accepts only loopback and replies on established connections. Thus `limactl shell` (an inbound ssh connection) continues to work. Agent commands then run as the user without privileges and with `no_new_privs`, so they cannot remove the table. KodoKuru checks the lock before each command and applies it again if it is missing. A test builds two network namespaces with a veth pair between them. It checks that the same ruleset blocks outgoing connections and allows incoming connections. The VM check confirms the lock in a real VM.
 
 **VM check.** The setup wizard (and Settings → About) runs a check:
 1. prerequisites;
 2. Lima;
-3. boot a throwaway Ubuntu VM in the cache;
-4. write through `/workspace`, read `/inputs`, and confirm `/inputs` is read-only;
+3. start a temporary Ubuntu VM in the cache;
+4. write through `/workspace`, read `/inputs`, and confirm that `/inputs` is read-only;
 5. apply the egress lock and confirm that outgoing connections fail;
 6. delete the VM.
 
-The base image stays cached for the first real VM. The result is stored per machine (`machines/<id>/vm-check.json`), so a home folder moved to a new machine shows "not checked" there.
+The base image stays in the cache for the first real VM. KodoKuru stores the result for each machine (`machines/<id>/vm-check.json`). Thus a home folder that you move to a new machine shows "not checked" there.
 
-`kodokuru doctor [--fix]` checks KVM access, QEMU, `qemu-img`, the SFTP server, ssh, non-root, and Lima. Missing apt packages can be installed after confirmation, and Lima can be downloaded into the cache with SHA-256 verification against the official `SHA256SUMS`.
+`kodokuru doctor [--fix]` checks KVM access, QEMU, `qemu-img`, the SFTP server, ssh, that the user is not root, and Lima. After you confirm, it can install missing apt packages. It can also download Lima into the cache and verify it with SHA-256 against the official `SHA256SUMS`.
 
 ## Process model and updates
 
-- `kodokuru.sh` (repo root) is the launcher for source checkouts. When KodoKuru isn't running, it:
-  1. checks for an update with `git fetch`, lists the new commits and asks before pulling. Without a terminal, or on "no", it starts the current version and says how to update. Updating is always deliberate: `--update`, or "yes" here. After a pull it re-execs itself if the launcher changed;
-  2. installs system packages via sudo/apt (build tools, QEMU, ssh, SFTP server, bubblewrap);
-  3. handles the `kvm` group, re-running under `sg kvm`;
-  4. installs Rust via rustup and Node 22 into the cache (SHA-256 verified) when missing;
-  5. rebuilds the web UI and binary when sources changed;
-  6. starts it.
+- `kodokuru.sh` (in the root of the repository) is the launcher for source checkouts. If KodoKuru does not run, the launcher does these steps:
+  1. It looks for an update with `git fetch`, shows the new commits and asks before it gets them. If there is no terminal, or if you answer "no", it starts the current version and tells you how to update. An update is always deliberate: `--update`, or "yes" here. After a pull, if the launcher changed, it starts itself again.
+  2. It installs system packages through sudo/apt (build tools, QEMU, ssh, SFTP server, bubblewrap).
+  3. It sets the `kvm` group and runs again with `sg kvm`.
+  4. If they are missing, it installs Rust through rustup and Node 22 into the cache (verified with SHA-256).
+  5. If the source code changed, it builds the web UI and the binary again.
+  6. It starts KodoKuru.
 
-  **When it is already running, a plain run asks before changing anything.** It prints `kodokuru status` (the instance, what is in progress, whether a newer build is waiting), then asks "restart now?" and, only if `git fetch` finds new commits, "update?" (worded "update first?" after a yes to restarting). Both default to no. The answers map onto the flags below and run through the same code; they are also passed on if the update replaces the launcher and it re-executes itself. No to both changes nothing. With no terminal on stdin and stderr, nothing is asked or changed: the binary's `start` prints the report and the flags. The flags:
-  - `--update`: pull and build only; the running instance keeps the old program.
-  - `--force-restart`: `kodokuru restart`, optionally combined with `--update`.
+  **If KodoKuru already runs, a run without flags asks before it changes anything.** It shows `kodokuru status`: the instance, the work in progress, and if a newer build is available. Then it asks "restart now?". Only if `git fetch` finds new commits, it also asks "update?" (as "update first?" if you answered yes to the restart). The default answer to the two questions is no. The answers become the flags below and use the same code. If the update replaces the launcher and the launcher starts again, the answers go to the new launcher. If you answer no to the two questions, nothing changes. If there is no terminal on stdin and stderr, the launcher asks nothing and changes nothing. The `start` command of the binary then shows the report and the flags. The flags:
+  - `--update`: get and build only. The instance that runs keeps the old program.
+  - `--force-restart`: `kodokuru restart`, optionally together with `--update`.
 
-  Those two flags belong to the script and are consumed. Every other option goes to the binary unchanged; `--no-update` and `--no-doctor` are global flags of the binary that the script also honours.
-- **Activity report.** The server writes `run/activity.json` (0600), rewritten on every change and every 30 s:
-  - agents that are working, or waiting for an engine, approval or login, or paused, with the engine each uses;
-  - whether the vault is locked;
-  - eval runs, the VM check and Claude Code installs.
+  These two flags belong to the script, and the script uses them. All other options go to the binary with no change. `--no-update` and `--no-doctor` are global flags of the binary, and the script also uses them.
+- **Activity report.** The server writes `run/activity.json` (0600). It writes the file again at each change and every 30 s. The file contains:
+  - the agents that work, or wait for an engine, an approval or a login, or are paused, with the engine of each;
+  - if the vault is locked;
+  - eval runs, the VM check and Claude Code installations.
 
-  `start`, `status` and `restart` read it, so the command line can say what a restart would interrupt without logging in. Agents marked running while the vault is locked are reported as waiting for login, since nothing runs until then. A **newer build** is detected from `/proc/<pid>/exe`: the replaced program shows as deleted, or the file is newer than the process.
-- `kodokuru restart` lists what it interrupts, stops cleanly (SIGTERM: runs pause and VMs shut down, with SIGKILL after 4 minutes) and starts again on the same bind address, port and TLS setting (kept in `run/info.json`).
-- `kodokuru start` runs the update check, then the prerequisite check (interactive prompts need a terminal), then re-launches itself detached (`setsid`) and waits until the port answers. `--foreground` is for development and systemd.
-- **Signed updates.** Releases carry a `release-manifest.json` listing each archive's version, size and SHA-256, plus `release-manifest.sig.json` with an **Ed25519 and an ML-DSA-65 signature** (FIPS 204, via aws-lc-rs). An update is installed only if:
-  - **both** signatures verify against a key built into the running binary (`assets/release-keys.json`), or one added by an earlier signed manifest;
-  - the version is newer than both the running one and the newest ever accepted (rollback protection, kept in `home/update-state.json`);
-  - the downloaded archive matches the manifest exactly.
+  `start`, `status` and `restart` read the file. Thus the command line can tell what a restart would stop, without a login. If the vault is locked, the report shows agents that are marked as running as waiting for login, because nothing runs until the login. KodoKuru finds a **newer build** through `/proc/<pid>/exe`: the replaced program shows as deleted, or the file is newer than the process.
+- `kodokuru restart` shows the work that it stops. It stops cleanly (SIGTERM: runs pause and VMs shut down, with SIGKILL after 4 minutes). Then it starts again with the same bind address, port and TLS setting (kept in `run/info.json`).
+- `kodokuru start` does the update check and then the prerequisite check (interactive questions need a terminal). Then it starts itself again as a detached process (`setsid`) and waits until the port answers. `--foreground` is for development and systemd.
+- **Signed updates.** A release has a `release-manifest.json` that gives the version, size and SHA-256 of each archive. It also has a `release-manifest.sig.json` with an **Ed25519 signature and an ML-DSA-65 signature** (FIPS 204, through aws-lc-rs). KodoKuru installs an update only if these conditions are true:
+  - **the two** signatures are valid for a key in the running binary (`assets/release-keys.json`), or for a key that an earlier signed manifest added;
+  - the version is newer than the running version and newer than the newest version that KodoKuru ever accepted (rollback protection, kept in `home/update-state.json`);
+  - the downloaded archive agrees exactly with the manifest.
 
-  GitHub is only the transport. Manifests can add and revoke keys (rotation). Installing is always deliberate: `kodokuru start` only checks, says that an update exists and asks "Update now? [y/N]", and never installs without a terminal; `kodokuru update` installs. The binary is swapped atomically (previous kept as `kodokuru.prev`) and KodoKuru re-execs.
+  GitHub is only the transport. Manifests can add and revoke keys (rotation). An installation is always deliberate. `kodokuru start` only looks for an update, tells you that an update is available and asks "Update now? [y/N]". It never installs without a terminal. `kodokuru update` installs. KodoKuru replaces the binary atomically (it keeps the previous binary as `kodokuru.prev`) and starts itself again.
 
-  Until the first release key is configured, builds trust no keys and never self-update from downloads. Source checkouts update with `git pull` in `kodokuru.sh`, which trusts the git remote (see Intentional limits). Maintainer steps are in [RELEASING.md](RELEASING.md).
-- SIGTERM/SIGINT pause runs without marking them stopped, so they resume next start, then stop the workspace VMs cleanly.
+  Until the first release key is set up, builds trust no keys, and they never update themselves from downloads. Source checkouts update with `git pull` in `kodokuru.sh`, which trusts the git remote (see Intentional limits). [RELEASING.md](RELEASING.md) gives the steps for the maintainer.
+- SIGTERM and SIGINT pause the runs without a mark as stopped. Thus the runs continue at the next start. Then KodoKuru stops the workspace VMs cleanly.
 
 ## Web UI
 
-React + TypeScript, built by Vite and embedded in the binary (`rust-embed`). It's a thin client: REST for actions and state, plus one WebSocket carrying events, streamed deltas, VM logs, engine health and lock changes. It catches up with `events?after=seq` after reconnecting. Light and dark themes follow the system.
+The UI uses React and TypeScript. Vite builds it, and KodoKuru embeds it in the binary (`rust-embed`). It is a thin client: it uses REST for actions and state, and one WebSocket that sends events, streamed changes, VM logs, engine health and lock changes. After it connects again, it gets the events that it did not receive with `events?after=seq`. The light theme and the dark theme follow the system setting.
 
-UI conventions (every screen follows them):
-- **Workflow order.** When one action depends on another, the later one doesn't appear until the earlier one is done. Example: a new Claude engine shows "Install Claude Code" first; signing in appears once it is installed, and the name, model and **Add engine** appear once it is signed in, or after "sign in later". A numbered step strip shows where you are. The next action is the primary (filled) button.
-- **Spacing and sizing.** Buttons in a column keep their natural width (only `.btn.wide` spans it). Groups of buttons go in `.row-actions` or `.actions-row`. Text areas fill their container. Check-box labels are block-level.
+UI conventions (all screens follow them):
+- **Workflow order.** If one action depends on another action, the later action does not show until the earlier action is done. Example: a new Claude engine shows "Install Claude Code" first. The sign-in shows after the installation. The name, the model and **Add engine** show after the sign-in, or after "sign in later". A numbered list of steps shows where you are. The next action is the primary (filled) button.
+- **Spacing and sizes.** Buttons in a column keep their natural width (only `.btn.wide` fills the column). Groups of buttons go in `.row-actions` or `.actions-row`. Text areas fill their container. Checkbox labels are block-level.
 - **Narrow screens.** Below 860 px, the workspace list and the side panel open as overlays.
-- **The chat box.** The message box has Send (and Stop while running). The row under it has **+** (attach) on the left. On the right are quick pickers for this workspace: the agent's **engine** (shown by model name), the **thinking** level and the way of working (**Auto** or **Plan first**). Each opens a menu with the current choice checked. A change saves the workspace settings and applies from the next model call. An agent with an engine of its own shows it but can't switch here.
-- **No browser pop-ups.** Questions and confirmations use the app's own dialog (`confirmDialog` in `components/Dialog.tsx`), never `alert`, `confirm` or `prompt`. Destructive actions have a red button and say what is lost; Escape or a click outside cancels.
+- **The chat box.** The message box has Send (and Stop while the agent runs). The row below it has **+** (attach) on the left. On the right, it has quick selectors for this workspace: the **engine** of the agent (shown by the model name), the **thinking** level and the working mode (**Auto** or **Plan first**). Each selector opens a menu with a check mark on the current selection. A change saves the workspace settings and applies from the next model call. If an agent has its own engine, the engine selector shows it, but you cannot change it there.
+- **No browser pop-ups.** Questions and confirmations use the dialog of the app (`confirmDialog` in `components/Dialog.tsx`), never `alert`, `confirm` or `prompt`. Destructive actions have a red button and tell what you lose. Escape or a click outside the dialog cancels it.
+- **Writing style.** Text in KodoKuru (documents, UI text, commit messages and pull requests) uses ASD-STE100 Simplified Technical English where possible.
 
-**Attachments from the agent.** `attach_file` (main agent only) shows a file or folder of the workspace files as a card in the conversation: name, path, size, optional caption, an image preview for pictures, **Open** (the file window at that file) and **Download** (a folder as .zip). The card points at the live file, not a copy. The system prompt tells agents to attach the results the user asked for before the final report, not scratch files.
+**Attachments from the agent.** `attach_file` (main agent only) shows a file or folder from the workspace files as a card in the conversation. The card shows the name, path, size, an optional caption and, for pictures, a preview. It has **Open** (opens the file window at that file) and **Download** (a folder downloads as .zip). The card points to the current file, not to a copy. The system prompt tells agents to attach the results that the user asked for before the final report, but not temporary files.
 
 ## Status
 
-Built and tested (124 automated tests, plus browser runs against a mock engine):
-- **File explorer** (the real HTTP API, `kk-server/tests/files.rs`): upload into new folders, no silent overwrite, stale saves refused, binary detection, mkdir/rename/delete, moving a folder into itself refused, the top folder and paths outside it refused, the inputs root, folder downloads as .zip, HTML forced to download, and members locked out of others' files.
-- **Users and roles** (the real HTTP API, `kk-server/tests/users.rs`): members can't reach secrets, users, evals, Claude Code, Codex or engine changes; see only shared engines, without configuration; see only their own workspaces, and every route into someone else's answers "not found"; can't pick unshared engines at creation or in settings; can't unlock after a restart (tested with a second server on the same home). Admins see everything and reassign workspaces. Password changes and resets end other sessions; removing a user ends theirs; admins can't remove or demote themselves. Vault tests cover version-1 migration, promotion and demotion, and the always-an-unlocking-admin rule.
+Built and tested (124 automated tests, and browser runs against a mock engine):
+- **File explorer** (the real HTTP API, `kk-server/tests/files.rs`):
+  - upload into new folders, and no overwrite without a warning;
+  - refusal of a save to a file that changed;
+  - binary detection, mkdir, rename and delete;
+  - refusal to move a folder into itself, and refusal of the top folder and of paths outside it;
+  - the inputs root, folder downloads as .zip and forced download of HTML;
+  - no access for members to the files of other users.
+- **Users and roles** (the real HTTP API, `kk-server/tests/users.rs`): members cannot get to secrets, users, evals, Claude Code, Codex or engine changes. They see only shared engines, without their configuration. They see only their own workspaces, and each route into the workspace of a different user answers "not found". They cannot select engines that are not shared, at creation or in the settings. They cannot unlock after a restart (tested with a second server on the same home). Admins see all workspaces and can give them to other users. Password changes and resets end the other sessions. When you remove a user, the sessions of that user end. Admins cannot remove themselves or make themselves members. Vault tests check the migration from version 1, promotion and demotion, and the rule that there is always an admin who can unlock.
 - **Inference** (mock OpenAI-compatible servers):
-  - configured parameters reach the server unchanged;
-  - reserved `extra` fields are rejected;
-  - the backend context is read from `/models`;
-  - length, filtered and incomplete terminations are distinguished;
-  - a cut-off tool call is reported and never run;
-  - slow prefill is waited for while idle gaps stay bounded;
-  - UTF-8 and `<think>` tags split across chunks, literal angle brackets.
+  - configured parameters go to the server with no change;
+  - KodoKuru refuses reserved `extra` fields;
+  - KodoKuru reads the context of the backend from `/models`;
+  - KodoKuru separates length, filtered and incomplete endings;
+  - KodoKuru reports a cut tool call and never runs it;
+  - KodoKuru waits for slow prefill, and gaps between tokens stay limited;
+  - UTF-8 characters and `<think>` tags divided across chunks, and literal angle brackets.
 - **Agent loop** (scripted mock engine):
-  - cut-off replies never run partial tool calls, and repeated cut-offs pause;
-  - engine settings survive the agent loop;
-  - verification never fails open (FAIL after the cap, unparsable verdict, missing reviewer skill);
-  - reviewers are read-only by construction;
-  - plan-first blocks changes until approval;
-  - compaction keeps requirements and originals;
-  - the ledger survives compaction and reaches reviewers;
-  - files over 2 MiB and long outputs are fully reachable;
-  - rewind restores files and conversation and can be undone;
-  - editing a message rewinds files and conversation to just before it (only your own messages; no undo point);
+  - cut replies never run partial tool calls, and repeated cuts pause the run;
+  - engine settings stay the same through the agent loop;
+  - a verification failure never counts as a pass (FAIL after the limit, a verdict that KodoKuru cannot parse, a missing reviewer skill);
+  - reviewers are read-only by design;
+  - plan-first blocks changes until the approval;
+  - compaction keeps the requirements and the originals;
+  - the ledger stays after compaction and goes to reviewers;
+  - KodoKuru can read all parts of files larger than 2 MiB and of long outputs;
+  - a rewind restores files and the conversation, and you can undo it;
+  - an edit of a message puts the files and the conversation back to the state just before it (only your own messages; no undo point);
   - `attach_file` adds a card for a workspace file, and refuses `/inputs` and missing paths;
-  - the export has what was chosen and never workspace files or secret values (scrubbed), and a member's export holds only their own workspaces (`kk-server/tests/export.rs`);
-  - the time-taken summary follows its setting and lands under the final reply; its total includes waits (approval, queue, restart, helpers' waits), which are listed by kind and taken out of the phases (`timing` unit tests);
-  - the workspace thinking level reaches the model call, mapped per backend; its phases (checklist, approvals not counted, model/tools/engine waits) have unit tests;
-  - earlier features: checklist nudge, skills, parallel helpers, reviewer FAIL then PASS, resume after a crash, locked runtime, evals, VM proposals, the memory budget, read-only `/inputs`.
-- **Kernel-level:**
-  - read-only confinement against the real kernel (bind remount, `no_new_privs`, can't be undone);
-  - the nftables egress lock in two network namespaces (outgoing blocked, incoming allowed).
-- **Crypto:**
-  - post-quantum TLS handshake against the real server config;
+  - the export contains the selected parts, and never workspace files or secret values (KodoKuru replaces them). The export of a member contains only the workspaces of that member (`kk-server/tests/export.rs`);
+  - the time-taken summary follows its setting and shows below the final reply. Its total includes waits (approval, queue, restart, the waits of helpers). The summary lists the waits by type and removes them from the phases (`timing` unit tests);
+  - the thinking level of the workspace goes to the model call, mapped for each backend;
+  - earlier features: checklist reminder, skills, parallel helpers, reviewer FAIL then PASS, continue after a crash, locked runtime, evals, VM proposals, the memory budget, read-only `/inputs`.
+- **Kernel level:**
+  - read-only limits against the real kernel (bind remount, `no_new_privs`, cannot be removed);
+  - the nftables egress lock in two network namespaces (outgoing connections blocked, incoming connections allowed).
+- **Cryptography:**
+  - post-quantum TLS handshake against the real server configuration;
   - real Chrome negotiates `X25519MLKEM768`;
-  - hybrid release signatures: sign, verify, tamper and rollback refusal, via unit tests and the CLI.
-- **Lima:** create/edit/list/delete with the real Lima 2.2.1, including a workspace moved to another path.
+  - hybrid release signatures: sign, verify, refusal of changed files and of rollback, through unit tests and the CLI.
+- **Lima:** create, edit, list and delete with the real Lima 2.2.1, which includes a workspace moved to a different path.
 - **UI** (headless Chrome against a mock engine):
   - a plan-first run with an edited plan;
-  - a cut-off reply and its continuation;
-  - the ledger, an independent review shown as *Verified*;
-  - the Inference panel, and editing and removing a message (light, dark and narrow);
-  - two workspaces on a one-slot engine: the second shows *Queued* in the chat and the sidebar, then a time summary;
-  - attachment cards (file, image preview, folder) and opening one in the file window; the engine form's model list and its error; Settings → Export; a starting VM's progress bar, its collapsed log and the Stop confirmation (VM state and log injected into the page).
+  - a cut reply and its continuation;
+  - the ledger, and an independent review that shows as *Verified*;
+  - the Inference panel, and the edit and removal of a message (light, dark and narrow);
+  - two workspaces on an engine with one slot: the second workspace shows *Queued* in the chat and in the sidebar, and then a time summary;
+  - attachment cards (file, image preview, folder), and how to open one in the file window;
+  - the model list of the engine form, and its error;
+  - Settings → Export;
+  - the progress bar of a VM that starts, its collapsed log and the Stop confirmation. The test puts the VM state and the log into the page.
 
-Claude Code engine: see "Claude Code engine → Tested" above for what was run against the real CLI, and what was not.
+Claude Code engine: "Claude Code engine → Tests" above tells what we ran against the real CLI, and what we did not run.
 
-Not yet verified on real hardware:
-- Booting Lima VMs on real KVM (the Proxmox guest with nested virtualization), and with it:
-  - the network-isolation step of the VM check inside a real VM;
-  - read-only confinement inside a VM;
+Not verified on real hardware yet:
+- The start of Lima VMs on real KVM (the Proxmox guest with nested virtualization), and with it:
+  - the network-isolation step of the VM check in a real VM;
+  - read-only limits in a VM;
   - the built-in VM evals.
-- Real local models through oMLX: reasoning-history settings per model, prefill timings, and whether the continuation prompt works well for a given model.
-- The signed release workflow end to end, which needs the `KODOKURU_RELEASE_KEY` secret and a first tag. (The static musl build with aws-lc-rs that it uses passes in CI on every push.)
+- Real local models through oMLX: the reasoning-history settings for each model, the prefill times, and if the continuation prompt works well for a given model.
+- The full signed release workflow. It needs the `KODOKURU_RELEASE_KEY` secret and a first tag. (The static musl build with aws-lc-rs that it uses passes in CI at each push.)
 
 ### Intentional limits
 
-- **Helpers that change files run one at a time** rather than in separate worktrees or overlays. This avoids merge conflicts entirely, at the cost of parallelism for writers. Read-only helpers still run in parallel.
-- **VM disks are not checkpointed.** Snapshots of multi-GiB qcow2 disks per run would be slow and large. Rewind covers the workspace files the VMs share, and VMs can be re-provisioned from their recipes.
-- **Source checkouts trust the git remote** (`git pull` over HTTPS with post-quantum key exchange where GitHub supports it). Signed tags could close this later. Binary updates are independently signed.
-- **The TLS certificate signature is classical** (ECDSA P-256) because browsers don't accept ML-DSA certificates yet. The key exchange is post-quantum.
-- **Plain-HTTP engines** (a typical oMLX on the LAN) are unencrypted. They are flagged in the UI, and putting the engine behind HTTPS fixes it.
-- **Workspace data at rest is not encrypted by KodoKuru**; use full-disk encryption (see the assessment above).
-- **Token figures are only as good as the server's.** When usage isn't reported, KodoKuru shows estimates as estimates and stores "unknown" in evals.
+- **Helpers that change files run one at a time**, not in separate worktrees or overlays. This prevents all merge conflicts, but writers do not run in parallel. Read-only helpers still run in parallel.
+- **Checkpoints do not include VM disks.** A snapshot of a qcow2 disk of many GiB for each run would be slow and large. A rewind includes the workspace files that the VMs share, and you can provision VMs again from their recipes.
+- **Source checkouts trust the git remote** (`git pull` over HTTPS, with post-quantum key exchange where GitHub supports it). Signed tags can close this gap later. Binary updates have independent signatures.
+- **The signature of the TLS certificate is classical** (ECDSA P-256), because browsers do not accept ML-DSA certificates yet. The key exchange is post-quantum.
+- **Plain-HTTP engines** (a typical oMLX on the LAN) are not encrypted. The UI shows a flag for them. To repair this, put the engine behind HTTPS.
+- **KodoKuru does not encrypt workspace data at rest.** Use full-disk encryption (see the assessment above).
+- **Token values are only as good as the values of the server.** If the server does not report usage, KodoKuru shows estimates as estimates and stores "unknown" in evals.
 
 Also not built yet: macOS hosts.
 
 ## Roadmap
 
-1. First real runs against oMLX; tune profiles, skills and verification with real models, using the evals.
-2. Lima VM boot on the Proxmox guest; run the VM evals there.
-3. Attachments and file editing in the UI; diff views for edits.
-4. MCP client so agents can use existing tool servers.
-5. Channels and visibility rules for games (player-visible table vs. GM-private notes).
+1. First real runs against oMLX. Tune the profiles, skills and verification with real models, with the evals.
+2. Start Lima VMs on the Proxmox guest, and run the VM evals there.
+3. Diff views for edits.
+4. An MCP client, so that agents can use current tool servers.
+5. Channels and visibility rules for games (table visible to players and private notes of the game master).
 6. Automatic skill suggestions from eval failures and repeated corrections.
-7. Optional per-workspace encryption at rest; signed git tags for source updates.
+7. Optional encryption at rest for each workspace; signed git tags for source updates.

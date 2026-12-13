@@ -1,44 +1,43 @@
-# Releasing KodoKuru
+# How to release KodoKuru
 
-Running copies of KodoKuru install a downloaded release **only** if its
-`release-manifest.json` carries valid **Ed25519 and ML-DSA-65** signatures
-(both required) from a key built into the running binary, is not older than
-what is running or was accepted before, and lists the archive's exact size
-and SHA-256. The download location (GitHub) is not trusted.
+A running KodoKuru installs a downloaded release **only** if all these conditions are true:
 
-Until a key is set up, builds trust no keys and never self-update from
-downloads; source checkouts update with `git pull` through `kodokuru.sh`.
+- Its `release-manifest.json` has a valid **Ed25519** signature and a valid **ML-DSA-65** signature. The two signatures are necessary.
+- The signatures come from a key that is in the running binary.
+- The release is not older than the version that runs now, or than a version that KodoKuru accepted before.
+- The manifest gives the exact size and the SHA-256 of the archive.
 
-## One-time setup
+KodoKuru does not trust the download location (GitHub).
 
-1. On a trusted machine, create the signing key (private file is mode 0600):
+If no key is set up, a build trusts no keys, and it never updates itself from downloads. A source checkout updates with `git pull` through `kodokuru.sh`.
+
+## Setup (one time)
+
+1. On a trusted machine, make the signing key. The private key file gets mode 0600.
 
    ```sh
    kodokuru release keygen --id kk-2026 --out ~/kodokuru-release-key.json
    ```
 
-2. Add the printed public key to `assets/release-keys.json` (a JSON array)
-   and commit it. Builds from then on trust that key.
-3. Store the **content** of the private key file as the repository secret
-   `KODOKURU_RELEASE_KEY` (Settings → Secrets and variables → Actions). Keep an
-   offline backup; delete other copies.
+2. Add the public key that the command shows to `assets/release-keys.json` (a JSON array). Commit the file. All builds after this commit trust that key.
+3. Put the **content** of the private key file into the repository secret `KODOKURU_RELEASE_KEY` (Settings → Secrets and variables → Actions). Keep an offline backup. Delete all other copies.
 
-## Publishing
+## How to publish a release
 
-Bump `version` in `Cargo.toml`, commit, and push a tag `v<version>`. The
-release workflow builds the static binaries, signs one manifest over all of
-them, verifies it, and publishes everything. It fails if the secret is
-missing, so unsigned releases are never published.
+1. Increase `version` in `Cargo.toml` and commit.
+2. Push a tag `v<version>`.
 
-## Rotating or revoking a key
+The release workflow builds the static binaries. It signs one manifest for all of them, verifies the manifest and publishes all files. If the secret is missing, the workflow fails. Thus GitHub never gets a release without signatures.
 
-Create a new key and publish a release whose manifest lists it in
-`add_keys` (and, to retire the old one, its id in `revoke_keys`), signed with
-the **current** key. Clients that verify that manifest remember the change in
-`update-state.json` in their home folder. Also add the new public key to
-`assets/release-keys.json` so fresh installs trust it.
+## How to replace or revoke a key
 
-## Verifying by hand
+1. Make a new key.
+2. Publish a release that you sign with the **current** key. In its manifest, put the new key in `add_keys`. To stop the use of the old key, also put the id of the old key in `revoke_keys`.
+3. Add the new public key to `assets/release-keys.json`. Thus new installations trust it.
+
+A client that verifies that manifest records the change in `update-state.json` in its home folder.
+
+## How to verify a release manually
 
 ```sh
 kodokuru release verify --dir ./downloaded-release

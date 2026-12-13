@@ -1,168 +1,186 @@
 # Architecture handoff: project-first KodoKuru, portable environments and workspace applications
 
-Status: **Proposal for review — not authorization to implement.**
+Status: **This is a proposal for review. It does not give approval to implement.**
 Baseline: initial-implementation, commit 38593b5 (PR #1).
 
-## 1. Background and motivation
+## 1. Background and reasons
 
-KodoKuru is a general-purpose, self-hosted LLM harness, not exclusively a coding agent. Its current Workspace abstraction already combines the user's objective, one principal agent, skills, durable state, files, history, verification and optional execution environments. The existing software-development, reverse-engineering, Game Master and general-purpose templates demonstrate this intent.
+KodoKuru is a general-purpose, self-hosted LLM harness. It is not only a coding agent. The current Workspace abstraction already combines these items: the objective of the user, one principal agent, skills, durable state, files, history, verification and optional execution environments. The current templates (software development, reverse engineering, Game Master and general purpose) show this intent.
 
-We recently compared it with Coder, including Coder's workspace lifecycle, declarative provisioning, remote IDEs, native AI agents and application access. Coder provides mature development infrastructure, and it would be wasteful to independently reimplement every feature that established tools already provide. Coder also supports project-level organization and non-coding agent workflows; neither persistent memory nor concurrent agents alone is a defensible differentiator.
+We compared KodoKuru with Coder. The comparison included the Coder workspace lifecycle, declarative provisioning, remote IDEs, native AI agents and application access. Coder gives mature development infrastructure. It is not efficient to implement again all the features that established tools already give. Coder also supports project-level organization and agent workflows that are not about code. Persistent memory or concurrent agents alone do not make KodoKuru different.
 
-Nevertheless, KodoKuru's project-first design is worth retaining. A single installation should be able to host an interactive Game Master and a long-running reverse-engineering investigation, as well as software development, research, media production or automation. These workloads need different models, permissions, tools, interfaces, verification policies and latency characteristics. A project may need no VM at all, or several VMs. Its objective and accumulated knowledge should survive the replacement of any execution environment.
+But the project-first design of KodoKuru is worth keeping. One installation must be able to run an interactive Game Master and a long reverse-engineering investigation. It must also be able to run software development, research, media production or automation. These workloads need different models, permissions, tools, interfaces, verification policies and latency. A project can need no VM, or many VMs. Its objective and its knowledge must stay when an execution environment is replaced.
 
-The opportunity is to combine KodoKuru's project intelligence and local portability with mature external components, rather than to compete with Coder as another remote IDE platform. The proposed differentiator is an independently measurable ability to run heterogeneous AI projects reliably and efficiently on shared, finite compute resources.
+The opportunity is to combine the project intelligence and local portability of KodoKuru with mature external components. KodoKuru must not try to be one more remote IDE platform that competes with Coder. The proposed difference is an ability that you can measure independently: KodoKuru runs different AI projects reliably and efficiently on shared, limited compute resources.
 
-This is a direction to validate, not a claim that KodoKuru already outperforms Coder.
+This is a direction to validate. It does not claim that KodoKuru is already better than Coder.
 
-## 2. Decisions and boundaries
+## 2. Decisions and limits
 
-- Retain the existing Rust harness, one principal agent per workspace, optional fresh-context helpers and independent verification. Do not introduce a compulsory permanent agent hierarchy.
-- Retain the current Workspace as the logical project and isolation boundary. A cosmetic rename to Project is optional; do not add another Workspace/Project/Chat layer.
-- **Keep native Lima VM provisioning as the default.** A self-contained workspace that can be copied to another compatible machine is more valuable for the intended use case than dependence on external infrastructure.
-- Do not require Coder, Terraform, OpenTofu, Proxmox APIs, Kubernetes or a separate control plane. External providers may be considered later only if a concrete need justifies their complexity and reduced portability.
-- Adopt code-server as an optional human-facing IDE and borrow Coder's workspace application pattern. Do not replace the KodoKuru agent loop with an IDE extension or Coder Agents.
-- Extend existing components incrementally; preserve existing data, security policies and working functionality.
-- Prioritize workload-aware inference scheduling and reusable project capabilities over feature parity with coding harnesses.
+- Keep the current Rust harness, one principal agent in each workspace, optional helpers with a new context, and independent verification. Do not add a permanent agent hierarchy that the user must use.
+- Keep the current Workspace as the logical project and the isolation boundary. You can rename it to Project, but this is optional. Do not add one more Workspace/Project/Chat layer.
+- **Keep native Lima VM provisioning as the default.** For this use, a self-contained workspace that you can copy to a different compatible machine is more valuable than a dependency on external infrastructure.
+- Do not make Coder, Terraform, OpenTofu, Proxmox APIs, Kubernetes or a separate control plane necessary. Consider external providers later only if a real need is larger than their complexity and their loss of portability.
+- Use code-server as an optional IDE for the human. Use the Coder pattern for workspace applications. Do not replace the KodoKuru agent loop with an IDE extension or with Coder Agents.
+- Extend the current components in small steps. Keep the current data, security policies and functions.
+- Give priority to inference scheduling that knows the workload, and to project capabilities that you can use again. These are more important than the same features as coding harnesses.
 
 ## 3. Portable native environments
 
-### 3.1 Preserve the existing provisioning model
+### 3.1 Keep the current provisioning model
 
-The current `kk-env` Environment trait, Lima recipes and workspace-owned disks are appropriate foundations. Improve them rather than introducing a mandatory infrastructure-as-code dependency.
+The current `kk-env` Environment trait, the Lima recipes and the disks that the workspace owns are a good base. Improve them. Do not add a necessary dependency on infrastructure as code.
 
-Keep environment specifications declarative, validated and versioned. A recipe should describe supported OS/image and architecture, CPU, memory, storage, networking, mounts and optional applications. Pin or verify downloaded images/packages where practical. Keep resolved configuration and application metadata with the workspace. A recipe is not an arbitrary privileged provisioning script; agent proposals remain subject to enforced approval and allowlisted capabilities.
+Keep environment specifications declarative, validated and versioned. A recipe must describe these items: the supported OS, image and architecture, the CPU, memory, storage, network, mounts and optional applications. Pin or verify downloaded images and packages where possible. Keep the resolved configuration and the application metadata with the workspace. A recipe is not a privileged provisioning script that can do anything. Agent proposals still need enforced approval and capabilities from an allowlist.
 
-Separate durable workspace data (files, inputs, ledger, state, history, checkpoints and configuration) from replaceable infrastructure (OS, packages and temporary test VMs), while allowing the user to retain VM disks and installed tools as part of the portable workspace.
+Keep durable workspace data separate from infrastructure that you can replace. Durable data is the files, inputs, ledger, state, history, checkpoints and configuration. Infrastructure is the OS, the packages and temporary test VMs. The user can also keep VM disks and installed tools as part of the portable workspace.
 
-Support zero, one or several environments. No-VM projects must not be forced to boot a VM, and lack of a VM must not grant unrestricted host shell access.
+Support zero, one or many environments. A project without a VM must not have to start a VM. A project without a VM must not get unrestricted access to the shell of the host.
 
-### 3.2 Make portability a tested contract
+### 3.2 Make portability a contract that tests prove
 
-The existing documented full-home migration is a useful baseline. Confirm exactly what is required to move a **single workspace** as well as the entire KodoKuru home. Do not claim workspace-only migration works until dependencies have been audited and tested.
+The current documented migration of the full home folder is a good baseline. Find exactly what is necessary to move **one workspace**, and also the full KodoKuru home. Do not say that workspace-only migration works until you have examined and tested the dependencies.
 
-- Quiesce agents, IDE sessions and VM writes; stop VMs cleanly and close/flush durable stores before export.
-- Inventory what belongs to the workspace versus global engine settings, vault, skill library, release/runtime cache and host virtualization dependencies.
-- Use workspace-relative paths wherever possible; detect/reconcile absolute Lima paths, machine-specific sockets, networking and regenerated runtime state.
-- Do not silently export global credentials or other workspaces. Use explicit protected export/import or rebind destination engine and secret references.
-- Preserve VM disk contents, app settings, installed tools, file metadata, checkpoints, project state and history. Document appropriate copying methods, sparse disk handling and integrity checks.
-- Validate architecture, virtualization, storage, permissions, image dependencies and available inference endpoints on the destination. Fail with a clear recovery path rather than silently rebuilding or discarding a disk.
-- Never promise arbitrary cross-architecture VM disk compatibility or seamless live migration.
-- Verify that migrated projects resume safely and interrupted jobs cannot duplicate irreversible side effects. Do not automatically resume external actions without their original authorization.
+- Before an export, stop agents, IDE sessions and VM writes. Stop the VMs cleanly, and close and flush the durable stores.
+- Make a list of what belongs to the workspace and what is global: engine settings, the vault, the skill library, the release and runtime cache, and the virtualization dependencies of the host.
+- Use paths relative to the workspace where possible. Find and correct absolute Lima paths, machine-specific sockets, network settings and runtime state that KodoKuru makes again.
+- Do not export global credentials or other workspaces without telling the user. Use an explicit, protected export and import, or connect the engine and secret references again on the destination.
+- Keep the VM disk contents, application settings, installed tools, file metadata, checkpoints, project state and history. Document the correct copy methods, the procedure for sparse disks and the integrity checks.
+- On the destination, validate the architecture, virtualization, storage, permissions, image dependencies and available inference endpoints. If a check fails, stop with a clear recovery procedure. Do not build a disk again or discard a disk without telling the user.
+- Do not promise that VM disks work across all architectures. Do not promise seamless live migration.
+- Verify that a migrated project continues safely. An interrupted job must not do an irreversible action two times. Do not automatically continue external actions without their original approval.
 
-Proposed acceptance test: stop a workspace containing a VM, installed IDE, custom extension/settings, files, ledger and an interrupted task; move it to a second compatible Linux host; reopen and verify files, VM boot, application readiness, history, state and correct task recovery. Test full-home migration separately and check that unrelated secrets do not leak on workspace-only export.
+Proposed acceptance test:
+1. Stop a workspace that contains a VM, an installed IDE, a custom extension and settings, files, a ledger and an interrupted task.
+2. Move it to a second compatible Linux host.
+3. Open it again. Verify the files, the VM start, the application readiness, the history, the state and the correct recovery of the task.
+
+Test the migration of the full home folder separately. Make sure that a workspace-only export does not leak unrelated secrets.
 
 ### 3.3 Lifecycle and readiness
 
-Expose non-blocking progress and explicit provisioning, starting, ready, stopping, stopped, failed and recovery states. A guest boot alone does not establish readiness. Verify the expected workspace mount, read-only inputs, network policy, execution identity and required application capabilities before granting access. Failed verification must fail closed with useful remediation. Start applications only on demand; idle shutdown must account for agent jobs, terminals, unsaved user work and explicit keep-alive settings. Never destroy persistent disks automatically.
+Show progress without blocking the UI. Show explicit states: provisioning, starting, ready, stopping, stopped, failed and recovery. A guest that starts is not yet ready. Before you give access, verify the workspace mount, the read-only inputs, the network policy, the execution identity and the necessary application capabilities. If a verification fails, block access and give a useful repair procedure. Start applications only when a user or agent asks for them. An idle shutdown must consider agent jobs, terminals, user work that is not saved, and keep-alive settings. Never destroy persistent disks automatically.
 
-External environment providers are a future option, not a current implementation target. If eventually added, use capability-aware adapters and clearly label which resources are external/nonportable. Do not weaken native portability or security to fit the abstraction.
+External environment providers are a possible future option. They are not a current target. If you add them later, use adapters that know their capabilities, and clearly show which resources are external and not portable. Do not make native portability or security weaker to fit the abstraction.
 
-## 4. Workspace Applications and code-server
+## 4. Workspace applications and code-server
 
 ### 4.1 Purpose
 
-code-server gives the human a mature browser-based IDE, terminal, Git tooling, debugging and extension ecosystem inside the project's VM. It does not make the underlying LLM smarter. The agent should continue using its native file and command tools, not operate the IDE through simulated UI interactions.
+code-server gives the human a mature browser-based IDE in the VM of the project, with a terminal, Git tools, a debugger and extensions. It does not make the LLM more intelligent. The agent must continue to use its native file and command tools. It must not operate the IDE through simulated UI actions.
 
-The human and agent must see the same canonical files at /workspace, with the same toolchain. There should be no separate unsynchronized source checkout. Keep read-only inputs read-only.
+The human and the agent must see the same files at /workspace, with the same toolchain. There must be no separate source checkout that is not synchronized. Read-only inputs must stay read-only.
 
-Implement a generic but small application registry rather than a hardcoded IDE-centric layout. An application entry should identify its environment, launch/stop mechanism, readiness probe, authorized route, access policy and install/configuration version. Start with code-server; add others only when there is a real use case (terminal, web preview, remote desktop, JupyterLab, a game interface). A desktop-only program such as Ghidra would use a remote desktop rather than being assumed to have a browser endpoint.
+Implement a small, generic application registry. Do not make a fixed layout for one IDE. Each application entry must give these items: its environment, its start and stop method, its readiness probe, its authorized route, its access policy, and its installation and configuration version. Start with code-server. Add other applications only when there is a real use for them (terminal, web preview, remote desktop, JupyterLab, a game interface). A desktop-only program such as Ghidra needs a remote desktop. Do not assume that it has a browser endpoint.
 
-### 4.2 Initial implementation
+### 4.2 First implementation
 
-1. Optional enablement per supported Linux VM via template/profile or workspace settings; existing projects are not modified without approval.
-2. Install verified, pinned code-server releases for the correct OS/architecture. Support approved offline installation or clearly explain why installation needs network access; never temporarily bypass a no-network policy.
-3. Run as an unprivileged guest user with access to the approved workspace, not the host. Persist IDE settings/extensions in the VM disk or workspace-owned data. Start only when requested.
-4. Expose an IDE launch action in the workspace UI, initially opening a separate browser tab. Provide clear install/start/stop/error status and reconnect behavior. Embedded tabs and desktop VS Code access are optional later steps.
-5. Add an authenticated application proxy through KodoKuru, including WebSocket/HTTP upgrade handling. Do not expose the guest service publicly or require a separate user login if the proxy can securely enforce identity and access.
-6. Detect external/manual file modifications and protect against conflicting edits. Show changed files and review diffs; do not silently overwrite changes or treat an agent checkpoint as authorization to discard user work.
+1. Make the application optional for each supported Linux VM, through a template, a profile or the workspace settings. Do not change current projects without approval.
+2. Install verified, pinned code-server releases for the correct OS and architecture. Support an approved offline installation, or clearly tell why the installation needs network access. Never bypass a no-network policy, also not for a short time.
+3. Run code-server as a guest user without privileges. Give it access to the approved workspace only, not to the host. Keep the IDE settings and extensions on the VM disk or in data that the workspace owns. Start it only when the user asks.
+4. Add an action in the workspace UI that opens the IDE. At first, open it in a separate browser tab. Show clear status for installation, start, stop and errors, and connect again after an interruption. Embedded tabs and access from desktop VS Code are optional later steps.
+5. Add an authenticated application proxy through KodoKuru. It must also do WebSocket and HTTP upgrades. Do not make the guest service public. Do not make the user log in again if the proxy can enforce identity and access securely.
+6. Find file changes that come from outside the agent, and prevent conflicting edits. Show the changed files and their diffs. Do not overwrite changes without telling the user. An agent checkpoint does not give approval to discard user work.
 
 ### 4.3 Security requirements
 
-An IDE is a powerful code-execution interface (terminal, extensions, tasks, built-in port proxy); treat it as guest access, not just a text editor.
+An IDE can execute code (through its terminal, extensions, tasks and built-in port proxy). Treat it as guest access, not as a text editor.
 
-- Enforce application and environment authorization on every request and connection; no cross-workspace access, no arbitrary host destinations, no unrestricted port forwarding.
-- Prefer distinct application origins with host-only cookies and scoped short-lived access. Validate origin/host, CSRF and WebSocket authentication; avoid giving guest-served JavaScript access to the KodoKuru control plane. Revoke access on logout, lock, workspace permission change or stop. Review embedding separately.
-- Scope proxy destinations to approved environment/service pairs; prevent SSRF, path traversal, DNS rebinding and direct service bypass. Do not trust guest-controlled redirects. Use verified readiness and fail closed.
-- Do not give the guest access to the control-plane credential vault, infrastructure credentials or unrelated projects. Maintain network isolation and reviewer read-only restrictions; an agent must not use the IDE to escape tool policies.
-- Restrict code-server's own port proxy, extension installation, and telemetry appropriately. Do not introduce host mounts or privilege escalation to make an IDE feature work.
-- Clearly distinguish user-initiated interactive access from agent-authorized mutation. Plan-first mode must still prevent unauthorized agent changes even when the human has an IDE open.
-- Preserve existing PQC requirements (see section 8); verify all relevant transport legs rather than assuming that frontend TLS protects guest traffic.
+- Enforce application and environment authorization for each request and each connection. Do not allow access across workspaces, to random host destinations, or unrestricted port forwarding.
+- Prefer a different origin for each application, with host-only cookies and short-lived, limited access. Validate the origin and host, CSRF and WebSocket authentication. Do not give JavaScript that the guest serves access to the KodoKuru control plane. Remove access at logout, at lock, when workspace permissions change and at stop. Examine embedding separately.
+- Limit proxy destinations to approved pairs of environment and service. Prevent SSRF, path traversal, DNS rebinding and direct access that bypasses the proxy. Do not trust redirects that the guest controls. Use verified readiness, and block access if verification fails.
+- Do not give the guest access to the credential vault of the control plane, to infrastructure credentials or to unrelated projects. Keep network isolation and the read-only limits of the reviewer. An agent must not use the IDE to go around the tool policies.
+- Limit the code-server port proxy, the installation of extensions and telemetry as necessary. Do not add host mounts or privilege escalation to make an IDE feature work.
+- Clearly separate interactive access that the user starts from changes that the agent makes with approval. Plan-first mode must prevent unauthorized agent changes, also when the human has an IDE open.
+- Keep the current PQC requirements (see section 8). Verify all relevant transport segments. Do not assume that the TLS of the frontend protects guest traffic.
 
-Acceptance tests: authenticated launch/reconnect, unauthorized and cross-project denial, direct service inaccessible from outside intended boundary, WebSocket operation, network-isolated guest remains isolated, IDE and agent see identical files, concurrent edits do not silently lose data, rollback detects and protects manual changes, app restarts after migration.
+Acceptance tests:
+- authenticated start and reconnection;
+- unauthorized and cross-project access is refused;
+- the guest service cannot be reached directly from outside its boundary;
+- WebSocket operation;
+- a guest with network isolation stays isolated;
+- the IDE and the agent see the same files;
+- concurrent edits do not lose data without a warning;
+- rollback finds and protects manual changes;
+- applications start again after a migration.
 
 ### 4.4 Later IDE integration (not a prerequisite)
 
-Consider a small KodoKuru VS Code extension to send selected code, file references, diagnostics or review requests to the existing principal agent. It should preserve project history and permissions rather than launching an unrelated second agent. Do not install another AI coding harness by default. Validate least-privilege API tokens and avoid leaking full files or secrets unintentionally.
+Consider a small KodoKuru VS Code extension. It can send selected code, file references, diagnostics or review requests to the current principal agent. It must keep the project history and the permissions. It must not start an unrelated second agent. Do not install a different AI coding harness by default. Validate API tokens with the minimum privileges, and do not send full files or secrets by accident.
 
-## 5. Workload-aware inference orchestration
+## 5. Inference scheduling that knows the workload
 
-The current runtime has a global engine catalog and per-engine concurrency semaphores (`kk-agent/src/runtime.rs`). This already provides a useful baseline, but limiting simultaneous requests is not equivalent to latency-aware scheduling.
+The current runtime has a global engine catalog and a concurrency semaphore for each engine (`kk-agent/src/runtime.rs`). This is a good baseline. But a limit on simultaneous requests is not the same as scheduling that considers latency.
 
-Introduce a central scheduler incrementally, serving all inference calls that consume shared capacity (principal agents, helpers, reviewers, evals and supported media engines).
+Add a central scheduler in small steps. It must serve all inference calls that use shared capacity: principal agents, helpers, reviewers, evals and the supported media engines.
 
-- Configure physical resource pools separately from logical model/engine entries. Different model IDs or endpoints on the same backend must not accidentally bypass capacity constraints.
-- Define project workload classes (interactive, normal, background, batch), per-project limits and optional reserved capacity. Prioritize interactive requests, preserve fairness and avoid starvation through aging or weighted allocation.
-- Expose queued, running, waiting-for-engine, cancelled and completed states, with queue delay, prefill/first-token time, generation time and token usage where available.
-- Support cancellation and backend-specific batching or preemption only where verified. Do not release a slot early when the backend continues computing; distinguish local stream cancellation from confirmed backend termination.
-- Do not silently modify user-selected model parameters, truncate context, switch models or reduce reasoning to optimize throughput. Budgeting and routing changes must be explicit and inspectable.
-- Maintain responsiveness of the web UI and control plane when inference, provisioning, builds or evals are busy. Avoid blocking shared locks and unbounded queues.
+- Configure physical resource pools separately from logical model and engine entries. Different model IDs or endpoints on the same backend must not go around the capacity limits by accident.
+- Define project workload classes (interactive, normal, background, batch), limits for each project and optional reserved capacity. Give priority to interactive requests. Keep the allocation fair, and prevent starvation with aging or weighted allocation.
+- Show these states: queued, running, waiting for engine, cancelled and completed. Where available, show the queue delay, the time to prefill and to the first token, the generation time and the token usage.
+- Support cancellation, and backend-specific batching or preemption only where you have verified it. Do not release a slot early if the backend continues to compute. Separate a local stream cancellation from a confirmed stop of the backend.
+- Do not change model parameters that the user selected, cut the context, change models or reduce reasoning to get more throughput without telling the user. Changes to budgets and routing must be explicit, and the user must be able to examine them.
+- Keep the web UI and the control plane responsive when inference, provisioning, builds or evals are busy. Do not use blocking shared locks or queues without a limit.
 
-Example: a Game Master needs low-latency conversation while a reverse-engineering job runs in the background. The scheduler admits the Game Master's next request before queued background work, while ensuring that the background job eventually makes progress. A large in-flight prefill on a single-slot model server cannot necessarily be interrupted. Where backend preemption is absent, use bounded background requests, separate engines or reserved capacity as appropriate; clearly communicate the remaining latency.
+Example: a Game Master needs a conversation with low latency while a reverse-engineering job runs in the background. The scheduler sends the next request of the Game Master before the queued background work. It also makes sure that the background job continues to make progress. On a model server with one slot, it is possible that you cannot interrupt a large prefill that is in progress. If the backend cannot preempt, use background requests with a limit, separate engines or reserved capacity. Clearly tell the user about the latency that remains.
 
-Acceptance tests: deterministic scheduler tests for priority, fairness, cancellation, shared-backend capacity and engine outage; mixed-workload benchmarks with baseline comparison, p50/p95 interactive latency, queue delay, throughput and background progress. Agree on quantitative targets using actual hardware measurements before claiming improvement.
+Acceptance tests:
+- deterministic scheduler tests for priority, fairness, cancellation, shared backend capacity and engine outage;
+- mixed-workload benchmarks against a baseline, with p50 and p95 interactive latency, queue delay, throughput and background progress.
 
-## 6. Reusable project profiles, modalities and state
+Agree on quantitative targets from measurements on the real hardware before you say that a change is an improvement.
 
-Extend the existing templates (general, software-dev, reverse-engineering, game-master) rather than replacing them with a new parallel schema. Profiles describe skills, prompts, verification, environment requirements, apps, authorized engines/modalities, resource priorities and lifecycle policy. Allow versioned user-defined profiles and explicit updates without silently changing existing projects.
+## 6. Project profiles, modalities and state that you can use again
 
-The engine catalog already defines chat, TTS, image, STT and embeddings; verify which are implemented end-to-end and distinguish configuration support from actual runtime capabilities. Add vision/audio input and output via reusable, permissioned capabilities where needed, not hardcoded Game Master branches. Use separate engines as appropriate and avoid automatically sending data to external providers.
+Extend the current templates (general, software-dev, reverse-engineering, game-master). Do not replace them with a new, parallel schema. A profile describes skills, prompts, verification, environment requirements, applications, authorized engines and modalities, resource priorities and the lifecycle policy. Allow user-defined profiles with versions, and explicit updates that do not change current projects without telling the user.
 
-Keep state durable, structured and independent of the context window. Evolve the existing ledger and state tools to support engineering requirements, test history, RE evidence and hypotheses, game world state, inventory and continuity. Maintain provenance, versioning, project isolation and safe rollback. Treat content imported from tools or files as untrusted data rather than authority.
+The engine catalog already defines chat, TTS, image, STT and embeddings. Verify which of these work fully from end to end. Separate the configuration support from the runtime capabilities that really work. Where necessary, add vision and audio input and output as capabilities with permissions that projects can use again. Do not add fixed branches for the Game Master only. Use separate engines where applicable, and do not send data to external providers automatically.
 
-Extend existing resumable agent execution toward bounded scheduled/event-triggered work only after the core lifecycle is reliable. Use durable task IDs, explicit approval/termination conditions, budgets, idempotence and visible states. Do not create uncontrolled inference loops.
+Keep the state durable, structured and independent of the context window. Extend the current ledger and state tools to support engineering requirements, test history, reverse-engineering evidence and hypotheses, game world state, inventory and continuity. Keep the provenance, versions, project isolation and safe rollback. Treat content from tools or files as data that you do not trust, not as instructions.
+
+The current agent execution can already continue after a stop. Extend it to scheduled or event-triggered work with limits only after the core lifecycle is reliable. Use durable task IDs, explicit approval and stop conditions, budgets, idempotence and visible states. Do not make inference loops that nothing controls.
 
 ## 7. Global visibility and collaboration
 
-Provide a global project/resource dashboard: current activities, inference queues and utilization (when measurable), VM/app readiness, pending approvals, failures and progress. Allow the user to change authorized priorities and pause/resume or stop jobs without freezing the UI. Keep project content isolated; global operational summaries should not leak another project's sensitive content.
+Give a global dashboard for projects and resources. It must show current activities, inference queues and usage (when you can measure it), VM and application readiness, pending approvals, failures and progress. The user must be able to change authorized priorities, and to pause, continue or stop jobs, without a frozen UI. Keep project content isolated. Global operational summaries must not leak sensitive content from a different project.
 
-Preserve one principal agent and its project history. Helpers should be used when parallelism, independent verification or context isolation genuinely improves results. Continue to enforce plan approval, read-only reviewer restrictions, reliable checkpointing and honest verification status.
+Keep one principal agent and its project history. Use helpers only when parallel work, independent verification or context isolation really gives better results. Continue to enforce plan approval, the read-only limits of reviewers, reliable checkpoints and an honest verification status.
 
 ## 8. Security, PQC and diagnostics
 
-Retain the existing vetted hybrid TLS and dual-signature release approach wherever applicable, and preserve vault and isolation guarantees. Review any newly introduced channels (browser to control plane, control plane to guest, inference server, package delivery, optional remote IDE). Use standardized PQC/hybrid cryptography where feasible; record unsupported portions, affected data, harvest-now-decrypt-later risk, authentication limitations and mitigations. Do not claim end-to-end PQC unless negotiated protection on all relevant network legs has been verified. No custom cryptography.
+Keep the current vetted hybrid TLS and the release approach with two signatures where applicable. Keep the vault and isolation guarantees. Examine all new channels: browser to control plane, control plane to guest, inference server, package delivery and the optional remote IDE. Use standardized PQC or hybrid cryptography where possible. Some parts do not support it. For each of these parts, record the affected data and the risk that an attacker records data now and decrypts it later. Also record the authentication limits and the mitigations. Do not say that the protection is PQC from end to end until you have verified the negotiated protection on all relevant network segments. Do not use custom cryptography.
 
-The existing documentation notes that workspace data is not encrypted by KodoKuru; preserve this distinction and document encrypted storage and portable export protections.
+The current documentation says that KodoKuru does not encrypt workspace data. Keep this distinction. Document how to use encrypted storage and how to protect portable exports.
 
-Log comprehensively, including provisioning progress, lifecycle transitions, failures, scheduler timings, application proxy status and readiness checks. Sanitize credentials, tokens, URLs, command output and sensitive metadata. Exported diagnostics must never contain actual workspace files, source code, prompts, conversation content, secrets, VM disks or raw file contents. Keep any opt-in local inference inspection separate from diagnostic exports.
+Log all important events: provisioning progress, lifecycle changes, failures, scheduler times, application proxy status and readiness checks. Remove credentials, tokens, URLs, command output and sensitive metadata from logs. Exported diagnostics must never contain workspace files, source code, prompts, conversation content, secrets, VM disks or raw file contents. Keep an opt-in local inspection of inference separate from diagnostic exports.
 
 ## 9. Proposed delivery order
 
-1. **Baseline and portability:** audit existing code, tests and workspace migration behavior; define durable data boundaries; strengthen Lima readiness/lifecycle and regression tests. Avoid broad refactors.
-2. **Workspace applications:** minimal app registry and secure proxy design; optional code-server installation/launch; shared-file editing and conflict/rollback handling. Prove portability and isolation before adding more apps.
-3. **Resource orchestration:** introduce shared engine pools, priority/fair scheduling, queue visibility and safe cancellation. Test interactive/background coexistence.
-4. **Profiles and modalities:** extend current templates, verified engine capabilities, structured project state and UI choices.
-5. **Autonomous work and evaluation:** bounded scheduling, improved global dashboard, mixed-workload evals, comparison against existing harnesses, skill promotion/regression safeguards.
-6. **Optional integrations only when justified:** VS Code extension, other apps, remote provider adapters. No mandatory Terraform/OpenTofu/Coder/Proxmox dependency.
+1. **Baseline and portability:** examine the current code, tests and workspace migration. Define the limits of durable data. Make Lima readiness and lifecycle stronger, and add regression tests. Do not do large refactors.
+2. **Workspace applications:** make a minimal application registry and a secure proxy design. Add an optional code-server installation and start. Add shared-file editing and the procedure for conflicts and rollback. Prove portability and isolation before you add more applications.
+3. **Resource scheduling:** add shared engine pools, priority and fair scheduling, queue visibility and safe cancellation. Test interactive and background work at the same time.
+4. **Profiles and modalities:** extend the current templates, verified engine capabilities, structured project state and UI selections.
+5. **Autonomous work and evaluation:** scheduling with limits, a better global dashboard, mixed-workload evals, comparison with current harnesses, and protection for skill promotion and against regressions.
+6. **Optional integrations only when necessary:** a VS Code extension, other applications, adapters for remote providers. No necessary dependency on Terraform, OpenTofu, Coder or Proxmox.
 
-Keep changes small and independently testable. Record architectural decisions and reasons for rejected alternatives. Preserve existing tests and add new tests for every fixed regression. Benchmark KodoKuru against established harnesses using the same model, inference parameters, starting state, tasks and hardware; measure correctness, regression rate, tokens, latency and total task time. Do not equate feature count with intelligence.
+Keep changes small, and make sure that you can test each change independently. Record architecture decisions and the reasons why you did not select the alternatives. Keep the current tests, and add a new test for each regression that you repair. Compare KodoKuru with established harnesses. Use the same model, inference parameters, start state, tasks and hardware. Measure correctness, the regression rate, tokens, latency and the total task time. A larger number of features does not mean more intelligence.
 
-## 10. Handoff to the implementing agent
+## 10. Handoff to the agent that implements this
 
-First review the actual implementation, including:
+First, examine the real implementation, which includes:
 
 - [Current design](DESIGN.md)
 - [Configuration and engine catalog](../crates/kk-core/src/config.rs)
 - [Runtime and current inference slots](../crates/kk-agent/src/runtime.rs)
 - [Environment trait](../crates/kk-env/src/lib.rs) and [Lima backend](../crates/kk-env/src/lima.rs)
 - [Workspace persistence](../crates/kk-store/src/workspace.rs), [checkpoints](../crates/kk-store/src/checkpoints.rs) and [agent workspace](../crates/kk-agent/src/workspace.rs)
-- [Existing templates](../assets/templates), [skills](../assets/skills) and [evals](../assets/evals)
+- [Current templates](../assets/templates), [skills](../assets/skills) and [evals](../assets/evals)
 - [Server API](../crates/kk-server/src/api.rs), [authentication](../crates/kk-server/src/auth.rs), [TLS](../crates/kk-server/src/tls.rs) and [web UI](../web/src)
 
-External references for feasibility research: [Coder](https://coder.com/docs), [code-server](https://github.com/coder/code-server), [Lima](https://lima-vm.io/). Verify current APIs, versions, distribution terms and integration constraints before selecting dependencies. These links are starting points, not evidence that a particular integration already works.
+External references for feasibility research: [Coder](https://coder.com/docs), [code-server](https://github.com/coder/code-server), [Lima](https://lima-vm.io/). Before you select dependencies, verify the current APIs, versions, distribution terms and integration limits. These links are only start points. They do not prove that an integration already works.
 
-Return a review and concrete phased plan before writing implementation code. Identify what already exists, actual gaps, affected modules, data migration, risks, dependencies, acceptance criteria and estimates of complexity. Challenge unnecessary abstractions and recommend simpler alternatives. Distinguish documented intent from behavior proved by tests. Raise outstanding security and portability issues rather than working around them.
+Before you write implementation code, give a review and a concrete plan in phases. Identify what already exists, the real gaps, the affected modules, the data migration, the risks, the dependencies, the acceptance criteria and estimates of complexity. Question abstractions that are not necessary, and recommend simpler alternatives. Separate documented intent from behavior that tests prove. Report open security and portability problems. Do not go around them.
 
-**Do not begin implementation until the user explicitly approves the plan.**
+**Do not start the implementation until the user explicitly approves the plan.**
 
 The project is the durable entity. Agents, models, interfaces and execution environments are resources that serve it.
