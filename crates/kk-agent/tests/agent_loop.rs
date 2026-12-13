@@ -1678,3 +1678,49 @@ async fn ledger_survives_compaction_and_reaches_reviewers() {
     );
     assert!(tool_names(rev).contains(&"ledger_search".to_string()));
 }
+
+#[tokio::test]
+async fn a_stuck_agent_is_warned_then_paused_but_progress_is_not_limited() {
+    // The same call with the same result, again and again.
+    let same = || tool_call("list_files", json!({"path": "/inputs"}));
+    let s = script((0..8).map(|_| same()).collect(), vec![]);
+    let (_d, rt) = setup(s.clone(), 1).await;
+    let ws = rt.create_workspace("Stuck", "general", "").await.unwrap();
+    assert_eq!(
+        ws.manifest().settings.max_steps_per_run,
+        0,
+        "no limit by default"
+    );
+    let main = ws.main_agent().unwrap();
+    ws.send_user_message("look").unwrap();
+    match wait_settled(&ws, &main.id).await {
+        RunState::Paused { reason } => {
+            assert!(reason.contains("same tool calls 6 times"), "{reason}")
+        }
+        other => panic!("expected paused, got {other:?}"),
+    }
+    {
+        let log = s.log.lock().unwrap();
+        assert_eq!(log.len(), 6, "paused after the sixth round");
+        let fourth = user_text(log[3].1["messages"].as_array().unwrap());
+        assert!(fourth.contains("same tool calls 3 times"), "{fourth}");
+    }
+
+    // Different calls (progress) run on, with no step limit.
+    let mut steps: Vec<Value> = (0..8)
+        .map(|i| {
+            tool_call(
+                "write_file",
+                json!({"path": "/workspace/n.txt", "content": format!("{i}")}),
+            )
+        })
+        .collect();
+    steps.push(text("Done."));
+    let s = script(steps, vec![]);
+    let (_d, rt) = setup(s, 1).await;
+    let ws = rt.create_workspace("Busy", "general", "").await.unwrap();
+    let main = ws.main_agent().unwrap();
+    ws.send_user_message("count").unwrap();
+    wait_idle(&ws, &main.id, 1).await;
+    assert_eq!(finals(&ws, &main.id).last().unwrap(), "Done.");
+}
