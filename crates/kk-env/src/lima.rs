@@ -6,11 +6,16 @@
 //! VM trusts). Copying the workspace (or the whole home folder) to another
 //! machine moves the VM as it was.
 //!
-//! Lima keeps unix sockets under `LIMA_HOME`, and socket paths must stay
-//! short, so `LIMA_HOME` is a short symlink in the cache pointing at that
-//! folder; the link is named after the folder's current path, so a moved
-//! workspace gets a fresh link. Lima's image download cache goes to the
-//! KodoKuru cache too (`XDG_CACHE_HOME`), so nothing lands in `~/.cache`.
+//! Lima keeps unix sockets in the instance folder, and a socket path must
+//! be shorter than 108 characters (104 on macOS). A workspace path is
+//! usually too long for this. Lima resolves symlinks in `LIMA_HOME`, so a
+//! short link to the data folder does not help. Thus `LIMA_HOME` is a real,
+//! short folder in the cache, named after the data folder's current path
+//! (a moved workspace gets a new one). In it, `_config` and the instance
+//! folder are symlinks to the data folder. Lima uses the short paths for its
+//! sockets, and the data stays in the workspace. Lima's image download
+//! cache goes to the KodoKuru cache too (`XDG_CACHE_HOME`), so nothing lands
+//! in `~/.cache`.
 //!
 //! On every start the shared folders are re-pointed at the workspace's
 //! current location: `files/` at `/workspace` (read-write) and `inputs/` at
@@ -80,28 +85,55 @@ impl LimaEnv {
         self.ctx.env_dir.join("lima")
     }
 
-    /// Short `LIMA_HOME` path: a symlink in the cache to [`data_dir`], named
-    /// after the data folder's path so each VM (and each location of a moved
-    /// workspace) gets its own link.
+    /// The instance folder in the workspace.
+    fn instance_dir(&self) -> PathBuf {
+        self.data_dir().join(&self.instance)
+    }
+
+    /// `LIMA_HOME`: a real, short folder in the cache (see the module notes),
+    /// with links to `_config` and to the instance folder in the workspace.
     fn lima_home(&self) -> Result<PathBuf> {
         use sha2::{Digest, Sha256};
         let data = self.data_dir();
-        std::fs::create_dir_all(&data)?;
+        std::fs::create_dir_all(data.join("_config"))?;
         let h = hex::encode(Sha256::digest(data.to_string_lossy().as_bytes()));
-        let link = self.ctx.cache_dir.join("lh").join(&h[..12]);
-        std::fs::create_dir_all(link.parent().unwrap())?;
-        match std::fs::read_link(&link) {
-            Ok(target) if target == data => {}
-            Ok(_) => {
-                std::fs::remove_file(&link)?;
-                std::os::unix::fs::symlink(&data, &link)?;
-            }
-            Err(_) => {
-                let _ = std::fs::remove_file(&link);
-                std::os::unix::fs::symlink(&data, &link)?;
-            }
+        let home = self.ctx.cache_dir.join("lh").join(&h[..12]);
+        // Older versions made `LIMA_HOME` itself a link to the data folder.
+        // Lima resolves that link, so the socket paths were still too long.
+        if is_symlink(&home) {
+            std::fs::remove_file(&home)?;
         }
-        Ok(link)
+        std::fs::create_dir_all(&home)?;
+        link_to(&home.join("_config"), &data.join("_config"))?;
+        let inst = self.instance_dir();
+        let here = home.join(&self.instance);
+        // A real folder here is a `limactl create` that `create` did not
+        // move yet: leave it.
+        if inst.is_dir() && (is_symlink(&here) || !here.exists()) {
+            link_to(&here, &inst)?;
+        }
+        Ok(home)
+    }
+
+    /// Move an instance folder that `limactl create` made in the cache into
+    /// the workspace, and link it. Returns false when there is none.
+    fn adopt(&self, home: &Path) -> Result<bool> {
+        let here = home.join(&self.instance);
+        if is_symlink(&here) || !here.is_dir() {
+            return Ok(false);
+        }
+        let dest = self.instance_dir();
+        if dest.exists() {
+            bail!(
+                "VM {} has data in two places: {} and {}. Remove the one that you do not need.",
+                self.recipe.name,
+                here.display(),
+                dest.display()
+            );
+        }
+        move_dir(&here, &dest)?;
+        link_to(&here, &dest)?;
+        Ok(true)
     }
 
     fn cmd(&self) -> Result<Command> {
@@ -173,21 +205,48 @@ impl LimaEnv {
         Ok(())
     }
 
+    /// The VM's state, read from Lima's files in the same way as
+    /// `limactl list`. (`limactl list` skips instance folders that are links.)
     async fn instance_status(&self) -> Result<Option<String>> {
-        let o = self
-            .simple(&["list", "--json"], Duration::from_secs(30))
-            .await?;
-        if o.exit_code != Some(0) {
-            bail!("limactl list failed: {}", o.stderr.trim());
+        let dir = self.instance_dir();
+        if !dir.join("lima.yaml").is_file() {
+            return Ok(None);
         }
-        for line in o.stdout.lines() {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-                if v["name"] == self.instance.as_str() {
-                    return Ok(Some(v["status"].as_str().unwrap_or("Unknown").to_string()));
-                }
+        let agent = pid_alive(&dir.join("ha.pid"));
+        let vm = DRIVER_PID_FILES.iter().any(|f| pid_alive(&dir.join(f)));
+        Ok(Some(
+            match (agent, vm) {
+                (true, true) => "Running",
+                (false, false) => "Stopped",
+                (true, false) => "Broken (the host agent runs, but the VM does not)",
+                (false, true) => "Broken (the VM runs, but its host agent does not)",
             }
+            .to_string(),
+        ))
+    }
+
+    /// Refuse a VM whose socket path would be too long for Lima, with a
+    /// message that says how to fix it.
+    fn check_socket_path(&self, home: &Path) -> Result<()> {
+        let sock = home.join(&self.instance).join(LONGEST_SOCK);
+        let len = sock.as_os_str().len();
+        if len < UNIX_PATH_MAX {
+            return Ok(());
         }
-        Ok(None)
+        let over = len - (UNIX_PATH_MAX - 1);
+        let name = &self.recipe.name;
+        let fit = name.len().saturating_sub(over);
+        let fix = if fit > 0 {
+            format!(
+                "Use a VM name of {fit} characters or fewer, or a shorter cache folder (--cache)"
+            )
+        } else {
+            "Use a shorter cache folder (--cache)".to_string()
+        };
+        bail!(
+            "The VM name \"{name}\" is too long for this cache folder. Lima needs the socket path {} to be shorter than {UNIX_PATH_MAX} characters, but it is {len}. {fix}.",
+            sock.display()
+        )
     }
 
     fn mount_expr(&self) -> String {
@@ -327,6 +386,12 @@ impl LimaEnv {
     }
 
     async fn create(&self, progress: &(dyn Fn(String) + Send + Sync)) -> Result<()> {
+        let home = self.lima_home()?;
+        // A create that finished but was not moved (KodoKuru stopped).
+        if self.adopt(&home)? {
+            return Ok(());
+        }
+        self.check_socket_path(&home)?;
         let cpus = self.recipe.cpus.to_string();
         let mem = parse_gib(&self.recipe.memory).context("bad memory size")?;
         let disk = parse_gib(&self.recipe.disk).context("bad disk size")?;
@@ -356,7 +421,10 @@ impl LimaEnv {
             self.instance, self.recipe.image
         ));
         self.run_logged(c, progress, Duration::from_secs(30 * 60))
-            .await
+            .await?;
+        // Lima made the instance folder in the cache: move it to the workspace.
+        self.adopt(&home)?;
+        Ok(())
     }
 }
 
@@ -447,6 +515,11 @@ impl Environment for LimaEnv {
         {
             bail!("limactl delete failed: {}", o.stderr.trim());
         }
+        // Lima removes only the link; the data is in the workspace.
+        let inst = self.instance_dir();
+        if inst.exists() {
+            std::fs::remove_dir_all(&inst).with_context(|| format!("remove {}", inst.display()))?;
+        }
         Ok(())
     }
 
@@ -526,6 +599,107 @@ table inet kodokuru {
 
 /// Where `local_dirs` live inside the VM.
 pub const LOCAL_ROOT: &str = "/var/lib/kodokuru-local";
+
+/// Lima's limit for a socket path (`UNIX_PATH_MAX`).
+#[cfg(target_os = "macos")]
+const UNIX_PATH_MAX: usize = 104;
+#[cfg(not(target_os = "macos"))]
+const UNIX_PATH_MAX: usize = 108;
+/// The longest socket name that Lima makes in an instance folder.
+const LONGEST_SOCK: &str = "ssh.sock.1234567890123456";
+/// The PID files of the VM drivers that Lima can use.
+const DRIVER_PID_FILES: [&str; 3] = ["qemu.pid", "vz.pid", "krunkit.pid"];
+
+fn is_symlink(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// Make `link` a symlink to `target`, replacing a link to somewhere else.
+fn link_to(link: &Path, target: &Path) -> Result<()> {
+    match std::fs::read_link(link) {
+        Ok(t) if t == target => return Ok(()),
+        Ok(_) => std::fs::remove_file(link)?,
+        Err(_) if std::fs::symlink_metadata(link).is_ok() => {
+            bail!(
+                "{} is in the way of a link to {}",
+                link.display(),
+                target.display()
+            )
+        }
+        Err(_) => {}
+    }
+    std::os::unix::fs::symlink(target, link)
+        .with_context(|| format!("link {} to {}", link.display(), target.display()))
+}
+
+/// Move a folder, also to another file system (the cache and the home can
+/// be on different disks).
+fn move_dir(from: &Path, to: &Path) -> Result<()> {
+    if let Some(p) = to.parent() {
+        std::fs::create_dir_all(p)?;
+    }
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    copy_tree(from, to).with_context(|| format!("copy {} to {}", from.display(), to.display()))?;
+    std::fs::remove_dir_all(from)?;
+    Ok(())
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        let t = e.file_type()?;
+        if t.is_symlink() {
+            std::os::unix::fs::symlink(std::fs::read_link(&src)?, &dst)?;
+        } else if t.is_dir() {
+            copy_tree(&src, &dst)?;
+        } else if t.is_file() {
+            std::fs::copy(&src, &dst)?;
+        }
+        // Sockets and other special files are made again by Lima.
+    }
+    Ok(())
+}
+
+/// True when the PID file names a live process that was started after the
+/// host last booted (as Lima checks it).
+fn pid_alive(path: &Path) -> bool {
+    let Ok(s) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(pid) = s.trim().parse::<i32>() else {
+        return false;
+    };
+    if pid <= 0 || written_before_boot(path) {
+        return false;
+    }
+    // SAFETY: signal 0 only checks that the process exists.
+    let r = unsafe { libc::kill(pid, 0) };
+    r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(target_os = "linux")]
+fn written_before_boot(path: &Path) -> bool {
+    let boot = std::fs::read_to_string("/proc/stat").ok().and_then(|s| {
+        s.lines()
+            .find_map(|l| l.strip_prefix("btime "))
+            .and_then(|v| v.trim().parse::<u64>().ok())
+    });
+    let written = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs());
+    matches!((boot, written), (Some(b), Some(w)) if w < b)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn written_before_boot(_path: &Path) -> bool {
+    false
+}
 
 #[derive(Debug, PartialEq)]
 enum LocalDir {
@@ -679,21 +853,94 @@ mod tests {
                 },
             )
         };
-        let a = mk("ws", "dev").lima_home().unwrap();
-        let b = mk("ws", "build").lima_home().unwrap();
-        let moved = mk("moved", "dev").lima_home().unwrap();
-        assert_ne!(a, b, "two VMs in one workspace must not share LIMA_HOME");
-        assert_ne!(a, moved);
-        assert_eq!(
-            std::fs::read_link(&a).unwrap(),
-            tmp.path().join("ws/envs/dev/lima")
+        let (a, b) = (mk("ws", "dev"), mk("ws", "build"));
+        let moved = mk("moved", "dev");
+        let ha = a.lima_home().unwrap();
+        assert_ne!(
+            ha,
+            b.lima_home().unwrap(),
+            "two VMs in one workspace must not share LIMA_HOME"
         );
+        assert_ne!(ha, moved.lima_home().unwrap());
+        // LIMA_HOME is a real folder: Lima resolves links in LIMA_HOME.
+        assert!(!is_symlink(&ha) && ha.is_dir());
         assert_eq!(
-            std::fs::read_link(&moved).unwrap(),
-            tmp.path().join("moved/envs/dev/lima")
+            std::fs::read_link(ha.join("_config")).unwrap(),
+            tmp.path().join("ws/envs/dev/lima/_config")
         );
         // Socket paths stay short: <cache>/lh/<12 hex>/<instance>/ha.sock
-        assert_eq!(a.file_name().unwrap().len(), 12);
+        assert_eq!(ha.file_name().unwrap().len(), 12);
+
+        // `limactl create` makes the instance folder in LIMA_HOME; it moves
+        // to the workspace and a link takes its place.
+        std::fs::create_dir(ha.join(&a.instance)).unwrap();
+        std::fs::write(ha.join(&a.instance).join("lima.yaml"), "x").unwrap();
+        assert!(a.adopt(&ha).unwrap());
+        let inst = tmp.path().join("ws/envs/dev/lima").join(&a.instance);
+        assert!(inst.join("lima.yaml").is_file());
+        assert_eq!(std::fs::read_link(ha.join(&a.instance)).unwrap(), inst);
+        assert!(!a.adopt(&ha).unwrap(), "nothing more to move");
+
+        // A workspace copied to a new place gets its own links.
+        let copied = mk("copied", "dev");
+        std::fs::create_dir_all(copied.instance_dir()).unwrap();
+        let hc = copied.lima_home().unwrap();
+        assert_eq!(
+            std::fs::read_link(hc.join(&copied.instance)).unwrap(),
+            copied.instance_dir()
+        );
+
+        // The old layout (LIMA_HOME a link to the data folder) is replaced.
+        let old = mk("old", "dev");
+        let h = old.lima_home().unwrap();
+        std::fs::remove_dir_all(&h).unwrap();
+        std::os::unix::fs::symlink(old.data_dir(), &h).unwrap();
+        std::fs::create_dir_all(old.instance_dir()).unwrap();
+        assert_eq!(old.lima_home().unwrap(), h);
+        assert!(!is_symlink(&h));
+        assert_eq!(
+            std::fs::read_link(h.join(&old.instance)).unwrap(),
+            old.instance_dir()
+        );
+    }
+
+    #[test]
+    fn long_names_get_a_clear_message() {
+        let tmp = tempfile::tempdir().unwrap();
+        let recipe: EnvRecipe = serde_json::from_value(
+            serde_json::json!({"name": "a-very-long-name-for-a-vm-that-does-forensics", "kind": "lima"}),
+        )
+        .unwrap();
+        let e = LimaEnv::new(
+            recipe,
+            EnvContext {
+                workspace_id: "abcd1234".into(),
+                files_dir: tmp.path().join("files"),
+                inputs_dir: tmp.path().join("inputs"),
+                env_dir: tmp.path().join("envs/x"),
+                cache_dir: PathBuf::from(format!("/tmp/{}", "c".repeat(40))),
+            },
+        );
+        let err = e
+            .check_socket_path(Path::new(&format!(
+                "/tmp/{}/lh/0123456789ab",
+                "c".repeat(40)
+            )))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Use a VM name of"), "{err}");
+        assert!(e.check_socket_path(Path::new("/c/lh/0123456789ab")).is_ok());
+    }
+
+    #[test]
+    fn status_comes_from_the_pid_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        assert!(!pid_alive(&dir.join("none.pid")));
+        std::fs::write(dir.join("me.pid"), std::process::id().to_string()).unwrap();
+        assert!(pid_alive(&dir.join("me.pid")));
+        std::fs::write(dir.join("bad.pid"), "nope").unwrap();
+        assert!(!pid_alive(&dir.join("bad.pid")));
     }
 
     #[test]
@@ -723,6 +970,11 @@ mod tests {
     async fn real_limactl_survives_a_move() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
+        let w = |rest: &str| {
+            root.join(format!(
+                "home/someone/.local/share/kodokuru/workspaces/pi-disk-image-recovery/{rest}"
+            ))
+        };
         let disk = root.join("dummy.qcow2");
         let ok = std::process::Command::new("qemu-img")
             .args(["create", "-f", "qcow2"])
@@ -740,21 +992,25 @@ mod tests {
             ),
         )
         .unwrap();
+        // A deep workspace path, as in a real home folder: the socket path
+        // through it is far over Lima's limit.
+        let deep = "home/someone/.local/share/kodokuru/workspaces/pi-disk-image-recovery";
         let mk = |ws: &str| {
+            let ws = format!("{deep}/{ws}");
             let recipe: EnvRecipe = serde_json::from_value(serde_json::json!({
-                "name": "dev", "kind": "lima", "image": tmpl.to_string_lossy(), "cpus": 1, "memory": "1GiB", "disk": "2GiB"
+                "name": "forensics", "kind": "lima", "image": tmpl.to_string_lossy(), "cpus": 1, "memory": "1GiB", "disk": "2GiB"
             }))
             .unwrap();
             for d in ["files", "inputs"] {
-                std::fs::create_dir_all(root.join(ws).join(d)).unwrap();
+                std::fs::create_dir_all(root.join(&ws).join(d)).unwrap();
             }
             LimaEnv::new(
                 recipe,
                 EnvContext {
                     workspace_id: "abcd1234".into(),
-                    files_dir: root.join(ws).join("files"),
-                    inputs_dir: root.join(ws).join("inputs"),
-                    env_dir: root.join(ws).join("envs/dev"),
+                    files_dir: root.join(&ws).join("files"),
+                    inputs_dir: root.join(&ws).join("inputs"),
+                    env_dir: root.join(&ws).join("envs/forensics"),
                     cache_dir: root.join("cache"),
                 },
             )
@@ -766,27 +1022,27 @@ mod tests {
             a.instance_status().await.unwrap().as_deref(),
             Some("Stopped")
         );
-        let inst = root.join("ws1/envs/dev/lima").join(&a.instance);
+        let inst = w("ws1/envs/forensics/lima").join(&a.instance);
         assert!(
             inst.join("lima.yaml").exists(),
             "instance lives in the workspace"
         );
         assert!(
-            root.join("ws1/envs/dev/lima/_config/user").exists(),
+            w("ws1/envs/forensics/lima/_config/user").exists(),
             "ssh key lives in the workspace"
         );
         let y = std::fs::read_to_string(inst.join("lima.yaml")).unwrap();
-        assert!(y.contains(&root.join("ws1/files").to_string_lossy().to_string()));
+        assert!(y.contains(&w("ws1/files").to_string_lossy().to_string()));
 
         // Move: copy the folder, then open it from the new place.
         let st = std::process::Command::new("cp")
             .arg("-a")
-            .arg(root.join("ws1"))
-            .arg(root.join("ws2"))
+            .arg(w("ws1"))
+            .arg(w("ws2"))
             .status()
             .unwrap();
         assert!(st.success());
-        std::fs::remove_dir_all(root.join("ws1")).unwrap();
+        std::fs::remove_dir_all(w("ws1")).unwrap();
         let b = mk("ws2");
         assert_eq!(
             b.instance_status().await.unwrap().as_deref(),
@@ -794,19 +1050,20 @@ mod tests {
             "Lima finds the moved VM"
         );
         b.repoint(&log).await.unwrap();
-        let inst2 = root.join("ws2/envs/dev/lima").join(&b.instance);
+        let inst2 = w("ws2/envs/forensics/lima").join(&b.instance);
         let y2 = std::fs::read_to_string(inst2.join("lima.yaml")).unwrap();
         assert!(
-            y2.contains(&root.join("ws2/files").to_string_lossy().to_string()),
+            y2.contains(&w("ws2/files").to_string_lossy().to_string()),
             "{y2}"
         );
         assert!(
-            y2.contains(&root.join("ws2/inputs").to_string_lossy().to_string()),
+            y2.contains(&w("ws2/inputs").to_string_lossy().to_string()),
             "{y2}"
         );
         assert!(!y2.contains("/ws1/"), "no stale paths in lima.yaml");
         b.destroy().await.unwrap();
         assert_eq!(b.instance_status().await.unwrap(), None);
+        assert!(!inst2.exists(), "destroy removes the data in the workspace");
     }
 
     /// The rules really work: two network namespaces joined by a veth pair

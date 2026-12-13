@@ -713,19 +713,22 @@ async fn eval_runner_measures_and_reports() {
     assert!(rt.workspaces().await.is_empty());
 }
 
-/// A stand-in for limactl: keeps instance state in a file under LIMA_HOME
-/// and runs `shell` commands locally (except the local_dirs setup, which
-/// would need root).
+/// A stand-in for limactl. Like Lima, it keeps an instance folder in
+/// LIMA_HOME with `lima.yaml`, and `ha.pid` and `qemu.pid` (live processes)
+/// while the VM runs. It runs `shell` commands locally (except the
+/// local_dirs setup, which would need root). It logs its calls in `_config`,
+/// which is a link to the VM data in the workspace.
 const FAKE_LIMACTL: &str = r#"#!/bin/bash
-state="$LIMA_HOME/fake-state"
-echo "$*" >> "$LIMA_HOME/calls.log"
+echo "$*" >> "$LIMA_HOME/_config/calls.log"
+inst="$LIMA_HOME/$LIMA_INSTANCE"
+halt() { for f in ha.pid qemu.pid; do [ -f "$inst/$f" ] && kill "$(cat "$inst/$f")" 2>/dev/null; rm -f "$inst/$f"; done; }
 case "$1" in
-  list) if [ -f "$state" ]; then echo "{\"name\":\"$LIMA_INSTANCE\",\"status\":\"$(cat "$state")\"}"; fi ;;
-  create) echo Stopped > "$state" ;;
+  list) ;;
+  create) mkdir -p "$inst" && echo "images: []" > "$inst/lima.yaml" ;;
   edit) ;;
-  start) echo Running > "$state" ;;
-  stop) echo Stopped > "$state" ;;
-  delete) rm -f "$state" ;;
+  start) for f in ha.pid qemu.pid; do nohup sleep 600 >/dev/null 2>&1 & echo $! > "$inst/$f"; done ;;
+  stop) halt ;;
+  delete) halt; rm -rf "$inst" ;;
   shell)
     if [[ "$*" == *kodokuru-local* ]]; then exit 0; fi
     while [ "$1" != "--" ]; do shift; done; shift
@@ -821,7 +824,7 @@ async fn proposed_vms_are_approved_edited_created_and_used() {
     let r = &ws.env_recipes().unwrap()[0];
     assert_eq!((r.name.as_str(), r.memory.as_str()), ("dev", "2GiB"));
     assert_eq!(ws.settings().default_environment.as_deref(), Some("dev"));
-    let calls = std::fs::read_to_string(ws.root().join("envs/dev/lima/calls.log")).unwrap();
+    let calls = std::fs::read_to_string(ws.root().join("envs/dev/lima/_config/calls.log")).unwrap();
     assert!(
         calls.contains("create") && calls.contains("--memory=2"),
         "{calls}"
@@ -835,12 +838,12 @@ async fn proposed_vms_are_approved_edited_created_and_used() {
     );
     // Shutdown stops the VM so the folder can be copied.
     rt.shutdown().await;
-    assert_eq!(
-        std::fs::read_to_string(ws.root().join("envs/dev/lima/fake-state"))
-            .unwrap()
-            .trim(),
-        "Stopped"
-    );
+    let inst = std::fs::read_dir(ws.root().join("envs/dev/lima"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.join("lima.yaml").is_file())
+        .expect("the instance folder is in the workspace");
+    assert!(!inst.join("ha.pid").exists(), "VM stopped");
 }
 
 #[tokio::test]
