@@ -35,7 +35,7 @@ The "Workspace → Project/Chat" structure of HarnessyXO became "Workspace/Proje
 |---|---|---|
 | **App** | `kodokuru` binary: server, web UI (embedded), built-in skills, templates and evals | You can replace it at any time. It never writes to its own folder. |
 | **Home** | `kodokuru.toml`, `engines.toml`, `vault.json`, `skills/`, `templates/`, `evals/` (+ `evals/results/`), `machines/<id>.toml`, `workspaces/`, `logs/`, `run/` | Portable: copy it to move KodoKuru. |
-| **Cache** | Lima installation, Ubuntu base images (the Lima download cache), short `LIMA_HOME` links, temporary files of the VM check | Disposable: KodoKuru downloads or makes again all of its contents. |
+| **Cache** | Lima installation, Ubuntu base images (the Lima download cache), short `LIMA_HOME` folders with links to the VM data, temporary files of the VM check | Disposable: KodoKuru downloads or makes again all of its contents. |
 
 Settings for each machine (VM CPU limits, port overrides, TLS certificate) are in the home folder, in `machines/<machine-id>`. KodoKuru gets the machine id from `/etc/machine-id`. Thus a copied home folder uses the correct settings on each machine, and it starts with the default settings on a new machine.
 
@@ -54,7 +54,7 @@ The home folder and the workspaces have a **schema version**. A newer KodoKuru u
   debug/requests/  exact request bodies, only while "capture requests" is on
   skills/<name>/   SKILL.md for each skill that the workspace uses (copied in, so the folder works on all machines)
   claude/          Claude Code engine only: the Claude Code transcripts of this workspace (projects/) and its skills plugin
-  envs/<name>/     env.toml recipe + lima/ (the LIMA_HOME of Lima: the VM disk, its configuration and ssh key)
+  envs/<name>/     env.toml recipe + lima/ (the Lima data: the VM disk, its configuration and ssh key)
   attachments/
   .lock            held while the workspace is open; prevents two KodoKuru processes from sharing it
 ```
@@ -566,8 +566,10 @@ The `Environment` trait has three implementations:
 - Shared folders are slow for thousands of small files. Thus a recipe can list `local_dirs` (`node_modules`, `target`, `.venv`). Each of these becomes a symbolic link in `files/` to `/var/lib/kodokuru-local/<dir>` on the own disk of the VM. On the host, the link points to nothing. This only means that the build output stays in the VM.
 
 **Portability: the home folder contains all data.**
-- The Lima data of each VM is in `envs/<name>/lima/`, which KodoKuru uses as `LIMA_HOME`: the disk, the Lima configuration and the ssh key that the VM trusts.
-- Unix socket paths must stay short. Thus KodoKuru gets to `LIMA_HOME` through a link in the cache, with a name from a hash of the folder path. A moved workspace gets a new link.
+- The Lima data of each VM is in `envs/<name>/lima/`: the disk, the Lima configuration and the ssh key that the VM trusts.
+- Lima makes Unix sockets in the instance folder. A socket path must be shorter than 108 characters (104 on macOS), and a workspace path is usually too long. Lima resolves symlinks in `LIMA_HOME`, so a link to the data folder does not help.
+- Thus `LIMA_HOME` is a real, short folder in the cache, with a name from a hash of the data folder path. In it, `_config` and the instance folder are links to the data folder. Lima uses the short paths for its sockets, and the data stays in the workspace. A moved workspace gets a new folder.
+- `limactl list` skips instance folders that are links. Thus KodoKuru reads the VM state from the PID files of Lima (`ha.pid` and the PID file of the VM driver).
 - The image downloads of Lima go to the KodoKuru cache (`XDG_CACHE_HOME`), not to `~/.cache`.
 - At each start, KodoKuru points the mounts to the current location of the workspace (`limactl edit --set`).
 - `kodokuru stop` shuts down all VMs cleanly (in parallel, with a forced stop after 2 minutes) and flushes the databases. Thus you can copy the home folder to a different Ubuntu machine as it is.
