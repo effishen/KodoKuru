@@ -43,10 +43,12 @@ function NewWorkspace({
   onClose,
   onCreated,
   workspaces,
+  me,
 }: {
   onClose: () => void;
   onCreated: (id: string) => void;
   workspaces: WorkspaceSummary[];
+  me?: { id: string } | null;
 }) {
   const [refs, setRefs] = useState<RefDraft[]>([]);
   const [templates, setTemplates] = useState<Template[]>([]);
@@ -143,6 +145,7 @@ function NewWorkspace({
               workspace that reads a research workspace.
             </p>
             <ReferencesEditor
+              owner={me?.id}
               workspaces={workspaces}
               value={refs}
               onChange={setRefs}
@@ -170,6 +173,8 @@ type UiPrefs = {
   group_order?: string[];
   /** Groups whose workspaces are hidden. */
   hidden?: string[];
+  /** All other users' workspaces are hidden (admins). */
+  users_hidden?: boolean;
 };
 
 type WsGroupT = { key: string; label: string; items: WorkspaceSummary[] };
@@ -191,7 +196,8 @@ function WsGroup({
   many: boolean;
   hidden: boolean;
   dragging: boolean;
-  handle: React.HTMLAttributes<HTMLButtonElement>;
+  /** Absent: the group does not move. */
+  handle?: React.HTMLAttributes<HTMLButtonElement>;
   order?: string[];
   onToggle: () => void;
   onReorder: (ids: string[]) => void;
@@ -209,6 +215,18 @@ function WsGroup({
     >
       {many ? (
         <div className="side-label group-head">
+          {handle ? (
+            <button
+              className="drag-handle"
+              title="Drag to move this group (or use the arrow keys)"
+              aria-label={`Move the group ${group.label}`}
+              {...handle}
+            >
+              <Grip />
+            </button>
+          ) : (
+            <span className="drag-space" />
+          )}
           <button
             className="group-toggle"
             aria-expanded={!hidden}
@@ -220,14 +238,6 @@ function WsGroup({
             {hidden && (
               <span className="group-count">{group.items.length}</span>
             )}
-          </button>
-          <button
-            className="drag-handle"
-            title="Drag to move this group (or use the arrow keys)"
-            aria-label={`Move the group ${group.label}`}
-            {...handle}
-          >
-            <Grip />
           </button>
         </div>
       ) : (
@@ -400,14 +410,93 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
     setUi(u);
     api.put("/me/ui", u).catch(() => {});
   };
+  // The admin's own group stays first; other users' groups can move.
+  const mineGroup = groups.find((g) => !g.key.startsWith("u:"));
   const orderedGroups = useMemo(
-    () => applyOrder(groups, (g) => g.key, ui.group_order),
+    () =>
+      applyOrder(
+        groups.filter((g) => g.key.startsWith("u:")),
+        (g) => g.key,
+        ui.group_order,
+      ),
     [groups, ui.group_order],
   );
   const groupDrag = useReorder(
     orderedGroups,
     (g) => g.key,
     (keys) => saveUi({ ...ui, group_order: keys }),
+  );
+  const groupEl = (
+    g: WsGroupT,
+    handle?: React.HTMLAttributes<HTMLButtonElement>,
+  ) => (
+    <WsGroup
+      key={g.key}
+      group={g}
+      many={groups.length > 1}
+      hidden={!!ui.hidden?.includes(g.key)}
+      dragging={!!handle && groupDrag.dragging === g.key}
+      handle={handle}
+      order={ui.ws_order?.[g.key]}
+      onToggle={() =>
+        saveUi({
+          ...ui,
+          hidden: ui.hidden?.includes(g.key)
+            ? ui.hidden.filter((k) => k !== g.key)
+            : [...(ui.hidden ?? []), g.key],
+        })
+      }
+      onReorder={(ids) =>
+        saveUi({ ...ui, ws_order: { ...ui.ws_order, [g.key]: ids } })
+      }
+      renderItem={(w, handle) => (
+        <div
+          key={w.id}
+          className={`ws-row ${wsMenu?.id === w.id ? "menu-open" : ""}`}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setWsMenu({ at: menuAt(e), id: w.id });
+          }}
+        >
+          <button
+            className="drag-handle"
+            title="Drag to move (or use the arrow keys)"
+            aria-label={`Move ${w.name}`}
+            {...handle}
+          >
+            <Grip />
+          </button>
+          <button
+            className={`ws-item ${w.id === wsId ? "on" : ""}`}
+            onClick={() => (setWsId(w.id), setSettings(false))}
+          >
+            <span className={`status-dot ${dotClass(st(w))}`} />
+            <span className="ws-text">
+              <span className="ws-name">{w.name}</span>
+              {st(w).state !== "idle" && (
+                <span
+                  className={`ws-status ${st(w).state}`}
+                  title={st(w).detail}
+                >
+                  {statusText(st(w))}
+                </span>
+              )}
+            </span>
+          </button>
+          <button
+            className="icon-btn small ws-more"
+            title="Workspace menu"
+            aria-label={`Menu for ${w.name}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              setWsMenu({ at: menuAt(e), id: w.id });
+            }}
+          >
+            <Dots />
+          </button>
+        </div>
+      )}
+    />
   );
   useEffect(() => {
     if (workspaces.length && (!wsId || !workspaces.some((w) => w.id === wsId)))
@@ -520,8 +609,11 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
       <aside
         className="sidebar"
         onClick={(e) =>
-          (e.target as HTMLElement).closest("button:not(.ws-more)") &&
-          setNav(false)
+          // A choice closes the narrow sidebar; menus, hide/show and drag
+          // handles do not.
+          (e.target as HTMLElement).closest(
+            "button:not(.ws-more):not(.users-toggle):not(.group-toggle):not(.drag-handle)",
+          ) && setNav(false)
         }
       >
         <div className="brand">
@@ -531,77 +623,39 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           <Plus size={15} /> New workspace
         </button>
         <div className="side-scroll">
-          <div ref={groupDrag.container}>
-            {groupDrag.sorted.map((g) => (
-              <WsGroup
-                key={g.key}
-                group={g}
-                many={groups.length > 1}
-                hidden={!!ui.hidden?.includes(g.key)}
-                dragging={groupDrag.dragging === g.key}
-                handle={groupDrag.handle(g.key)}
-                order={ui.ws_order?.[g.key]}
-                onToggle={() =>
-                  saveUi({
-                    ...ui,
-                    hidden: ui.hidden?.includes(g.key)
-                      ? ui.hidden.filter((k) => k !== g.key)
-                      : [...(ui.hidden ?? []), g.key],
-                  })
+          {mineGroup && groupEl(mineGroup)}
+          {orderedGroups.length > 0 && (
+            <>
+              {mineGroup && <hr className="side-rule" />}
+              <button
+                className="side-label users-toggle"
+                aria-expanded={!ui.users_hidden}
+                title={
+                  ui.users_hidden
+                    ? "Show the workspaces of other users"
+                    : "Hide the workspaces of other users"
                 }
-                onReorder={(ids) =>
-                  saveUi({ ...ui, ws_order: { ...ui.ws_order, [g.key]: ids } })
+                onClick={() =>
+                  saveUi({ ...ui, users_hidden: !ui.users_hidden })
                 }
-                renderItem={(w, handle) => (
-                  <div
-                    key={w.id}
-                    className={`ws-row ${wsMenu?.id === w.id ? "menu-open" : ""}`}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      setWsMenu({ at: menuAt(e), id: w.id });
-                    }}
-                  >
-                    <button
-                      className="drag-handle"
-                      title="Drag to move (or use the arrow keys)"
-                      aria-label={`Move ${w.name}`}
-                      {...handle}
-                    >
-                      <Grip />
-                    </button>
-                    <button
-                      className={`ws-item ${w.id === wsId ? "on" : ""}`}
-                      onClick={() => (setWsId(w.id), setSettings(false))}
-                    >
-                      <span className={`status-dot ${dotClass(st(w))}`} />
-                      <span className="ws-text">
-                        <span className="ws-name">{w.name}</span>
-                        {st(w).state !== "idle" && (
-                          <span
-                            className={`ws-status ${st(w).state}`}
-                            title={st(w).detail}
-                          >
-                            {statusText(st(w))}
-                          </span>
-                        )}
-                      </span>
-                    </button>
-                    <button
-                      className="icon-btn small ws-more"
-                      title="Workspace menu"
-                      aria-label={`Menu for ${w.name}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setWsMenu({ at: menuAt(e), id: w.id });
-                      }}
-                    >
-                      <Dots />
-                    </button>
-                  </div>
+              >
+                <Chevron open={!ui.users_hidden} size={12} />
+                <span className="group-name">Users' workspaces</span>
+                {ui.users_hidden && (
+                  <span className="group-count">
+                    {orderedGroups.reduce((n, g) => n + g.items.length, 0)}
+                  </span>
                 )}
-              />
-            ))}
-          </div>
+              </button>
+              {!ui.users_hidden && (
+                <div ref={groupDrag.container} className="user-groups">
+                  {groupDrag.sorted.map((g) =>
+                    groupEl(g, groupDrag.handle(g.key)),
+                  )}
+                </div>
+              )}
+            </>
+          )}
           {!workspaces.length && (
             <p className="muted small pad">No workspaces yet.</p>
           )}
@@ -688,6 +742,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           name={workspaces.find((w) => w.id === wsSettings)?.name ?? ""}
           isAdmin={isAdmin}
           workspaces={workspaces}
+          onChanged={loadWs}
           onClose={() => (setWsSettings(null), loadWs())}
         />
       )}
@@ -873,6 +928,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
       {creating && (
         <NewWorkspace
           workspaces={workspaces}
+          me={me}
           onClose={() => setCreating(false)}
           onCreated={(id) => {
             setCreating(false);
