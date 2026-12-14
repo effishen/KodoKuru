@@ -336,6 +336,7 @@ A **run** builds the history of the agent again from the event log and calls the
 
 1. **New input first.** Before the agent stops, it always does the work for the user messages that arrived during the run.
 2. **Checklist reminder.** If the checklist still has open items, the harness asks the agent to complete or update them (one time for each run).
+   Before this, the checklist is also a gate: with `require_checklist` (on by default, off in the game-master template), an agent can change things only when its checklist for the current request has a step `in_progress`. Until then it can only investigate.
 3. **Verification**, set for each workspace (`verification`):
    - `off`: no check (the game-master template uses this). KodoKuru records the result as *not reviewed*, never as verified.
    - `self_check`: after a run that used tools, the model judges its own reply as COMPLETE, CONTINUE or NEEDS_INPUT (at most `max_self_checks` times, default 2). A CONTINUE comes back as a harness message with the requirement that is not met and the next action. A COMPLETE gets the label *self-assessed*.
@@ -472,6 +473,21 @@ Each entry has these items:
 - The active entries are in its system prompt. Thus they stay after compaction and in new conversations.
 - Reviewers get the entries, and KodoKuru tells them to run the regression tests.
 - The user can add or edit entries in the Ledger panel.
+
+## Workspace references
+
+A workspace (B) can read other workspaces (A). For example, a developer workspace reads a research workspace. The access is read-only and live, and KodoKuru copies nothing.
+- **What B can read.** B can read the conversation of A: all agents, with tool calls and results. B can also read the files, attachments, ledger, tasks, checklists and skills of A, and the names of its VMs. B cannot read the data on the own disks of A's VMs. Thus A must put the results that matter in its workspace files.
+- **Files.** The file tools of B know `/refs/<name>/files`, `/refs/<name>/inputs` and `/refs/<name>/outputs`. They are read-only. B's VMs mount the files and the attachments of A at the same paths, read-only. A VM gets a new reference when it starts again (Lima changes the mounts of a stopped VM before each start). The Claude Code sandbox gets the same folders. The file explorer of B shows each reference as a read-only tab.
+- **Conversation.** `ref_info` gives an overview. `ref_conversation` reads the events with their numbers, forward or back. `ref_search` searches the conversation. To search the files, use `search_text` on `/refs/<name>/files`.
+- **Questions.** `ref_ask` puts a question in the conversation of A, as a message from the workspace B (`Sender::Workspace`). A's agent answers in its final reply. After the run, KodoKuru sends that reply to B as a message, and B's agent starts. A's user sees the question in A's timeline.
+- **No confusion.** The prompt of B names each reference and its role. Each result from A starts with a label: "this is its work, not yours". The prompt tells B to take instructions only from its own user. The prompt of A tells it that a question comes from another agent, not from its user.
+- **No ping-pong.** An agent that answers a question cannot ask a question in the same request. An agent can ask at most 5 questions between two messages from its user.
+- **What is new.** Before each run of B's main agent, B gets a short notice of what is new in A since the last notice. The notice tells the messages, final replies, file changes, attachments and the checklist. KodoKuru makes the notice without an LLM call. B's own questions, and the replies that answered them, are not in the notice. B's agent does not start only because A changed.
+- **Who may read.** A workspace of an admin can read every workspace. A workspace of a member can read only the workspaces of the same member. The user who adds a reference must also be able to open the other workspace.
+- **Secrets.** Agents never see the vault. KodoKuru also removes vault values from everything that B reads from A, as Export does. A shows "Read by …" in its title bar and in its settings.
+- **Only one level.** B does not read the references of A.
+- **Known limit.** If A writes a file while B reads it, B can get a part of the file.
 
 ## Checkpoints and rewind
 

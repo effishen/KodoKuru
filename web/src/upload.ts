@@ -2,7 +2,8 @@
 // chat box. Each file streams to disk on the server (no size limit there);
 // progress comes from XMLHttpRequest, which fetch() can't report.
 
-export type Root = "files" | "inputs";
+/** `ref:<name>`: the files of a referenced workspace (read-only). */
+export type Root = "files" | "inputs" | `ref:${string}`;
 
 export interface UploadItem {
   /** Path inside the root, e.g. "data/run 1.csv". */

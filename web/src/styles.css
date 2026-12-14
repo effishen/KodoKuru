@@ -3183,3 +3183,93 @@ a.btn {
   color: var(--accent);
   margin-left: 8px;
 }
+
+/* Workspace references */
+.ws-msg {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin: 10px 0;
+  background: var(--card);
+}
+.ws-msg.answer {
+  border-left-color: var(--ok);
+}
+.ws-msg-head {
+  font-size: 13px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.ws-msg-head b {
+  color: var(--text);
+}
+.ref-notice p {
+  margin: 0;
+}
+.ref-pill {
+  margin-left: 8px;
+  vertical-align: middle;
+  cursor: pointer;
+  border: none;
+  font: inherit;
+  font-size: 12px;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 760px) {
+  .ref-pill {
+    display: none;
+  }
+}
+.refs-section {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 14px;
+  margin-bottom: 14px;
+}
+.refs-section h3 {
+  margin: 0 0 4px;
+  font-size: 15px;
+}
+.refs-list {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.refs-list li {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ref-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ref-row b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ref-row .grow {
+  flex: 1;
+}
+.refs-editor select,
+.refs-editor input {
+  width: 100%;
+}
+.refs-new {
+  margin: 16px 0 8px;
+}
+.refs-new p {
+  margin: 2px 0 8px;
+}

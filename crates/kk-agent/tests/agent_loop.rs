@@ -82,6 +82,9 @@ async fn handler(State(s): State<Script>, Json(body): Json<Value>) -> Json<Value
     }
     let key = if users.contains("Independently review") {
         "reviewer"
+    } else if system.contains("in the KodoKuru workspace \"Research\"") {
+        // A second workspace in the same test (references).
+        "research"
     } else if system.contains("You are **KodoKuru**") {
         "main"
     } else {
@@ -1809,4 +1812,262 @@ async fn changes_need_a_checklist_step_in_progress() {
         "2"
     );
     assert!(!ws.files_dir().join("b.txt").exists());
+}
+
+#[tokio::test]
+async fn a_workspace_reads_another_and_asks_its_agent() {
+    let s = script(
+        vec![
+            // Dev: look at the research, try to change it, then ask.
+            tool_calls(&[
+                ("ref_info", json!({"name": "research"})),
+                (
+                    "read_file",
+                    json!({"path": "/refs/research/files/notes/findings.md"}),
+                ),
+                ("ref_search", json!({"name": "research", "query": "0x40"})),
+                ("list_files", json!({"path": "/refs"})),
+                (
+                    "write_file",
+                    json!({"path": "/refs/research/files/x.txt", "content": "no"}),
+                ),
+            ]),
+            tool_call(
+                "ref_ask",
+                json!({"name": "research", "question": "Is the offset 0x40 absolute?"}),
+            ),
+            text("I asked Research."),
+            // Woken by the answer.
+            text("The offset is absolute, so I use it as is."),
+            // Second request from the user: there is new research.
+            text("Noted."),
+        ],
+        vec![],
+    );
+    s.turns.lock().unwrap().insert(
+        "research".into(),
+        VecDeque::from(vec![
+            plan_then(&[(
+                "write_file",
+                json!({"path": "notes/findings.md", "content": "The config block is at offset 0x40. Key: hunter22secret"}),
+            )]),
+            done_checklist(),
+            text("Found it: the config block is at 0x40."),
+            // The question from Dev.
+            text("Yes: 0x40 is absolute, from the start of the image."),
+            // More research later.
+            text("Also: the checksum is CRC32."),
+        ]),
+    );
+    let (_d, rt) = setup(s.clone(), 4).await;
+    let research = rt
+        .create_workspace("Research", "general", "")
+        .await
+        .unwrap();
+    let dev = rt.create_workspace("Dev", "general", "").await.unwrap();
+    let r_main = research.main_agent().unwrap();
+    let d_main = dev.main_agent().unwrap();
+
+    research.send_user_message("Find the config block").unwrap();
+    wait_idle(&research, &r_main.id, 1).await;
+
+    dev.update_manifest(|m| {
+        m.references.push(WorkspaceRef {
+            workspace: research.id().to_string(),
+            name: "research".into(),
+            role: "the RE researcher".into(),
+            seen: 0,
+        })
+    })
+    .unwrap();
+    dev.refresh_refs().await;
+    assert!(research
+        .readers()
+        .await
+        .iter()
+        .any(|(id, _)| id == dev.id()));
+
+    dev.send_user_message("Build the parser").unwrap();
+    // Dev's first reply, then Research answers, then Dev continues.
+    wait_for(|| finals(&dev, &d_main.id).len() >= 2 && !dev.is_running(&d_main.id)).await;
+    wait_for(|| finals(&research, &r_main.id).len() >= 2).await;
+
+    let results: Vec<(String, String, bool)> = dev
+        .store()
+        .agent_events(&d_main.id, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.kind {
+            EventKind::ToolResult {
+                name,
+                output,
+                is_error,
+                ..
+            } => Some((name, output, is_error)),
+            _ => None,
+        })
+        .collect();
+    let get = |n: &str| results.iter().find(|r| r.0 == n).unwrap();
+    let info = &get("ref_info").1;
+    assert!(
+        info.contains("This is its work, not yours") && info.contains("the RE researcher"),
+        "{info}"
+    );
+    assert!(
+        info.contains("Found it: the config block is at 0x40"),
+        "{info}"
+    );
+    let read = &get("read_file").1;
+    assert!(
+        read.contains("[From the referenced workspace \"Research\"")
+            && read.contains("offset 0x40"),
+        "{read}"
+    );
+    assert!(get("ref_search").1.contains("0x40"));
+    assert!(get("list_files").1.contains("/refs/research/"));
+    let w = get("write_file");
+    assert!(w.2 && w.1.contains("read-only"), "{w:?}");
+    assert!(!research.files_dir().join("x.txt").exists());
+    assert!(!get("ref_ask").2, "{:?}", get("ref_ask"));
+
+    // The prompt names the reference; the first run got the notice.
+    {
+        let log = s.log.lock().unwrap();
+        let first_dev = log
+            .iter()
+            .find(|(k, b)| {
+                k == "main"
+                    && user_text(b["messages"].as_array().unwrap()).contains("Build the parser")
+            })
+            .unwrap();
+        let sys = first_dev.1["messages"][0]["content"].as_str().unwrap();
+        assert!(
+            sys.contains("## Referenced workspaces") && sys.contains("`research`"),
+            "{sys}"
+        );
+        let users = user_text(first_dev.1["messages"].as_array().unwrap());
+        assert!(
+            users.contains("You can now read the workspace \"Research\""),
+            "{users}"
+        );
+        // Research saw the question, labelled.
+        let q = log
+            .iter()
+            .find(|(k, b)| {
+                k == "research"
+                    && user_text(b["messages"].as_array().unwrap())
+                        .contains("Is the offset 0x40 absolute?")
+            })
+            .unwrap();
+        let qt = user_text(q.1["messages"].as_array().unwrap());
+        assert!(
+            qt.contains("[Question from the agent of the workspace \"Dev\""),
+            "{qt}"
+        );
+        // The run that the answer started got no notice about its own question.
+        let woke = log
+            .iter()
+            .find(|(k, b)| {
+                k == "main" && user_text(b["messages"].as_array().unwrap()).contains("[Answer from")
+            })
+            .unwrap();
+        let wt = user_text(woke.1["messages"].as_array().unwrap());
+        assert!(!wt.contains("New in the workspace"), "{wt}");
+    }
+    // Dev got the answer as a message from Research, which woke it.
+    let answer = dev
+        .store()
+        .agent_events(&d_main.id, 0)
+        .unwrap()
+        .into_iter()
+        .find_map(|e| match e.kind {
+            EventKind::Message {
+                from:
+                    Sender::Workspace {
+                        name, answer: true, ..
+                    },
+                text,
+                ..
+            } => Some((name, text)),
+            _ => None,
+        })
+        .expect("the answer arrived");
+    assert_eq!(answer.0, "Research");
+    assert!(
+        answer.1.contains("0x40 is absolute") && answer.1.contains("> Is the offset"),
+        "{}",
+        answer.1
+    );
+    assert_eq!(
+        finals(&dev, &d_main.id)[1],
+        "The offset is absolute, so I use it as is."
+    );
+
+    // More research; Dev's next run gets a short notice of what is new.
+    research.send_user_message("Check the checksum").unwrap();
+    wait_for(|| finals(&research, &r_main.id).len() >= 3 && !research.is_running(&r_main.id)).await;
+    dev.send_user_message("Anything new?").unwrap();
+    wait_for(|| finals(&dev, &d_main.id).len() >= 3 && !dev.is_running(&d_main.id)).await;
+    let log = s.log.lock().unwrap();
+    let last_dev = log.iter().rev().find(|(k, _)| k == "main").unwrap();
+    let users = user_text(last_dev.1["messages"].as_array().unwrap());
+    assert!(
+        users.contains("New in the workspace \"Research\""),
+        "{users}"
+    );
+    assert!(
+        users.contains("1 message from its user") && users.contains("the checksum is CRC32"),
+        "{users}"
+    );
+    assert!(
+        !users.contains("question from another workspace"),
+        "{users}"
+    );
+}
+
+#[tokio::test]
+async fn reading_rules_and_no_questions_back() {
+    let (_d, rt) = setup(script(vec![], vec![]), 1).await;
+    let a = rt.create_workspace("A", "general", "").await.unwrap();
+    let b = rt.create_workspace("B", "general", "").await.unwrap();
+    // Admin-owned (no owner): may read any other workspace, never itself.
+    assert!(b.may_read(&a) && !b.may_read(&b));
+
+    // A question to B is in B's current request: B cannot ask back.
+    let main = b.main_agent().unwrap();
+    b.emit(
+        Some(&main.id),
+        EventKind::Message {
+            to: main.id.clone(),
+            from: Sender::Workspace {
+                id: a.id().into(),
+                name: "A".into(),
+                answer: false,
+            },
+            text: "What is X?".into(),
+            kind: MessageKind::Chat,
+        },
+    )
+    .unwrap();
+    let why = kk_agent::refs::ask_blocked(&b, &main.id).unwrap().unwrap();
+    assert!(why.contains("no questions back"), "{why}");
+    // An answer is not a question: it does not block.
+    let main_a = a.main_agent().unwrap();
+    a.emit(
+        Some(&main_a.id),
+        EventKind::Message {
+            to: main_a.id.clone(),
+            from: Sender::Workspace {
+                id: b.id().into(),
+                name: "B".into(),
+                answer: true,
+            },
+            text: "X is 1.".into(),
+            kind: MessageKind::Chat,
+        },
+    )
+    .unwrap();
+    assert!(kk_agent::refs::ask_blocked(&a, &main_a.id)
+        .unwrap()
+        .is_none());
 }

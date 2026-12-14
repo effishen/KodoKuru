@@ -750,6 +750,58 @@ pub struct WorkspaceManifest {
     /// admins see it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub owner: String,
+    /// Other workspaces that this workspace reads (read-only, live).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<WorkspaceRef>,
+}
+
+/// A read-only reference to another workspace. The agent reads its
+/// conversation, files, ledger, tasks and checklists, and can ask its agent
+/// questions. Nothing is copied.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkspaceRef {
+    /// Id of the workspace that is read.
+    pub workspace: String,
+    /// Short name for the agent and for paths: `/refs/<name>/...`.
+    pub name: String,
+    /// What the other workspace is for this one, in the user's words (for
+    /// example "the RE researcher: findings about the firmware").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub role: String,
+    /// The last event of the other workspace that the agent was told about.
+    #[serde(default)]
+    pub seen: i64,
+}
+
+impl WorkspaceRef {
+    /// A name that is safe in a path: lowercase letters, digits and `-`.
+    pub fn valid_name(name: &str) -> bool {
+        !name.is_empty()
+            && name.len() <= 40
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            && !name.starts_with('-')
+    }
+
+    /// A valid name made from a workspace name ("RE research" → "re-research").
+    pub fn name_from(title: &str) -> String {
+        let mut s = String::new();
+        for c in title.chars().flat_map(|c| c.to_lowercase()) {
+            if c.is_ascii_alphanumeric() {
+                s.push(c);
+            } else if !s.ends_with('-') && !s.is_empty() {
+                s.push('-');
+            }
+        }
+        let s: String = s.trim_end_matches('-').chars().take(40).collect();
+        let s = s.trim_end_matches('-').to_string();
+        if s.is_empty() {
+            "ref".into()
+        } else {
+            s
+        }
+    }
 }
 
 // ----------------------------------------------------------- environments

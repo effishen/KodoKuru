@@ -671,6 +671,10 @@ impl Runtime {
                 Err(e) => tracing::error!("cannot open workspace {}: {e:#}", p.display()),
             }
         }
+        // References need every workspace to be open first.
+        for w in self.workspaces().await {
+            w.refresh_refs().await;
+        }
         Ok(())
     }
 

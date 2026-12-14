@@ -171,6 +171,7 @@ async fn run_steps(
         inputs_dir: dir.join("inputs"),
         env_dir: dir.join("envs").join("check"),
         cache_dir: cache.to_path_buf(),
+        ref_mounts: Default::default(),
     };
     let prepared = (|| -> Result<()> {
         for d in [&ctx.files_dir, &ctx.inputs_dir, &ctx.env_dir] {

@@ -132,6 +132,9 @@ pub fn render_message(
     match (from, kind) {
         (_, MessageKind::Harness) | (Sender::Harness, _) => format!("[KodoKuru] {text}"),
         (_, MessageKind::Delegation) => format!("[Task delegated to you]\n{text}"),
+        (Sender::Workspace { name, answer, .. }, _) => {
+            crate::refs::render_message(name, *answer, text)
+        }
         _ => text.to_string(),
     }
 }
@@ -371,6 +374,14 @@ pub fn render_plain(events: &[Event], agents: &[AgentInfo], max_tool_chars: usiz
                     (Sender::User, _) => "User".to_string(),
                     (Sender::Harness, _) | (_, MessageKind::Harness) => "KodoKuru".to_string(),
                     (Sender::Agent { id }, _) => agent_label(agents, id),
+                    (Sender::Workspace { name, answer, .. }, _) => format!(
+                        "{} the workspace \"{name}\"",
+                        if *answer {
+                            "Answer from"
+                        } else {
+                            "Question from"
+                        }
+                    ),
                 };
                 s.push_str(&format!("### {who}\n{text}\n\n"));
             }

@@ -261,7 +261,14 @@ pub struct EnvContext {
     /// `<workspace>/envs/<name>`
     pub env_dir: PathBuf,
     pub cache_dir: PathBuf,
+    /// Folders of referenced workspaces, mounted read-only in VMs: (folder
+    /// on the host, mount point). Shared with the workspace, so a VM that
+    /// starts later gets the current list.
+    pub ref_mounts: RefMounts,
 }
+
+/// See [`EnvContext::ref_mounts`].
+pub type RefMounts = std::sync::Arc<std::sync::RwLock<Vec<(PathBuf, String)>>>;
 
 pub fn build(recipe: EnvRecipe, ctx: EnvContext) -> Arc<dyn Environment> {
     match recipe.kind {

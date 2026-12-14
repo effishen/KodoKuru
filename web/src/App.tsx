@@ -1,6 +1,7 @@
 import { Inspector, Ledger } from "./components/Panels";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, live } from "./api";
+import { ReferencesEditor, type RefDraft } from "./components/References";
 import { useGlobalLive, useLocalStorage, useWorkspace } from "./hooks";
 import type {
   AppState,
@@ -29,10 +30,13 @@ import { defaultChat, type EnginesInfo } from "./components/Engines";
 function NewWorkspace({
   onClose,
   onCreated,
+  workspaces,
 }: {
   onClose: () => void;
   onCreated: (id: string) => void;
+  workspaces: WorkspaceSummary[];
 }) {
+  const [refs, setRefs] = useState<RefDraft[]>([]);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [tpl, setTpl] = useState("general");
   const [name, setName] = useState("");
@@ -53,6 +57,7 @@ function NewWorkspace({
         name,
         template: tpl,
         engine: engine || null,
+        references: refs,
       });
       onCreated(r.id);
     } catch (e: any) {
@@ -117,6 +122,21 @@ function NewWorkspace({
             emptyLabel={`Default engine (${defaultChat(engines) || "none configured"})`}
           />
         </div>
+        {workspaces.length > 0 && (
+          <div className="refs-new">
+            <b className="small">Read other workspaces (optional)</b>
+            <p className="muted small">
+              The agent reads their conversation and files, read-only and live,
+              and can ask their agents questions. For example: a developer
+              workspace that reads a research workspace.
+            </p>
+            <ReferencesEditor
+              workspaces={workspaces}
+              value={refs}
+              onChange={setRefs}
+            />
+          </div>
+        )}
         {err && <div className="error">{err}</div>}
         <div className="row-actions">
           <button
@@ -271,6 +291,14 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
 
   const { detail, events, streams, envLogs, phases } = useWorkspace(wsId);
   const current = detail?.agents.find((a) => a.agent.kind === "main");
+  const summary = workspaces.find((w) => w.id === detail?.manifest.id);
+  const refTabs = useMemo(
+    () =>
+      (summary?.references ?? [])
+        .filter((r) => r.available)
+        .map((r) => ({ name: r.name, title: r.title ?? r.name })),
+    [summary],
+  );
   const fileVersion = useMemo(
     () => events.filter((e) => e.type === "tool_result").length,
     [events],
@@ -464,6 +492,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           wsId={wsSettings}
           name={workspaces.find((w) => w.id === wsSettings)?.name ?? ""}
           isAdmin={isAdmin}
+          workspaces={workspaces}
           onClose={() => (setWsSettings(null), loadWs())}
         />
       )}
@@ -518,6 +547,33 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
                   </span>
                 )}
                 <span className="muted"> · {current?.agent.name}</span>
+                {summary?.references?.some((r) => r.available) && (
+                  <button
+                    className="pill ref-pill"
+                    title={`This workspace reads: ${summary.references
+                      .filter((r) => r.available)
+                      .map((r) => r.title + (r.role ? ` (${r.role})` : ""))
+                      .join(
+                        ", ",
+                      )}. Its agent sees their conversation and files, read-only.`}
+                    onClick={() => setWsSettings(detail.manifest.id)}
+                  >
+                    Reads{" "}
+                    {summary.references
+                      .filter((r) => r.available)
+                      .map((r) => r.title)
+                      .join(", ")}
+                  </button>
+                )}
+                {!!summary?.read_by?.length && (
+                  <button
+                    className="pill ref-pill"
+                    title={`Read by: ${summary.read_by.map((r) => r.name).join(", ")}. They can see this workspace's conversation and files, and their agents can ask questions here. Vault secrets are never visible to agents.`}
+                    onClick={() => setWsSettings(detail.manifest.id)}
+                  >
+                    Read by {summary.read_by.map((r) => r.name).join(", ")}
+                  </button>
+                )}
               </div>
               <div className="topbar-right">
                 {current && (
@@ -597,6 +653,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
                 version={fileVersion}
                 mode="panel"
                 onExpand={() => setExplorer({})}
+                refs={refTabs}
               />
             )}
             {tab === "ledger" && (
@@ -615,10 +672,12 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           version={fileVersion}
           onClose={() => setExplorer(false)}
           initial={explorer.initial}
+          refs={refTabs}
         />
       )}
       {creating && (
         <NewWorkspace
+          workspaces={workspaces}
           onClose={() => setCreating(false)}
           onCreated={(id) => {
             setCreating(false);

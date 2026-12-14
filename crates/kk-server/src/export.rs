@@ -176,6 +176,14 @@ fn transcript(
                     Sender::User => "User".to_string(),
                     Sender::Harness => "KodoKuru (harness)".to_string(),
                     Sender::Agent { id } => names.get(id).cloned().unwrap_or_else(|| id.clone()),
+                    Sender::Workspace { name, answer, .. } => format!(
+                        "{} the workspace \"{name}\"",
+                        if *answer {
+                            "Answer from"
+                        } else {
+                            "Question from"
+                        }
+                    ),
                 };
                 let what = match kind {
                     MessageKind::Delegation => " (task)",

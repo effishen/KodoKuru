@@ -51,11 +51,30 @@ fn root_dir(w: &kk_agent::Workspace, root: Option<&str>) -> Result<PathBuf, ApiE
             std::fs::create_dir_all(&d).map_err(anyhow::Error::from)?;
             Ok(d)
         }
+        // The files of a referenced workspace (read-only; see writable_root).
+        other if other.starts_with("ref:") => {
+            let name = &other[4..];
+            let (l, _) = w
+                .linked_named(name)
+                .map_err(|e| err(StatusCode::NOT_FOUND, format!("{e:#}")))?;
+            Ok(l.files)
+        }
         other => Err(err(
             StatusCode::BAD_REQUEST,
             format!("unknown root {other:?} (files or inputs)"),
         )),
     }
+}
+
+/// A root that the user may change: not a referenced workspace.
+fn writable_root(w: &kk_agent::Workspace, root: Option<&str>) -> Result<PathBuf, ApiError> {
+    if root.is_some_and(|r| r.starts_with("ref:")) {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "a referenced workspace is read-only here; change it in its own workspace",
+        ));
+    }
+    root_dir(w, root)
 }
 
 fn mtime_ms(m: &std::fs::Metadata) -> i64 {
@@ -86,6 +105,7 @@ pub async fn get_files(
     Query(q): Query<FileQ>,
 ) -> R {
     let w = ws(&st, &a, &id).await?;
+    w.refresh_refs().await;
     let root = root_dir(&w, q.root.as_deref())?;
     let p = resolve(&root, &q.path)?;
     let meta = std::fs::metadata(&p).map_err(|_| err(StatusCode::NOT_FOUND, "not found"))?;
@@ -183,6 +203,7 @@ pub async fn download(
     Query(q): Query<FileQ>,
 ) -> Result<Response, ApiError> {
     let w = ws(&st, &a, &id).await?;
+    w.refresh_refs().await;
     let root = root_dir(&w, q.root.as_deref())?;
     let p = resolve(&root, &q.path)?;
     if p.is_dir() {
@@ -291,7 +312,7 @@ pub async fn put_content(
     body: Body,
 ) -> R {
     let w = ws(&st, &a, &id).await?;
-    let root = root_dir(&w, q.root.as_deref())?;
+    let root = writable_root(&w, q.root.as_deref())?;
     not_root(&q.path)?;
     let p = resolve(&root, &q.path)?;
     if p.is_dir() {
@@ -378,7 +399,7 @@ pub async fn file_op(
     Json(r): Json<OpReq>,
 ) -> R {
     let w = ws(&st, &a, &id).await?;
-    let root = root_dir(&w, r.root.as_deref())?;
+    let root = writable_root(&w, r.root.as_deref())?;
     not_root(&r.path)?;
     let p = resolve(&root, &r.path)?;
     match r.op.as_str() {

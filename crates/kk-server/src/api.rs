@@ -1067,7 +1067,27 @@ pub async fn list_workspaces(State(st): State<AppState>, a: Authed) -> R {
         let agents = w.agents()?;
         let running = agents.iter().filter(|a| w.is_running(&a.id)).count();
         let status = workspace_status(&w, &agents);
+        let mut references = Vec::new();
+        for r in w.manifest().references {
+            let other = st.rt.workspace(&r.workspace).await;
+            let available = other.as_ref().is_some_and(|o| w.may_read(o));
+            references.push(json!({
+                "workspace": r.workspace,
+                "name": r.name,
+                "role": r.role,
+                "title": other.map(|o| o.name()),
+                "available": available,
+            }));
+        }
+        let read_by: Vec<Value> = w
+            .readers()
+            .await
+            .into_iter()
+            .map(|(id, name)| json!({"id": id, "name": name}))
+            .collect();
         out.push(json!({
+            "references": references,
+            "read_by": read_by,
             "status": status,
             "id": w.id(),
             "name": w.name(),
@@ -1090,6 +1110,110 @@ pub struct CreateWs {
     /// The agent's engine (empty = the global default).
     #[serde(default)]
     engine: Option<String>,
+    /// Workspaces that the new workspace reads.
+    #[serde(default)]
+    references: Vec<RefReq>,
+}
+
+#[derive(Deserialize)]
+pub struct RefReq {
+    workspace: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    role: String,
+}
+
+#[derive(Deserialize)]
+pub struct RefsReq {
+    references: Vec<RefReq>,
+}
+
+/// Check and build a reference list for `w`: each workspace exists, the
+/// user can open it, and `w` may read it; names are valid and unique.
+async fn build_refs(
+    st: &AppState,
+    a: &Authed,
+    w: &Workspace,
+    req: Vec<RefReq>,
+) -> Result<Vec<WorkspaceRef>, ApiError> {
+    let old = w.manifest().references;
+    let mut out: Vec<WorkspaceRef> = Vec::new();
+    for r in req {
+        let other = st
+            .rt
+            .workspace(&r.workspace)
+            .await
+            .filter(|o| a.can_access(&o.owner()))
+            .ok_or_else(|| {
+                err(
+                    StatusCode::NOT_FOUND,
+                    format!("no workspace {}", r.workspace),
+                )
+            })?;
+        if other.id() == w.id() {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "a workspace cannot read itself",
+            ));
+        }
+        if !w.may_read(&other) {
+            return Err(err(
+                StatusCode::FORBIDDEN,
+                format!(
+                    "this workspace may not read \"{}\" (it has another owner)",
+                    other.name()
+                ),
+            ));
+        }
+        let name = if r.name.trim().is_empty() {
+            WorkspaceRef::name_from(&other.name())
+        } else {
+            r.name.trim().to_string()
+        };
+        if !WorkspaceRef::valid_name(&name) {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                format!("the name {name:?} is not valid: use lowercase letters, digits and -"),
+            ));
+        }
+        if out
+            .iter()
+            .any(|x| x.name == name || x.workspace == r.workspace)
+        {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                format!("the name {name:?} or the workspace is in the list two times"),
+            ));
+        }
+        let seen = old
+            .iter()
+            .find(|o| o.workspace == r.workspace)
+            .map(|o| o.seen)
+            .unwrap_or(0);
+        out.push(WorkspaceRef {
+            workspace: r.workspace,
+            name,
+            role: r.role.trim().to_string(),
+            seen,
+        });
+    }
+    Ok(out)
+}
+
+/// Replace the workspaces that this workspace reads.
+pub async fn put_references(
+    State(st): State<AppState>,
+    a: Authed,
+    Path(id): Path<String>,
+    Json(r): Json<RefsReq>,
+) -> R {
+    let w = ws(&st, &a, &id).await?;
+    let refs = build_refs(&st, &a, &w, r.references).await?;
+    w.update_manifest(|m| m.references = refs)?;
+    w.refresh_refs().await;
+    st.rt.publish(None, kk_agent::Live::WorkspacesChanged);
+    Ok(Json(json!({"ok": true})))
 }
 
 pub async fn create_workspace(State(st): State<AppState>, a: Authed, Json(r): Json<CreateWs>) -> R {
@@ -1104,6 +1228,11 @@ pub async fn create_workspace(State(st): State<AppState>, a: Authed, Json(r): Js
         .await?;
     if let Some(e) = r.engine.filter(|e| !e.is_empty()) {
         w.update_manifest(|m| m.settings.default_engine = e)?;
+    }
+    if !r.references.is_empty() {
+        let refs = build_refs(&st, &a, &w, r.references).await?;
+        w.update_manifest(|m| m.references = refs)?;
+        w.refresh_refs().await;
     }
     Ok(Json(json!({"id": w.id()})))
 }

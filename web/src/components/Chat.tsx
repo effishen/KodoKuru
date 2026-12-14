@@ -919,6 +919,38 @@ function Timeline({
               />
             ),
           );
+        } else if (e.from.kind === "workspace") {
+          const f = e.from;
+          items.push(
+            <div
+              key={e.seq}
+              className={`ws-msg ${f.answer ? "answer" : "question"}`}
+            >
+              <div className="ws-msg-head">
+                {f.answer
+                  ? "Answer from the workspace "
+                  : "Question from the workspace "}
+                <b>{f.name}</b>
+              </div>
+              <Markdown text={e.text} />
+              {!f.answer && (
+                <div className="muted small">
+                  Its agent reads this workspace. The final reply of the agent
+                  here goes back to it.
+                </div>
+              )}
+            </div>,
+          );
+        } else if (
+          e.from.kind === "harness" &&
+          /^(You can now read the workspace|New in the workspace) /.test(e.text)
+        ) {
+          // What is new in a referenced workspace: always shown, short.
+          items.push(
+            <div key={e.seq} className="notice info small ref-notice">
+              <Markdown text={e.text} />
+            </div>,
+          );
         } else if (e.kind.kind === "delegation") {
           items.push(
             <Collapsible

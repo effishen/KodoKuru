@@ -91,6 +91,7 @@ pub fn router(state: AppState) -> Router {
             "/workspaces/{id}/messages/{seq}/rewind",
             post(rewind_message),
         )
+        .route("/workspaces/{id}/references", put(put_references))
         .route("/skills/{name}/history", get(skill_history))
         .route("/skills/{name}", put(put_skill).delete(delete_skill))
         .route("/evals", get(list_evals))

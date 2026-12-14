@@ -1,7 +1,11 @@
 // Mirrors the Rust types serialised by the KodoKuru API.
 
 export type Sender =
-  { kind: "user" } | { kind: "harness" } | { kind: "agent"; id: string };
+  | { kind: "user" }
+  | { kind: "harness" }
+  | { kind: "agent"; id: string }
+  /** The agent of another workspace: a question, or an answer to ours. */
+  | { kind: "workspace"; id: string; name: string; answer?: boolean };
 
 export type MessageKind =
   { kind: "chat" } | { kind: "delegation" } | { kind: "harness" };
@@ -416,6 +420,19 @@ export interface WorkspaceSummary {
   /** Owning user's id ("" = admins only). */
   owner: string;
   owner_name: string | null;
+  /** Workspaces that this workspace reads. */
+  references?: WorkspaceRefView[];
+  /** Workspaces that read this workspace. */
+  read_by?: { id: string; name: string }[];
+}
+
+export interface WorkspaceRefView {
+  workspace: string;
+  name: string;
+  role: string;
+  /** The other workspace's name (null: deleted, or not visible). */
+  title: string | null;
+  available: boolean;
 }
 
 /** One part of a streamed reply and how long it took. */

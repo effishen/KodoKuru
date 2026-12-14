@@ -5,6 +5,7 @@
 //! especially on smaller local models.
 
 pub(crate) mod board;
+pub(crate) mod refs;
 pub use board::render_checklist;
 pub(crate) mod delegate;
 pub(crate) mod envs;
@@ -101,6 +102,7 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
     v.extend(recall::tools());
     v.extend(plan::tools());
     v.extend(ledger::tools());
+    v.extend(refs::tools());
     v
 }
 
@@ -121,12 +123,21 @@ pub const GROUPS: &[(&str, &str)] = &[
     ("state", "Structured world state and dice"),
     ("media", "Text-to-speech and image generation"),
     ("skills", "Save new skills"),
+    ("refs", "Read referenced workspaces and ask their agents"),
 ];
 
 /// Groups the main agent always has.
-pub const MAIN_BASE: &[&str] = &["fs", "shell", "checklist", "tasks", "core", "delegate"];
+pub const MAIN_BASE: &[&str] = &[
+    "fs",
+    "shell",
+    "checklist",
+    "tasks",
+    "core",
+    "delegate",
+    "refs",
+];
 /// Groups a helper always has (helpers can't delegate further).
-pub const HELPER_BASE: &[&str] = &["fs", "shell", "checklist", "core"];
+pub const HELPER_BASE: &[&str] = &["fs", "shell", "checklist", "core", "refs"];
 /// Tools an independent reviewer may use: look and run, but not change files.
 pub const REVIEWER_TOOLS: &[&str] = &[
     "list_files",
@@ -139,6 +150,9 @@ pub const REVIEWER_TOOLS: &[&str] = &[
     "env_list",
     "recall",
     "ledger_search",
+    "ref_info",
+    "ref_conversation",
+    "ref_search",
 ];
 
 /// Tools available given the unlocked groups, optionally restricted to names.

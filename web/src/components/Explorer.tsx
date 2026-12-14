@@ -74,6 +74,7 @@ export function Explorer({
   onExpand,
   onClose,
   initial,
+  refs,
 }: {
   wsId: string;
   version: number;
@@ -82,9 +83,18 @@ export function Explorer({
   onClose?: () => void;
   /** Open at this file or folder (of the workspace files). */
   initial?: { path: string; dir: boolean };
+  /** Workspaces that this one reads: their files are read-only tabs. */
+  refs?: { name: string; title: string }[];
 }) {
   const full = mode === "full";
   const [root, setRoot] = useState<Root>("files");
+  const ro = root.startsWith("ref:");
+  const refTitle =
+    refs?.find((r) => `ref:${r.name}` === root)?.title ?? root.slice(4);
+  useEffect(() => {
+    // A reference that was removed: back to the workspace files.
+    if (ro && !refs?.some((r) => `ref:${r.name}` === root)) setRoot("files");
+  }, [refs, root, ro]);
   const [path, setPath] = useState("");
   const [entries, setEntries] = useState<Entry[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -340,10 +350,17 @@ export function Explorer({
   const isImage = file?.mime.startsWith("image/") && !file.mime.includes("svg");
 
   const list = (
-    <div className={`explorer-list ${drag ? "drag" : ""}`} {...dropProps}>
+    <div
+      className={`explorer-list ${drag ? "drag" : ""}`}
+      {...(ro ? {} : dropProps)}
+    >
       <div className="explorer-crumbs">
         <button className="link" onClick={() => setPath("")}>
-          {root === "files" ? "files" : "attachments"}
+          {root === "files"
+            ? "files"
+            : root === "inputs"
+              ? "attachments"
+              : refTitle}
         </button>
         {crumbs.map((c, i) => (
           <span key={i}>
@@ -357,7 +374,7 @@ export function Explorer({
           </span>
         ))}
       </div>
-      {full && selected.size > 0 && (
+      {full && !ro && selected.size > 0 && (
         <div className="explorer-bulk">
           <span className="small">{selected.size} selected</span>
           <button
@@ -457,13 +474,15 @@ export function Explorer({
                 className="row-tools"
                 onClick={(ev) => ev.stopPropagation()}
               >
-                <button
-                  className="icon-btn small"
-                  title="Rename or move (type a path to move)"
-                  onClick={() => (setRenaming(e.name), setNewName(e.name))}
-                >
-                  <Pencil size={14} />
-                </button>
+                {!ro && (
+                  <button
+                    className="icon-btn small"
+                    title="Rename or move (type a path to move)"
+                    onClick={() => (setRenaming(e.name), setNewName(e.name))}
+                  >
+                    <Pencil size={14} />
+                  </button>
+                )}
                 <a
                   className="icon-btn small"
                   title={e.dir ? "Download as .zip" : "Download"}
@@ -471,20 +490,24 @@ export function Explorer({
                 >
                   <Download size={14} />
                 </a>
-                <button
-                  className="icon-btn small danger"
-                  title="Delete"
-                  onClick={() => remove([e.name])}
-                >
-                  <Trash size={14} />
-                </button>
+                {!ro && (
+                  <button
+                    className="icon-btn small danger"
+                    title="Delete"
+                    onClick={() => remove([e.name])}
+                  >
+                    <Trash size={14} />
+                  </button>
+                )}
               </span>
             </li>
           );
         })}
         {!entries.length && !creating && (
           <li className="explorer-empty muted small">
-            Empty. Drop files or folders here, or use Upload.
+            {ro
+              ? "Empty."
+              : "Empty. Drop files or folders here, or use Upload."}
           </li>
         )}
       </ul>
@@ -505,7 +528,7 @@ export function Explorer({
           {dirty && <span className="dirty"> · edited</span>}
         </span>
         <span className="muted small">{fmtSize(file.size)}</span>
-        {draft === null && file.content !== null && (
+        {draft === null && file.content !== null && !ro && (
           <button
             className="btn small ghost"
             onClick={() => setDraft(file.content)}
@@ -587,29 +610,45 @@ export function Explorer({
               {r === "files" ? "Files" : "Attachments"}
             </button>
           ))}
+          {refs?.map((r) => (
+            <button
+              key={r.name}
+              className={root === `ref:${r.name}` ? "on" : ""}
+              title={`Files of the workspace "${r.title}" (read-only)`}
+              onClick={async () =>
+                (await leaveFile()) && setRoot(`ref:${r.name}`)
+              }
+            >
+              {r.title}
+            </button>
+          ))}
         </div>
         <span className="grow" />
-        <button
-          className="icon-btn"
-          title="Upload files"
-          onClick={() => pick.current?.click()}
-        >
-          <Upload />
-        </button>
-        <button
-          className="icon-btn"
-          title="New folder"
-          onClick={() => (setCreating("folder"), setNewName(""))}
-        >
-          <FolderPlus />
-        </button>
-        <button
-          className="icon-btn"
-          title="New file"
-          onClick={() => (setCreating("file"), setNewName(""))}
-        >
-          <FilePlus />
-        </button>
+        {!ro && (
+          <>
+            <button
+              className="icon-btn"
+              title="Upload files"
+              onClick={() => pick.current?.click()}
+            >
+              <Upload />
+            </button>
+            <button
+              className="icon-btn"
+              title="New folder"
+              onClick={() => (setCreating("folder"), setNewName(""))}
+            >
+              <FolderPlus />
+            </button>
+            <button
+              className="icon-btn"
+              title="New file"
+              onClick={() => (setCreating("file"), setNewName(""))}
+            >
+              <FilePlus />
+            </button>
+          </>
+        )}
         <a
           className="icon-btn"
           title={`Download ${path || root} as .zip`}
@@ -650,7 +689,9 @@ export function Explorer({
       <p className="explorer-about muted small">
         {root === "files"
           ? "The agent's working folder: it reads, creates and changes files here (/workspace in its VM)."
-          : "Files you give the agent to read, such as files attached in the chat. It can't change them (/inputs in its VM)."}
+          : root === "inputs"
+            ? "Files you give the agent to read, such as files attached in the chat. It can't change them (/inputs in its VM)."
+            : `The files of the workspace "${refTitle}", which this workspace reads. Read-only here; change them in that workspace (${root.replace("ref:", "/refs/")}/files for the agent).`}
       </p>
       {uploads.length > 0 && (
         <ul className="uploads">
@@ -698,11 +739,13 @@ export function ExplorerWindow({
   version,
   onClose,
   initial,
+  refs,
 }: {
   wsId: string;
   version: number;
   onClose: () => void;
   initial?: { path: string; dir: boolean };
+  refs?: { name: string; title: string }[];
 }) {
   useEffect(() => {
     // Escape closes, unless it's for an input (cancel a rename, leave the
@@ -728,6 +771,7 @@ export function ExplorerWindow({
           mode="full"
           onClose={onClose}
           initial={initial}
+          refs={refs}
         />
       </div>
     </div>

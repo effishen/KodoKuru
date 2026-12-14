@@ -155,6 +155,8 @@ pub struct Sandbox {
     pub socket: PathBuf,
     pub program: Program,
     pub read_only: bool,
+    /// Folders of referenced workspaces, read-only: (folder, path inside).
+    pub refs: Vec<(PathBuf, String)>,
 }
 
 impl Sandbox {
@@ -176,6 +178,9 @@ impl Sandbox {
         push(&[&"--bind", &self.projects, &"/kk/claude/projects"]);
         push(&[&"--ro-bind", &self.plugin, &"/kk/plugin"]);
         push(&[&"--ro-bind", &self.skills, &"/kk/plugin/skills"]);
+        for (dir, at) in &self.refs {
+            push(&[&"--ro-bind-try", dir, at]);
+        }
         a.extend(sandbox_tail());
         a
     }
@@ -728,6 +733,7 @@ fn system_append(
 /// for a Claude Code session).
 pub(crate) fn context_block(ws: &Workspace, agent: &AgentInfo) -> String {
     let mut s = String::from("[KodoKuru context — current; replaces earlier copies]\n");
+    s.push_str(crate::refs::prompt_section(ws).trim_start());
     match ws.restriction(agent) {
         Ok(Some(why)) => s.push_str(&format!(
             "Permissions: you may only investigate {why}; changes are blocked until then.\n"
@@ -881,6 +887,9 @@ async fn invoke(
                                 .unwrap_or_else(|| id.clone());
                             prompt.push_str(&format!("[Message from {name}]\n{text}"))
                         }
+                        Sender::Workspace { name, answer, .. } => {
+                            prompt.push_str(&crate::refs::render_message(name, *answer, text))
+                        }
                     }
                     prompt.push_str("\n\n");
                 }
@@ -937,6 +946,11 @@ async fn invoke(
         socket,
         program: program.clone(),
         read_only,
+        refs: ws
+            .linked()
+            .iter()
+            .flat_map(|l| l.roots().map(|(at, dir)| (dir, at)))
+            .collect(),
     };
     let key = rt.resolve_key(&engine.api_key).await.map_err(Abort::Fail)?;
     let settings = ws.settings();
@@ -1743,6 +1757,7 @@ mod tests {
             socket: "/h/run/mcp.sock".into(),
             program: p,
             read_only: true,
+            refs: vec![("/h/re/files".into(), "/refs/re/files".into())],
         };
         let a: Vec<String> = s
             .bwrap_args()

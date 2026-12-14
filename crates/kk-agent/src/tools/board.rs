@@ -149,6 +149,7 @@ impl Tool for BoardList {
                         .unwrap_or(id.clone()),
                     Sender::User => "user".into(),
                     Sender::Harness => "KodoKuru".into(),
+                    Sender::Workspace { name, .. } => format!("workspace \"{name}\""),
                 };
                 s.push_str(&format!("\n  - {by}: {}", n.text));
             }
