@@ -251,9 +251,20 @@ impl LimaEnv {
 
     fn mount_expr(&self) -> String {
         let q = |p: &Path| serde_json::to_string(&p.to_string_lossy()).unwrap();
+        let mut refs = String::new();
+        for (dir, at) in self.ctx.ref_mounts.read().unwrap().iter() {
+            // A referenced workspace that is not there now: no mount.
+            if dir.is_dir() {
+                refs.push_str(&format!(
+                    ", {{\"location\": {}, \"mountPoint\": {}, \"writable\": false}}",
+                    q(dir),
+                    serde_json::to_string(at).unwrap()
+                ));
+            }
+        }
         format!(
             ".mounts = [{{\"location\": {}, \"mountPoint\": \"/workspace\", \"writable\": true}}, \
-             {{\"location\": {}, \"mountPoint\": \"/inputs\", \"writable\": false}}]",
+             {{\"location\": {}, \"mountPoint\": \"/inputs\", \"writable\": false}}{refs}]",
             q(&self.ctx.files_dir),
             q(&self.ctx.inputs_dir)
         )
@@ -821,6 +832,7 @@ mod tests {
             inputs_dir: "/data/ws/inputs".into(),
             env_dir: "/data/ws/envs/dev_1".into(),
             cache_dir: "/tmp/c".into(),
+            ref_mounts: Default::default(),
         };
         let e = LimaEnv::new(recipe, ctx);
         assert_eq!(e.instance, "kk-1234abcd-dev-1");
@@ -834,6 +846,25 @@ mod tests {
             "{m}"
         );
         assert_eq!(e.data_dir(), PathBuf::from("/data/ws/envs/dev_1/lima"));
+
+        // Referenced workspaces are mounted read-only; missing ones are not.
+        let tmp = tempfile::tempdir().unwrap();
+        e.ctx.ref_mounts.write().unwrap().extend([
+            (tmp.path().to_path_buf(), "/refs/re/files".to_string()),
+            (
+                PathBuf::from("/no/such/folder"),
+                "/refs/gone/files".to_string(),
+            ),
+        ]);
+        let m = e.mount_expr();
+        assert!(
+            m.contains(&format!(
+                "{:?}, \"mountPoint\": \"/refs/re/files\", \"writable\": false",
+                tmp.path().to_string_lossy()
+            )),
+            "{m}"
+        );
+        assert!(!m.contains("/refs/gone"), "{m}");
     }
 
     #[test]
@@ -850,6 +881,7 @@ mod tests {
                     inputs_dir: tmp.path().join(ws).join("inputs"),
                     env_dir: tmp.path().join(ws).join("envs").join(env),
                     cache_dir: tmp.path().join("cache"),
+                    ref_mounts: Default::default(),
                 },
             )
         };
@@ -919,6 +951,7 @@ mod tests {
                 inputs_dir: tmp.path().join("inputs"),
                 env_dir: tmp.path().join("envs/x"),
                 cache_dir: PathBuf::from(format!("/tmp/{}", "c".repeat(40))),
+                ref_mounts: Default::default(),
             },
         );
         let err = e
@@ -1012,6 +1045,7 @@ mod tests {
                     inputs_dir: root.join(&ws).join("inputs"),
                     env_dir: root.join(&ws).join("envs/forensics"),
                     cache_dir: root.join("cache"),
+                    ref_mounts: Default::default(),
                 },
             )
         };

@@ -752,6 +752,9 @@ async fn invoke(
                                 .unwrap_or_else(|| id.clone());
                             prompt.push_str(&format!("[Message from {name}]\n{text}"))
                         }
+                        Sender::Workspace { name, answer, .. } => {
+                            prompt.push_str(&crate::refs::render_message(name, *answer, text))
+                        }
                     }
                     prompt.push_str("\n\n");
                 }

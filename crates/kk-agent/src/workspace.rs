@@ -73,6 +73,10 @@ pub struct Workspace {
     envs: tokio::sync::Mutex<HashMap<String, Arc<dyn Environment>>>,
     runs: Mutex<HashMap<String, RunCtl>>,
     approvals: Mutex<HashMap<String, PendingApproval>>,
+    /// Referenced workspaces that the agent can use now (see `refs`).
+    pub(crate) linked: RwLock<Vec<crate::refs::Linked>>,
+    /// Their folders, mounted read-only in this workspace's VMs.
+    pub(crate) ref_mounts: kk_env::RefMounts,
 }
 
 impl Workspace {
@@ -85,6 +89,8 @@ impl Workspace {
             envs: Default::default(),
             runs: Default::default(),
             approvals: Default::default(),
+            linked: Default::default(),
+            ref_mounts: Default::default(),
         })
     }
 
@@ -805,6 +811,7 @@ impl Workspace {
             inputs_dir: self.dir.inputs_dir(),
             env_dir: self.dir.envs_dir().join(name),
             cache_dir: self.rt.home.cache.clone(),
+            ref_mounts: self.ref_mounts.clone(),
         };
         let e = kk_env::build(recipe, ctx);
         envs.insert(name.to_string(), e.clone());

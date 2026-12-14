@@ -1,0 +1,147 @@
+//! Workspace references through the real HTTP API: who may read what, the
+//! workspace list, and the read-only `ref:` root of the file explorer.
+
+mod common;
+use common::*;
+use reqwest::StatusCode;
+use serde_json::{json, Value};
+
+async fn new_ws(api: &Api, who: &Who, name: &str, refs: Value) -> String {
+    let (s, v, _) = api
+        .post(
+            Some(who),
+            "/workspaces",
+            json!({"name": name, "template": "general", "references": refs}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    v["id"].as_str().unwrap().to_string()
+}
+
+fn find<'a>(list: &'a Value, id: &str) -> &'a Value {
+    list["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == id)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn references_are_checked_listed_and_read_only() {
+    let (_d, api, rt) = start().await;
+    let (_, _, root) = api
+        .post(
+            None,
+            "/setup",
+            json!({"code": "123456", "password": "root-password"}),
+        )
+        .await;
+    let root = root.unwrap();
+    let research = new_ws(&api, &root, "RE research", json!([])).await;
+    let r = rt.workspace(&research).await.unwrap();
+    std::fs::create_dir_all(r.files_dir().join("notes")).unwrap();
+    std::fs::write(r.files_dir().join("notes/findings.md"), "offset 0x40").unwrap();
+
+    // A reference at creation; the name comes from the workspace name.
+    let dev = new_ws(
+        &api,
+        &root,
+        "Dev",
+        json!([{"workspace": research, "role": "the RE researcher"}]),
+    )
+    .await;
+    let (_, list) = api.get(&root, "/workspaces").await;
+    let d = find(&list, &dev);
+    assert_eq!(d["references"][0]["name"], "re-research");
+    assert_eq!(d["references"][0]["title"], "RE research");
+    assert_eq!(d["references"][0]["available"], true);
+    assert_eq!(find(&list, &research)["read_by"][0]["name"], "Dev");
+
+    // The explorer reads the other workspace's files, but cannot change them.
+    let (s, v) = api
+        .get(
+            &root,
+            &format!("/workspaces/{dev}/files?root=ref:re-research&path=notes"),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["entries"][0]["name"], "findings.md");
+    let (s, _, _) = api
+        .post(
+            Some(&root),
+            &format!("/workspaces/{dev}/files/op"),
+            json!({"root": "ref:re-research", "op": "delete", "path": "notes/findings.md"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert!(r.files_dir().join("notes/findings.md").exists());
+
+    // Bad lists are refused.
+    for (body, want) in [
+        (json!([{"workspace": dev}]), StatusCode::BAD_REQUEST),
+        (json!([{"workspace": "no-such-id"}]), StatusCode::NOT_FOUND),
+        (
+            json!([{"workspace": research, "name": "Bad Name"}]),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let (s, v) = api
+            .put(
+                &root,
+                &format!("/workspaces/{dev}/references"),
+                json!({"references": body}),
+            )
+            .await;
+        assert_eq!(s, want, "{v}");
+    }
+
+    // A member cannot read the admin's workspace, but can read their own.
+    let (s, _, _) = api
+        .post(
+            Some(&root),
+            "/users",
+            json!({"name": "bob", "role": "member", "password": "bob-password"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, bob) = api.login("bob", "bob-password").await;
+    let bob = bob.unwrap();
+    let mine = new_ws(&api, &bob, "Bob notes", json!([])).await;
+    let bobs = new_ws(
+        &api,
+        &bob,
+        "Bob dev",
+        json!([{"workspace": mine, "name": "notes"}]),
+    )
+    .await;
+    let (s, _) = api
+        .put(
+            &bob,
+            &format!("/workspaces/{bobs}/references"),
+            json!({"references": [{"workspace": research}]}),
+        )
+        .await;
+    assert_eq!(
+        s,
+        StatusCode::NOT_FOUND,
+        "bob cannot see the admin's workspace"
+    );
+
+    // Removing the reference removes the access.
+    let (s, _) = api
+        .put(
+            &root,
+            &format!("/workspaces/{dev}/references"),
+            json!({"references": []}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = api
+        .get(
+            &root,
+            &format!("/workspaces/{dev}/files?root=ref:re-research&path="),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}

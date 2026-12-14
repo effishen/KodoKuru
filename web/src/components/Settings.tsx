@@ -3,6 +3,7 @@ import { api, live } from "../api";
 import { VmCheck } from "./VmCheck";
 import { Close, Download } from "./Icons";
 import { confirmDialog } from "./Dialog";
+import { WorkspaceReferences } from "./References";
 import {
   Engines,
   engineList,
@@ -20,6 +21,7 @@ import type {
   SkillReport,
   User,
   WorkspaceSettings,
+  WorkspaceSummary,
 } from "../types";
 
 type Tab =
@@ -834,11 +836,13 @@ export function WorkspaceSettingsDialog({
   wsId,
   name,
   isAdmin,
+  workspaces,
   onClose,
 }: {
   wsId: string;
   name: string;
   isAdmin: boolean;
+  workspaces: WorkspaceSummary[];
   onClose: () => void;
 }) {
   useEffect(() => {
@@ -863,6 +867,7 @@ export function WorkspaceSettingsDialog({
             <Close />
           </button>
         </div>
+        <WorkspaceReferences wsId={wsId} workspaces={workspaces} />
         <WorkspaceSettingsView wsId={wsId} isAdmin={isAdmin} />
       </div>
     </div>

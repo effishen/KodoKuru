@@ -10,6 +10,7 @@ pub mod context;
 pub mod evals;
 pub mod mcp;
 pub mod prompt;
+pub mod refs;
 pub mod runtime;
 pub mod skills;
 pub mod timing;

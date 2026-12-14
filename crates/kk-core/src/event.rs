@@ -15,6 +15,15 @@ pub enum Sender {
     },
     /// KodoKuru itself (nudges, completion checks, interruption notices).
     Harness,
+    /// The agent of another workspace: a question to this workspace, or
+    /// the answer to a question that this workspace asked.
+    Workspace {
+        id: String,
+        name: String,
+        /// An answer to this workspace's question (else: a question).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        answer: bool,
+    },
 }
 
 impl Sender {

@@ -184,8 +184,20 @@ async fn run_inner(ws: &Arc<Workspace>, agent_id: &str, ctl: &RunCtl) -> Result<
                 );
             }
         }
+        // What is new in the referenced workspaces (no LLM call).
+        if let Some(text) = crate::refs::notice(ws).await {
+            harness(ws, agent_id, &text)?;
+        }
         run_turns(ws, &agent, ctl, Mode::Main { inputs_after }).await?;
         time_summary(ws, agent_id, inputs_after);
+        // Answers to questions from other workspaces go back to them.
+        if let Err(e) = crate::refs::deliver_answers(ws, agent_id).await {
+            ws.notice(
+                Some(agent_id),
+                "warn",
+                format!("Could not send the answer to the workspace that asked: {e:#}"),
+            );
+        }
         ws.set_run_state(agent_id, RunState::Idle);
         if !ws.finish_or_continue(agent_id, ctl) {
             return Ok(());
@@ -321,6 +333,7 @@ async fn prepare(
         profile: profile_text,
         extra: &settings.prompt_extra,
         engine_append: &engine.prompt_append,
+        refs: crate::refs::prompt_section(ws),
         ledger: &ws.store().ledger().unwrap_or_default(),
     });
     let specs = if text_mode {
@@ -1410,12 +1423,18 @@ pub(crate) async fn execute_tool(
             Err(_) => return exit(Exit::Cancelled),
         }
     }
+    let source = crate::refs::source_of(ws, &call.name, &args);
     let fut = tool.run(ctx, args);
     let r = tokio::select! {
         r = fut => r,
         _ = ctx.cancel.cancelled() => return exit(Exit::Cancelled),
     };
     let limit = ws.settings().tool_output_limit.max(2000) as usize;
+    // A result from a referenced workspace: say so, and remove vault values.
+    let r = match (r, source) {
+        (Ok(out), Some(l)) => Ok(format!("{l}\n{}", ws.scrub(&out).await)),
+        (r, _) => r,
+    };
     Ok(match r {
         Ok(out) => (cap(ctx, &format!("{preface}{out}"), limit), false),
         Err(e) => (cap(ctx, &format!("{preface}Error: {e:#}"), limit), true),

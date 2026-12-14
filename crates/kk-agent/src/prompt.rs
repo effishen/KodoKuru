@@ -120,6 +120,8 @@ pub struct PromptInput<'a> {
     /// The engineering ledger (main agent: active entries are summarised).
     pub ledger: &'a [kk_core::LedgerItem],
     pub engine_append: &'a str,
+    /// The section about referenced workspaces (see `refs`).
+    pub refs: String,
 }
 
 pub fn system_prompt(p: &PromptInput) -> String {
@@ -128,6 +130,7 @@ pub fn system_prompt(p: &PromptInput) -> String {
     s.push('\n');
     s.push_str(CONVENTIONS);
     s.push_str(&setting_rules(&p.manifest.settings));
+    s.push_str(&p.refs);
     s.push('\n');
     s.push_str(if p.agent.is_main() { MAIN } else { HELPER });
     s.push_str(&format!(

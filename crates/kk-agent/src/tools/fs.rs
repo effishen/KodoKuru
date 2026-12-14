@@ -124,31 +124,71 @@ impl Tool for AttachFile {
     }
 }
 
-/// Read-only roots: `/inputs` (the user's material) and `/outputs` (full
-/// tool output that was too long for the context).
-fn readonly_root<'a>(
-    ctx: &ToolCtx,
-    p: &'a str,
-) -> Option<(&'static str, std::path::PathBuf, &'a str)> {
+/// Read-only roots: `/inputs` (the user's material), `/outputs` (full
+/// tool output that was too long for the context), and the folders of the
+/// referenced workspaces (`/refs/<name>/files`, `.../inputs`, `.../outputs`).
+fn roots(ctx: &ToolCtx) -> Vec<(String, std::path::PathBuf)> {
+    let mut v = vec![
+        ("/inputs".to_string(), ctx.ws.inputs_dir()),
+        ("/outputs".to_string(), ctx.ws.outputs_dir()),
+    ];
+    for l in ctx.ws.linked() {
+        v.extend(l.roots());
+    }
+    v
+}
+
+fn readonly_root<'a>(ctx: &ToolCtx, p: &'a str) -> Option<(String, std::path::PathBuf, &'a str)> {
     let p = p.trim();
-    for (name, dir) in [
-        ("/inputs", ctx.ws.inputs_dir()),
-        ("/outputs", ctx.ws.outputs_dir()),
-    ] {
+    for (name, dir) in roots(ctx) {
         if p == name || p == format!("{name}/") {
             return Some((name, dir, ""));
         }
-        if let Some(r) = p.strip_prefix(name).and_then(|r| r.strip_prefix('/')) {
+        if let Some(r) = p
+            .strip_prefix(name.as_str())
+            .and_then(|r| r.strip_prefix('/'))
+        {
             return Some((name, dir, r));
         }
     }
     None
 }
 
+/// `/refs` and `/refs/<name>`: the folders that a reference has.
+fn refs_listing(ctx: &ToolCtx, p: &str) -> Option<String> {
+    let p = p.trim().trim_end_matches('/');
+    let linked = ctx.ws.linked();
+    if p == "/refs" {
+        if linked.is_empty() {
+            return Some("This workspace has no referenced workspaces.".into());
+        }
+        return Some(
+            linked
+                .iter()
+                .map(|l| format!("/refs/{}/ (files/, inputs/, outputs/)", l.r.name))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    }
+    let name = p.strip_prefix("/refs/")?;
+    linked
+        .iter()
+        .find(|l| l.r.name == name)
+        .map(|l| {
+            format!(
+                "/refs/{n}/files/ (its workspace files)\n/refs/{n}/inputs/ (its attachments)\n/refs/{n}/outputs/ (full output of its long commands)",
+                n = l.r.name
+            )
+        })
+}
+
 /// A path the agent may change: inside the workspace files only.
 fn resolve(ctx: &ToolCtx, p: &str) -> Result<std::path::PathBuf> {
     if let Some((name, _, _)) = readonly_root(ctx, p) {
         bail!("{name} is read-only; write your results under the workspace files instead");
+    }
+    if p.trim().starts_with("/refs") {
+        bail!("{p} is in a referenced workspace, which is read-only; write your results under the workspace files instead");
     }
     kk_store::resolve_in(&ctx.ws.files_dir(), p)
 }
@@ -164,10 +204,7 @@ fn resolve_read(ctx: &ToolCtx, p: &str) -> Result<std::path::PathBuf> {
 /// Path as the agent should write it back: relative for files, `/inputs/…`
 /// or `/outputs/…` for the read-only roots.
 fn display(ctx: &ToolCtx, p: &std::path::Path) -> String {
-    for (name, dir) in [
-        ("/inputs", ctx.ws.inputs_dir()),
-        ("/outputs", ctx.ws.outputs_dir()),
-    ] {
+    for (name, dir) in roots(ctx) {
         let dir = dir.canonicalize().unwrap_or(dir);
         if let Ok(r) = p.strip_prefix(&dir) {
             return format!("{name}/{}", r.to_string_lossy())
@@ -223,6 +260,9 @@ impl Tool for ListFiles {
     async fn run(&self, ctx: &ToolCtx, a: Value) -> Result<String> {
         let path = opt_s(&a, "path").unwrap_or(".");
         let depth = opt_u(&a, "depth").unwrap_or(3).clamp(1, 8) as usize;
+        if let Some(l) = refs_listing(ctx, path) {
+            return Ok(l);
+        }
         let root = resolve_read(ctx, path)?;
         if !root.is_dir() {
             bail!("{path:?} is not a folder");
