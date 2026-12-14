@@ -145,3 +145,62 @@ async fn references_are_checked_listed_and_read_only() {
         .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn deleting_a_workspace_needs_its_name_and_removes_everything() {
+    let (_d, api, rt) = start().await;
+    let (_, _, root) = api
+        .post(
+            None,
+            "/setup",
+            json!({"code": "123456", "password": "root-password"}),
+        )
+        .await;
+    let root = root.unwrap();
+    let old = new_ws(&api, &root, "Old research", json!([])).await;
+    let reader = new_ws(&api, &root, "Reader", json!([{"workspace": old}])).await;
+    let folder = rt.workspace(&old).await.unwrap().root().to_path_buf();
+    assert!(folder.exists());
+
+    // The wrong name: nothing happens.
+    let s = api
+        .delete(&root, &format!("/workspaces/{old}?confirm=Old"))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(folder.exists());
+
+    // A member cannot delete the admin's workspace (cannot even see it).
+    let (_, _, _) = api
+        .post(
+            Some(&root),
+            "/users",
+            json!({"name": "bob", "role": "member", "password": "bob-password"}),
+        )
+        .await;
+    let (_, bob) = api.login("bob", "bob-password").await;
+    let s = api
+        .delete(
+            &bob.unwrap(),
+            &format!("/workspaces/{old}?confirm=Old%20research"),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let s = api
+        .delete(&root, &format!("/workspaces/{old}?confirm=Old%20research"))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(!folder.exists(), "the folder is gone");
+    assert!(rt.workspace(&old).await.is_none());
+    let (_, list) = api.get(&root, "/workspaces").await;
+    assert!(list["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|w| w["id"] != old));
+    assert_eq!(
+        find(&list, &reader)["references"],
+        json!([]),
+        "readers stop reading it"
+    );
+}

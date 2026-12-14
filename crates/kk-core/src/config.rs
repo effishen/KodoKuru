@@ -724,7 +724,7 @@ impl Default for WorkspaceSettings {
 
 impl WorkspaceSettings {
     pub fn engine_allowed(&self, e: &EngineConfig) -> bool {
-        (self.allowed_engines.is_empty() || self.allowed_engines.iter().any(|id| *id == e.id))
+        (self.allowed_engines.is_empty() || self.allowed_engines.contains(&e.id))
             && (!self.confined || e.shared)
     }
 }

@@ -678,6 +678,31 @@ impl Runtime {
         Ok(())
     }
 
+    /// Delete a workspace for good: its agent stops, its VMs and their
+    /// disks are deleted, then its folder. Other workspaces stop reading it.
+    pub async fn delete_workspace(&self, id: &str) -> Result<()> {
+        let w = self.workspace(id).await.context("no such workspace")?;
+        w.erase().await?;
+        self.workspaces.write().await.remove(id);
+        for other in self.workspaces().await {
+            if other
+                .manifest()
+                .references
+                .iter()
+                .any(|r| r.workspace == id)
+            {
+                other.update_manifest(|m| m.references.retain(|r| r.workspace != id))?;
+                other.refresh_refs().await;
+            }
+        }
+        let root = w.root().to_path_buf();
+        drop(w);
+        std::fs::remove_dir_all(&root)
+            .with_context(|| format!("remove the folder {}", root.display()))?;
+        self.publish(None, Live::WorkspacesChanged);
+        Ok(())
+    }
+
     pub async fn workspaces(&self) -> Vec<Arc<Workspace>> {
         let mut v: Vec<_> = self.workspaces.read().await.values().cloned().collect();
         v.sort_by_key(|w| std::cmp::Reverse(w.created_at()));

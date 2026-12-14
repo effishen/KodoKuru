@@ -2788,7 +2788,7 @@ a.icon-btn {
   position: relative;
 }
 .ws-row .ws-item {
-  padding-right: 34px;
+  padding-right: 56px;
 }
 .ws-more {
   position: absolute;
@@ -3272,4 +3272,151 @@ a.btn {
 }
 .refs-new p {
   margin: 2px 0 8px;
+}
+
+/* Sidebar: drag to reorder, hide and show groups */
+.drag-handle {
+  border: none;
+  background: none;
+  color: var(--muted);
+  padding: 4px 3px;
+  border-radius: 6px;
+  cursor: grab;
+  touch-action: none;
+  display: inline-flex;
+  align-items: center;
+  opacity: 0;
+}
+.drag-handle:hover {
+  background: var(--border);
+}
+.drag-handle:active {
+  cursor: grabbing;
+}
+.drag-handle:focus-visible,
+.ws-row:hover .drag-handle,
+.ws-row.menu-open .drag-handle,
+.group-head:hover .drag-handle,
+.dragging .drag-handle {
+  opacity: 1;
+}
+@media (hover: none) {
+  .drag-handle {
+    opacity: 0.6;
+  }
+}
+.ws-row .drag-handle {
+  position: absolute;
+  right: 32px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.drag-item.dragging .ws-row,
+.ws-group.dragging {
+  background: var(--card);
+  border-radius: 8px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+  position: relative;
+  z-index: 2;
+}
+.group-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 4px 4px 4px;
+}
+.group-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: none;
+  padding: 2px 4px;
+  border-radius: 6px;
+  font: inherit;
+  color: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.group-toggle:hover {
+  background: var(--border);
+}
+.group-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-count {
+  font-weight: 500;
+  background: var(--border);
+  border-radius: 8px;
+  padding: 0 6px;
+  letter-spacing: 0;
+}
+
+/* Workspace settings: tabs and explained fields */
+.ws-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.ws-settings-body .form > label,
+.ws-settings-body .form > .field-group {
+  margin-bottom: 14px;
+}
+.field-group > span:first-child {
+  display: block;
+  font-weight: 500;
+  margin-bottom: 4px;
+}
+.checks-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+}
+.checks-inline label.check {
+  margin: 2px 0;
+}
+.ws-save {
+  position: sticky;
+  /* Cover the dialog's bottom padding too, so nothing shows under it. */
+  bottom: -22px;
+  background: var(--bg);
+  padding: 10px 0 22px;
+  margin: 6px 0 -22px;
+  border-top: 1px solid var(--border);
+  z-index: 1;
+}
+.dialog-confirm {
+  margin-top: 12px;
+}
+
+.eval-editor {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin: 12px 0;
+  background: var(--card);
+}
+.eval-editor h3 {
+  margin: 0 0 4px;
+}
+.eval-editor .row-actions .grow {
+  flex: 1;
+}
+textarea.code-edit {
+  width: 100%;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.45;
+  tab-size: 2;
+}
+textarea.code-edit {
+  white-space: pre;
+  overflow-wrap: normal;
+  overflow-x: auto;
 }

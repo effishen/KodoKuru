@@ -72,6 +72,15 @@ pub fn templates() -> Vec<Template> {
         .collect()
 }
 
+/// The TOML text of a built-in eval case, by its id.
+pub fn eval_text(id: &str) -> Option<&'static str> {
+    EVALS.iter().map(|(_, src)| *src).find(|src| {
+        toml::from_str::<EvalCase>(src)
+            .map(|e| e.id == id)
+            .unwrap_or(false)
+    })
+}
+
 pub fn evals() -> Vec<EvalCase> {
     EVALS
         .iter()

@@ -367,7 +367,7 @@ Only a `pass` from a reviewer shows as **Verified**. All other results show as w
 - a stuck agent: when the same tool calls give the same results 3 rounds in a row, the agent gets a warning. At 6 rounds, the run is *paused*. This applies with or without a step limit;
 - `max_parallel_helpers` (3), also limited by the `max_concurrent` of the engine;
 - `max_continuations` (3), `max_self_checks` (2), `max_reviews` (2), `checklist_reminders` (1);
-- `control_max_tokens`: the output budget for self-checks and summaries. By default, it is the full output budget of the engine with the sampling settings of the engine. Thus reasoning models have space to think.
+- `control_max_tokens` and `compaction.summary_max_tokens`: the output budgets for self-checks and for summaries. By default, each is the full output budget of the engine, with the sampling settings of the engine. Thus reasoning models have space to think. These two are not in the UI, because the default is correct and the output limit of the engine already controls them. Set them in `workspace.toml` if necessary.
 
 Each limit that stops a run tells which limit it is.
 
@@ -443,7 +443,7 @@ The UI shows the transcript of each helper below its `delegate` call.
   - `command`: run a command in the VM of the case and check its exit code or output;
   - `judge`: the engine grades the result against a rubric.
 
-Built-in cases are in the binary. User cases are in `home/evals/` or in the `evals/` folder of a skill.
+Built-in cases are in the binary. User cases are in `home/evals/` or in the `evals/` folder of a skill. Settings → Evals can add, edit and delete cases as TOML. KodoKuru checks the text before it saves it. When you edit a built-in case, KodoKuru saves your version in `home/evals/`, and your version replaces the built-in case. *Reset to built-in* deletes your version.
 
 A suite runs each case many times (agents are not deterministic) in temporary workspaces under `home/evals/runs/`, with automatic approvals. It can override the engine, the verification mode or a skill. **VM cases** get a disposable VM before the run, and KodoKuru destroys the VM after the run. On a machine that did not pass the VM check, KodoKuru reports these cases as *skipped*, not as failed. The built-in VM cases repair a failing Python test suite and build a C program.
 
@@ -652,6 +652,19 @@ UI conventions (all screens follow them):
 - **The chat box.** The message box has Send (and Stop while the agent runs). The row below it has **+** (attach) on the left. On the right, it has quick selectors for this workspace: the **engine** of the agent (shown by the model name), the **thinking** level and the working mode (**Auto** or **Plan first**). Each selector opens a menu with a check mark on the current selection. A change saves the workspace settings and applies from the next model call. If an agent has its own engine, the engine selector shows it, but you cannot change it there.
 - **No browser pop-ups.** Questions and confirmations use the dialog of the app (`confirmDialog` in `components/Dialog.tsx`), never `alert`, `confirm` or `prompt`. Destructive actions have a red button and tell what you lose. Escape or a click outside the dialog cancels it.
 - **Writing style.** Text in KodoKuru (documents, UI text, commit messages and pull requests) uses ASD-STE100 Simplified Technical English where possible.
+- **Each setting tells what it does.** A short text under each setting, and the same text as a tooltip. A setting that depends on another shows only when it applies (for example, the reviewer engine shows only with the independent reviewer).
+
+**Workspace settings** (right-click a workspace in the sidebar, or its ⋯ menu) have six tabs:
+- *Agent*: the way of working, the working style, the writing style, the time-taken summary and extra instructions.
+- *Engines*: the agent engine, the thinking level, the helper engine, the number of helpers at the same time, and the time to wait for an offline engine.
+- *Checks*: the checklist rule and its reminders, and the check before a reply counts as done (with its settings).
+- *Permissions*: the owner, "run commands only in VMs", the approvals, and the engines that the agent can use.
+- *Other workspaces*: the references (see *Workspace references*).
+- *Advanced*: the step limit, continuations, the size of tool results, compaction, checkpoints, the default VM and the capture of requests for debugging.
+
+**Sidebar.** Each workspace and each group of workspaces has a drag handle (on the right; it shows when the pointer is on the row, and always on touch screens). The arrow keys on a handle also move it. A click on a group name hides or shows its workspaces; a hidden group shows its number of workspaces. KodoKuru keeps the order and the hidden groups for each user on the server (`home/ui/<user>.json`). Thus they are the same on all devices. A new workspace shows at the top of its group.
+
+**Delete a workspace.** The ⋯ menu of a workspace has *Delete workspace…*. You must type the name of the workspace. The server checks the name too. KodoKuru stops the agent, deletes the VMs with their disks, and then deletes the folder. If it cannot delete a VM, it deletes nothing. Workspaces that read the deleted workspace stop reading it.
 
 **Attachments from the agent.** `attach_file` (main agent only) shows a file or folder from the workspace files as a card in the conversation. The card shows the name, path, size, an optional caption and, for pictures, a preview. It has **Open** (opens the file window at that file) and **Download** (a folder downloads as .zip). The card points to the current file, not to a copy. The system prompt tells agents to attach the results that the user asked for before the final report, but not temporary files.
 

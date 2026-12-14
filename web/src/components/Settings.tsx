@@ -606,6 +606,131 @@ function reportStats(rep: EvalReport) {
   };
 }
 
+const NEW_EVAL = `id = "my-case"
+description = "What this case tests, in one sentence."
+# The template of the temporary workspace: general, software-dev,
+# reverse-engineering or game-master.
+template = "general"
+# The message that the agent gets.
+prompt = "Write a Python script hello.py that prints Hello."
+# How many times KodoKuru runs the case.
+runs = 2
+
+# Files in the workspace before the run (path = content).
+[files]
+"README.md" = "A small project."
+
+# The checks. All must pass.
+[[checks]]
+kind = "file_contains"
+path = "hello.py"
+pattern = "print"
+
+[[checks]]
+kind = "reply_contains"
+pattern = "(?i)hello"
+`;
+
+/** Edit one eval case as TOML. */
+function EvalEditor({
+  id,
+  onClose,
+}: {
+  id: string;
+  onClose: (changed: boolean) => void;
+}) {
+  const isNew = id === "";
+  const [text, setText] = useState(isNew ? NEW_EVAL : "");
+  const [orig, setOrig] = useState(isNew ? "" : (null as string | null));
+  const [source, setSource] = useState(isNew ? "new" : "");
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    if (isNew) return;
+    api
+      .get<{ toml: string; source: string }>(`/evals/${encodeURIComponent(id)}`)
+      .then((r) => (setText(r.toml), setOrig(r.toml), setSource(r.source)))
+      .catch((e) => setErr(e.message));
+  }, [id, isNew]);
+  const idInText = /^\s*id\s*=\s*"([^"]*)"/m.exec(text)?.[1] ?? "";
+  const save = async () => {
+    setErr(null);
+    if (!idInText) return setErr('The text needs a line like: id = "my-case"');
+    if (!isNew && idInText !== id)
+      return setErr(
+        `The id must stay "${id}". To make a copy with another id, use New case.`,
+      );
+    try {
+      await api.put(`/evals/${encodeURIComponent(idInText)}`, { toml: text });
+      onClose(true);
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  };
+  const remove = async () => {
+    const builtin = source === "override";
+    const ok = await confirmDialog({
+      title: builtin ? `Reset "${id}"?` : `Delete "${id}"?`,
+      message: builtin
+        ? "KodoKuru deletes your version, and uses the built-in case again."
+        : "KodoKuru deletes this case. Its earlier results stay.",
+      ok: builtin ? "Reset" : "Delete",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.del(`/evals/${encodeURIComponent(id)}`);
+      onClose(true);
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  };
+  return (
+    <div className="eval-editor">
+      <h3>{isNew ? "New eval case" : `Edit ${id}`}</h3>
+      <p className="muted small">
+        {source === "builtin" &&
+          "This is a built-in case. When you save, KodoKuru keeps your version in the home folder (evals/), and uses it in place of the built-in case. "}
+        {source === "override" &&
+          "This is your version of a built-in case. Reset to built-in deletes your version. "}
+        The format is TOML. Check kinds: <code>file_exists</code>,{" "}
+        <code>file_absent</code>, <code>file_contains</code>,{" "}
+        <code>file_not_contains</code>, <code>file_equals</code> (path, and
+        pattern or content); <code>reply_contains</code>,{" "}
+        <code>reply_not_contains</code> (pattern); <code>state_matches</code>{" "}
+        (game state); <code>command</code> (runs in the case's VM, set with{" "}
+        <code>[vm]</code>); <code>judge</code> (a model grades the result with a
+        rubric). Patterns are regular expressions.
+      </p>
+      {orig === null && !err ? (
+        <p className="muted small">Loading…</p>
+      ) : (
+        <textarea
+          className="code-edit"
+          spellCheck={false}
+          rows={18}
+          value={text}
+          onChange={(e) => (setText(e.target.value), setErr(null))}
+        />
+      )}
+      {err && <div className="error">{err}</div>}
+      <div className="row-actions">
+        <button className="btn primary" disabled={text === orig} onClick={save}>
+          Save
+        </button>
+        <button className="btn ghost" onClick={() => onClose(false)}>
+          Cancel
+        </button>
+        <span className="grow" />
+        {(source === "library" || source === "override") && (
+          <button className="btn ghost danger" onClick={remove}>
+            {source === "override" ? "Reset to built-in" : "Delete"}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function Evals({ health }: { health: EngineHealth[] }) {
   const [cases, setCases] = useState<{ case: EvalCase; source: string }[]>([]);
   const [reports, setReports] = useState<EvalReport[]>([]);
@@ -617,6 +742,8 @@ function Evals({ health }: { health: EngineHealth[] }) {
   const [label, setLabel] = useState("");
   const [open, setOpen] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  /** The case in the editor: an id, or "" for a new case. */
+  const [editing, setEditing] = useState<string | null>(null);
   const load = () =>
     api
       .get<{
@@ -663,13 +790,23 @@ function Evals({ health }: { health: EngineHealth[] }) {
   return (
     <div>
       <p className="muted">
-        Evals run small end-to-end tasks in throwaway workspaces and check the
-        results, several times each because agents aren't deterministic. Use
-        them to see whether a change — a different engine, verification mode, or
-        an edited skill — actually helps on your hardware. Add your own as TOML
-        files in the home folder's <code>evals/</code> or a skill's{" "}
-        <code>evals/</code> folder.
+        An eval is a small task from start to end. KodoKuru runs it in a
+        temporary workspace and checks the result. It runs each case several
+        times, because agents do not always do the same thing. Use evals to see
+        if a change helps on your hardware: a different engine, a different
+        check mode or an edited skill.
       </p>
+      <div className="row-actions">
+        <button className="btn" onClick={() => setEditing("")}>
+          New case
+        </button>
+      </div>
+      {editing !== null && (
+        <EvalEditor
+          id={editing}
+          onClose={(changed) => (setEditing(null), changed && load())}
+        />
+      )}
       <table className="health evals">
         <tbody>
           {cases.map(({ case: c, source }) => (
@@ -689,6 +826,14 @@ function Evals({ health }: { health: EngineHealth[] }) {
               <td className="small">{c.skill ?? ""}</td>
               <td className="small">
                 {c.checks.length} checks · {c.runs} runs
+              </td>
+              <td>
+                <button
+                  className="btn small ghost"
+                  onClick={() => setEditing(c.id)}
+                >
+                  Edit
+                </button>
               </td>
             </tr>
           ))}
@@ -867,21 +1012,87 @@ export function WorkspaceSettingsDialog({
             <Close />
           </button>
         </div>
-        <WorkspaceReferences wsId={wsId} workspaces={workspaces} />
-        <WorkspaceSettingsView wsId={wsId} isAdmin={isAdmin} />
+        <WorkspaceSettingsView
+          wsId={wsId}
+          isAdmin={isAdmin}
+          workspaces={workspaces}
+        />
       </div>
     </div>
+  );
+}
+
+type WsTab =
+  "agent" | "engines" | "checks" | "permissions" | "refs" | "advanced";
+const WS_TABS: [WsTab, string][] = [
+  ["agent", "Agent"],
+  ["engines", "Engines"],
+  ["checks", "Checks"],
+  ["permissions", "Permissions"],
+  ["refs", "Other workspaces"],
+  ["advanced", "Advanced"],
+];
+
+/** One setting: its name, the control, and what it does (also a tooltip). */
+function Field({
+  label,
+  hint,
+  children,
+}: {
+  label: React.ReactNode;
+  hint: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <label title={typeof hint === "string" ? hint : undefined}>
+      {label}
+      {children}
+      <span className="muted small block">{hint}</span>
+    </label>
+  );
+}
+
+function Check({
+  label,
+  hint,
+  checked,
+  onChange,
+}: {
+  label: React.ReactNode;
+  hint: React.ReactNode;
+  checked: boolean;
+  onChange: (v: boolean) => void;
+}) {
+  return (
+    <label
+      className="check top"
+      title={typeof hint === "string" ? hint : undefined}
+    >
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      <span>
+        {label}
+        <span className="muted small block">{hint}</span>
+      </span>
+    </label>
   );
 }
 
 function WorkspaceSettingsView({
   wsId,
   isAdmin,
+  workspaces,
 }: {
   wsId: string;
   isAdmin: boolean;
+  workspaces: WorkspaceSummary[];
 }) {
+  const [tab, setTab] = useState<WsTab>("agent");
   const [s, setS] = useState<WorkspaceSettings | null>(null);
+  const [saved, setSaved] = useState("");
   const [root, setRoot] = useState("");
   const [confined, setConfined] = useState(false);
   const [owner, setOwner] = useState("");
@@ -889,17 +1100,22 @@ function WorkspaceSettingsView({
   const [msg, setMsg] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<PromptProfile[]>([]);
   const [engines, setEngines] = useState<EnginesInfo | null>(null);
+  const [vms, setVms] = useState<string[]>([]);
+  const [skills, setSkills] = useState<string[]>([]);
   useEffect(() => {
+    api.get<any>(`/workspaces/${wsId}`).then((r) => {
+      setS(r.manifest.settings);
+      setSaved(JSON.stringify(r.manifest.settings));
+      setRoot(r.root);
+      setConfined(!!r.confined);
+      setOwner(r.manifest.owner ?? "");
+      setVms((r.envs ?? []).map((e: any) => e.recipe.name));
+    });
     api
-      .get<any>(`/workspaces/${wsId}`)
-      .then(
-        (r) => (
-          setS(r.manifest.settings),
-          setRoot(r.root),
-          setConfined(!!r.confined),
-          setOwner(r.manifest.owner ?? "")
-        ),
-      );
+      .get<{ skills: { skill: { name: string } }[] }>(
+        `/workspaces/${wsId}/skills`,
+      )
+      .then((r) => setSkills(r.skills.map((x) => x.skill.name)));
     if (isAdmin)
       api.get<{ users: User[] }>("/users").then((r) => setUsers(r.users));
     api
@@ -908,428 +1124,543 @@ function WorkspaceSettingsView({
     api.get<EnginesInfo>("/engines").then(setEngines);
   }, [wsId, isAdmin]);
   if (!s) return null;
-  const set = (k: keyof WorkspaceSettings, v: any) => setS({ ...s, [k]: v });
+  const dirty = JSON.stringify(s) !== saved;
+  const set = (k: keyof WorkspaceSettings, v: any) => (
+    setS({ ...s, [k]: v }),
+    setMsg(null)
+  );
+  const num = (v: string, min = 0) => Math.max(min, Math.floor(+v || 0));
   const policy = (
     k: "command_policy" | "paid_engine_policy" | "skill_policy" | "env_policy",
     label: string,
+    hint: string,
   ) => (
-    <label>
-      {label}
+    <Field label={label} hint={hint}>
       <select value={s[k]} onChange={(e) => set(k, e.target.value)}>
-        <option value="auto">Automatic</option>
-        <option value="ask">Ask me</option>
+        <option value="ask">Ask me each time</option>
+        <option value="auto">Allow without asking</option>
       </select>
-    </label>
+    </Field>
   );
+  const chatEngines = engineList(engines).filter(
+    (e) => (e.kind ?? "chat") === "chat",
+  );
+  const save = () =>
+    api.put(`/workspaces/${wsId}/settings`, s).then(
+      () => (setSaved(JSON.stringify(s)), setMsg("Saved.")),
+      (e) => setMsg(e.message),
+    );
+
   return (
-    <div className="form">
-      {isAdmin && (
-        <label>
-          Owner
-          <select
-            value={owner}
-            onChange={(e) => {
-              const o = e.target.value;
-              api.put(`/workspaces/${wsId}/owner`, { owner: o }).then(
-                () => {
-                  setOwner(o);
-                  const u = users.find((x) => x.id === o);
-                  setConfined(u?.role === "member");
-                  setMsg(`Now ${u?.name ?? "someone else"}'s workspace.`);
-                },
-                (e) => setMsg(e.message),
-              );
-            }}
+    <div className="ws-settings-body">
+      <div className="seg ws-tabs" role="tablist">
+        {WS_TABS.map(([k, label]) => (
+          <button
+            key={k}
+            role="tab"
+            aria-selected={tab === k}
+            className={tab === k ? "on" : ""}
+            onClick={() => setTab(k)}
           >
-            {!users.some((u) => u.id === owner) && (
-              <option value={owner}>No owner (admins only)</option>
-            )}
-            {users.map((u) => (
-              <option key={u.id} value={u.id}>
-                {u.name} ({u.role})
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      {confined && (
-        <p className="note small">
-          {isAdmin
-            ? "This workspace belongs to a member, so it"
-            : "This workspace"}{" "}
-          runs commands only inside its own VMs, and can use only the engines an
-          admin has shared with members.
-        </p>
-      )}
-      <label>
-        Verification before a reply counts as done
-        <select
-          value={s.verification}
-          onChange={(e) => set("verification", e.target.value)}
-        >
-          <option value="off">Off</option>
-          <option value="self_check">
-            Self-check (the agent judges its own reply)
-          </option>
-          <option value="reviewer">
-            Independent reviewer (a fresh helper inspects the result)
-          </option>
-        </select>
-      </label>
-      <label>
-        Reviewer skill{" "}
-        <input
-          value={s.reviewer_skill}
-          onChange={(e) => set("reviewer_skill", e.target.value)}
-        />
-      </label>
-      <label>
-        Way of working
-        <select
-          value={s.approval_mode}
-          onChange={(e) => set("approval_mode", e.target.value)}
-        >
-          <option value="autonomous">
-            Autonomous: the agent works through requests on its own
-          </option>
-          <option value="plan_first">
-            Plan first: for each request it only investigates until you approve
-            its plan (enforced)
-          </option>
-        </select>
-      </label>
-      <label>
-        Prompt profile (working style; never changes permissions)
-        <select
-          value={s.prompt_profile}
-          onChange={(e) => set("prompt_profile", e.target.value)}
-        >
-          {profiles.map((p) => (
-            <option key={p.name} value={p.name}>
-              {p.name} — {p.description}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Extra instructions for this workspace
-        <textarea
-          rows={3}
-          value={s.prompt_extra ?? ""}
-          onChange={(e) => set("prompt_extra", e.target.value)}
-        />
-      </label>
-      {!confined && (
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={s.vm_only}
-            onChange={(e) => set("vm_only", e.target.checked)}
-          />{" "}
-          Run commands only inside this workspace's VMs
-        </label>
-      )}
-      {policy("env_policy", "Creating the VMs the agent proposes")}
-      {policy("command_policy", "Shell commands")}
-      {policy("skill_policy", "Agent saving new skills")}
-      {policy("paid_engine_policy", "Paid engines")}
-      <EngineSelect
-        label="Agent engine"
-        info={engines}
-        value={s.default_engine}
-        onChange={(v) => set("default_engine", v)}
-        emptyLabel={`Default engine (${defaultChat(engines) || "none"})`}
-      />
-      <EngineSelect
-        label="Helper engine: where delegated work runs. With Claude as the agent, pick a local engine so Claude orchestrates and your hardware does the delegated work."
-        info={engines}
-        value={s.helper_engine ?? ""}
-        onChange={(v) => set("helper_engine", v || null)}
-        emptyLabel="Same as the agent"
-      />
-      <EngineSelect
-        label="Reviewer engine: who checks finished work (a different model catches different mistakes)"
-        info={engines}
-        value={s.reviewer_engine ?? ""}
-        onChange={(v) => set("reviewer_engine", v || null)}
-        emptyLabel="Same as the agent"
-      />
-      <label>
-        Allowed engines (comma separated, empty = all)
-        <input
-          value={s.allowed_engines.join(", ")}
-          onChange={(e) =>
-            set(
-              "allowed_engines",
-              e.target.value
-                .split(",")
-                .map((x) => x.trim())
-                .filter(Boolean),
-            )
-          }
-        />
-      </label>
-      <label>
-        Default environment{" "}
-        <input
-          value={s.default_environment ?? ""}
-          onChange={(e) => set("default_environment", e.target.value || null)}
-        />
-      </label>
-      <label>
-        Helpers at once{" "}
-        <input
-          type="number"
-          min={1}
-          max={16}
-          value={s.max_parallel_helpers}
-          onChange={(e) => set("max_parallel_helpers", +e.target.value)}
-        />
-      </label>
-      <label>
-        Max tool steps per run{" "}
-        <input
-          type="number"
-          min={0}
-          placeholder="No limit"
-          value={s.max_steps_per_run || ""}
-          onChange={(e) =>
-            set(
-              "max_steps_per_run",
-              Math.max(0, Math.floor(+e.target.value || 0)),
-            )
-          }
-        />
-        <span className="muted small">
-          Empty or 0 means no limit. A run that repeats the same tool calls with
-          the same results pauses after 6 rounds.
-        </span>
-      </label>
-      <details className="budgets">
-        <summary>Orchestration budgets and limits</summary>
-        <label>
-          Continuations after a cut-off reply{" "}
-          <input
-            type="number"
-            min={0}
-            value={s.max_continuations}
-            onChange={(e) => set("max_continuations", +e.target.value)}
-          />
-        </label>
-        <label>
-          Self-checks per run{" "}
-          <input
-            type="number"
-            min={0}
-            value={s.max_self_checks}
-            onChange={(e) => set("max_self_checks", +e.target.value)}
-          />
-        </label>
-        <label>
-          Independent reviews per run{" "}
-          <input
-            type="number"
-            min={0}
-            value={s.max_reviews}
-            onChange={(e) => set("max_reviews", +e.target.value)}
-          />
-        </label>
-        <label>
-          Checklist reminders{" "}
-          <input
-            type="number"
-            min={0}
-            value={s.checklist_reminders}
-            onChange={(e) => set("checklist_reminders", +e.target.value)}
-          />
-        </label>
-        <label>
-          Output budget for self-checks and summaries (empty = the engine's full
-          output budget)
-          <input
-            type="number"
-            value={s.control_max_tokens ?? ""}
-            onChange={(e) =>
-              set("control_max_tokens", e.target.value ? +e.target.value : null)
-            }
-          />
-        </label>
-        <label>
-          Minutes to wait for an offline engine before pausing (0 = until it is
-          back)
-          <input
-            type="number"
-            min={0}
-            value={s.engine_wait_minutes}
-            onChange={(e) => set("engine_wait_minutes", +e.target.value)}
-          />
-        </label>
-        <label>
-          Largest tool result in the context, bytes (longer ones are saved whole
-          under /outputs)
-          <input
-            type="number"
-            min={2000}
-            value={s.tool_output_limit}
-            onChange={(e) => set("tool_output_limit", +e.target.value)}
-          />
-        </label>
-        <label>
-          Compact when the prompt reaches this share of the budget
-          <input
-            type="number"
-            step="0.05"
-            min={0.3}
-            max={1}
-            value={s.compaction.trigger}
-            onChange={(e) =>
-              set("compaction", { ...s.compaction, trigger: +e.target.value })
-            }
-          />
-        </label>
-        <label>
-          Share of the budget kept verbatim when compacting
-          <input
-            type="number"
-            step="0.05"
-            min={0.05}
-            max={0.8}
-            value={s.compaction.keep_recent}
-            onChange={(e) =>
-              set("compaction", {
-                ...s.compaction,
-                keep_recent: +e.target.value,
-              })
-            }
-          />
-        </label>
-        <label>
-          Summary output budget (empty = the engine's full output budget)
-          <input
-            type="number"
-            value={s.compaction.summary_max_tokens ?? ""}
-            onChange={(e) =>
-              set("compaction", {
-                ...s.compaction,
-                summary_max_tokens: e.target.value ? +e.target.value : null,
-              })
-            }
-          />
-        </label>
-      </details>
-      <label>
-        Thinking level
-        <select
-          value={s.thinking ?? ""}
-          onChange={(e) => set("thinking", e.target.value || null)}
-        >
-          <option value="">Each engine's own setting</option>
-          <option value="minimal">Minimal</option>
-          <option value="low">Low</option>
-          <option value="medium">Medium</option>
-          <option value="high">High</option>
-          <option value="xhigh">Extra high (Claude)</option>
-          <option value="max">Max (Claude)</option>
-        </select>
-        <span className="muted small">
-          Also in the chat box. Engines without a level take the nearest one
-          (Claude has no Minimal; others stop at High).
-        </span>
-      </label>
-      <label className="check top">
-        <input
-          type="checkbox"
-          checked={s.require_checklist ?? true}
-          onChange={(e) => set("require_checklist", e.target.checked)}
-        />
-        <span>
-          Require a checklist before changes
-          <span className="muted small block">
-            The agent must write its steps, and mark the step that it works on,
-            before it can change anything. Until then it can only investigate.
-          </span>
-        </span>
-      </label>
-      <label>
-        Writing style of the agent
-        <select
-          value={s.writing_style ?? "ste"}
-          onChange={(e) => set("writing_style", e.target.value)}
-        >
-          <option value="ste">ASD-STE100 Simplified Technical English</option>
-          <option value="plain">No style rule</option>
-        </select>
-      </label>
-      <label>
-        Time-taken summary under the agent's final reply
-        <select
-          value={s.time_summary ?? "long"}
-          onChange={(e) => set("time_summary", e.target.value)}
-        >
-          <option value="long">
-            Long runs only (2 min or more, a checklist, or many tool calls)
-          </option>
-          <option value="always">Every run</option>
-          <option value="off">Off</option>
-        </select>
-      </label>
-      <label className="check">
-        <input
-          type="checkbox"
-          checked={s.auto_checkpoints}
-          onChange={(e) => set("auto_checkpoints", e.target.checked)}
-        />{" "}
-        Checkpoint the files before every run (keep {s.keep_checkpoints})
-      </label>
-      <label className="check">
-        <input
-          type="checkbox"
-          checked={s.capture_requests}
-          onChange={(e) => set("capture_requests", e.target.checked)}
-        />{" "}
-        <span>
-          Save full request bodies for debugging (stays in this workspace's{" "}
-          <code>debug/requests</code>; contains prompts and file contents; never
-          exported)
-        </span>
-      </label>
-      <div className="row-actions">
-        <button
-          className="btn primary"
-          onClick={() =>
-            api.put(`/workspaces/${wsId}/settings`, s).then(
-              () => setMsg("Saved."),
-              (e) => setMsg(e.message),
-            )
-          }
-        >
-          Save
-        </button>
-        <button
-          className="btn ghost"
-          onClick={() =>
-            api
-              .post<{ path: string }>(`/workspaces/${wsId}/prepare-migration`)
-              .then(
-                (r) =>
-                  setMsg(
-                    `VMs stopped and database flushed. Stop KodoKuru, then copy ${r.path}.`,
-                  ),
-                (e) => setMsg(e.message),
-              )
-          }
-        >
-          Prepare for migration
-        </button>
-        {msg && <span className="muted">{msg}</span>}
+            {label}
+          </button>
+        ))}
       </div>
-      <p className="muted small">
-        Folder: {root}. Everything about this workspace lives here, VM disks
-        included. Files the agent may read but not change (Files → Attachments)
-        are in its <code>inputs</code> folder, read-only at <code>/inputs</code>{" "}
-        in VMs. To move KodoKuru to another machine, stop it (which shuts the
-        VMs down) and copy the whole home folder.
-      </p>
+
+      {tab === "refs" ? (
+        <WorkspaceReferences wsId={wsId} workspaces={workspaces} />
+      ) : (
+        <div className="form">
+          {tab === "agent" && (
+            <>
+              <Field
+                label="Way of working"
+                hint="Autonomous: the agent does the work of each request on its own. Plan first: the agent can only investigate until you approve its plan. KodoKuru enforces this. You can also change it in the chat box."
+              >
+                <select
+                  value={s.approval_mode}
+                  onChange={(e) => set("approval_mode", e.target.value)}
+                >
+                  <option value="autonomous">Autonomous</option>
+                  <option value="plan_first">Plan first</option>
+                </select>
+              </Field>
+              <Field
+                label="Working style"
+                hint="Instructions about how the agent works, for example step by step with checks (engineering), or free for stories (creative). The style never changes what the agent is allowed to do."
+              >
+                <select
+                  value={s.prompt_profile}
+                  onChange={(e) => set("prompt_profile", e.target.value)}
+                >
+                  {profiles.map((p) => (
+                    <option key={p.name} value={p.name}>
+                      {p.name} — {p.description}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field
+                label="Writing style"
+                hint="ASD-STE100: the agent writes at least 80% of its text in Simplified Technical English (short sentences, simple words). This applies to replies, reports, documents, comments and commit messages."
+              >
+                <select
+                  value={s.writing_style ?? "ste"}
+                  onChange={(e) => set("writing_style", e.target.value)}
+                >
+                  <option value="ste">
+                    ASD-STE100 Simplified Technical English
+                  </option>
+                  <option value="plain">No style rule</option>
+                </select>
+              </Field>
+              <Field
+                label="Time-taken summary"
+                hint="KodoKuru adds a summary of the time that a run took under the final reply, with the working time and the waiting time. KodoKuru measures this itself."
+              >
+                <select
+                  value={s.time_summary ?? "long"}
+                  onChange={(e) => set("time_summary", e.target.value)}
+                >
+                  <option value="long">
+                    Long runs only (2 min or more, a checklist, or many tool
+                    calls)
+                  </option>
+                  <option value="always">Every run</option>
+                  <option value="off">Off</option>
+                </select>
+              </Field>
+              <Field
+                label="Extra instructions"
+                hint="Text that KodoKuru adds to the agent's instructions in this workspace, for example the conventions of a project."
+              >
+                <textarea
+                  rows={4}
+                  value={s.prompt_extra ?? ""}
+                  onChange={(e) => set("prompt_extra", e.target.value)}
+                />
+              </Field>
+            </>
+          )}
+
+          {tab === "engines" && (
+            <>
+              <EngineSelect
+                label="Agent engine"
+                hint="The model that the agent of this workspace uses. You can also change it in the chat box."
+                info={engines}
+                value={s.default_engine}
+                onChange={(v) => set("default_engine", v)}
+                emptyLabel={`Default engine (${defaultChat(engines) || "none"})`}
+              />
+              <Field
+                label="Thinking level"
+                hint="How much the model thinks before it replies. More thinking is slower, but better for hard tasks. Engines without this level use the nearest level (Claude has no Minimal; other engines stop at High). You can also change it in the chat box."
+              >
+                <select
+                  value={s.thinking ?? ""}
+                  onChange={(e) => set("thinking", e.target.value || null)}
+                >
+                  <option value="">The engine's own setting</option>
+                  <option value="minimal">Minimal</option>
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                  <option value="xhigh">Extra high (Claude)</option>
+                  <option value="max">Max (Claude)</option>
+                </select>
+              </Field>
+              <EngineSelect
+                label="Helper engine"
+                hint="The engine of the helpers: short-lived agents that do one task for the agent (checks, exploration, parallel work). With Claude as the agent engine, select a local engine here. Then Claude directs the work, and your hardware does the helper work without your Claude quota."
+                info={engines}
+                value={s.helper_engine ?? ""}
+                onChange={(v) => set("helper_engine", v || null)}
+                emptyLabel="The same as the agent"
+              />
+              <Field
+                label="Helpers at the same time"
+                hint="The largest number of helpers that work at the same time. The engine's own limit of requests at a time also applies."
+              >
+                <input
+                  type="number"
+                  min={1}
+                  max={16}
+                  value={s.max_parallel_helpers}
+                  onChange={(e) =>
+                    set("max_parallel_helpers", num(e.target.value, 1))
+                  }
+                />
+              </Field>
+              <Field
+                label="Wait for an offline engine"
+                hint="Minutes that a run waits when its engine is offline. After that, the run pauses. 0: wait until the engine is back."
+              >
+                <input
+                  type="number"
+                  min={0}
+                  value={s.engine_wait_minutes}
+                  onChange={(e) =>
+                    set("engine_wait_minutes", num(e.target.value))
+                  }
+                />
+              </Field>
+            </>
+          )}
+
+          {tab === "checks" && (
+            <>
+              <Check
+                label="Require a checklist before changes"
+                hint="The agent must write its steps, and mark the step that it works on, before it can change anything. Until then it can only investigate. KodoKuru enforces this."
+                checked={s.require_checklist ?? true}
+                onChange={(v) => set("require_checklist", v)}
+              />
+              <Field
+                label="Reminders about open checklist steps"
+                hint="When the agent gives its final reply while steps are still open, KodoKuru tells it this many times to finish or update them. 0: no reminders."
+              >
+                <input
+                  type="number"
+                  min={0}
+                  value={s.checklist_reminders}
+                  onChange={(e) =>
+                    set("checklist_reminders", num(e.target.value))
+                  }
+                />
+              </Field>
+              <Field
+                label="Check before a reply counts as done"
+                hint="Self-check: the model judges its own reply. Independent reviewer: a new helper, which did not see how the work was done, checks the result. Only a pass from a reviewer shows as Verified."
+              >
+                <select
+                  value={s.verification}
+                  onChange={(e) => set("verification", e.target.value)}
+                >
+                  <option value="off">No check</option>
+                  <option value="self_check">Self-check</option>
+                  <option value="reviewer">Independent reviewer</option>
+                </select>
+              </Field>
+              {s.verification === "self_check" && (
+                <Field
+                  label="Self-checks in a run"
+                  hint="How many times the agent can check its reply and continue the work, before the run stops."
+                >
+                  <input
+                    type="number"
+                    min={0}
+                    value={s.max_self_checks}
+                    onChange={(e) =>
+                      set("max_self_checks", num(e.target.value))
+                    }
+                  />
+                </Field>
+              )}
+              {s.verification === "reviewer" && (
+                <>
+                  <EngineSelect
+                    label="Reviewer engine"
+                    hint="The engine that checks the finished work. A different model finds different mistakes."
+                    info={engines}
+                    value={s.reviewer_engine ?? ""}
+                    onChange={(v) => set("reviewer_engine", v || null)}
+                    emptyLabel="The same as the agent"
+                  />
+                  <Field
+                    label="Reviewer skill"
+                    hint="The instructions that the reviewer follows."
+                  >
+                    <select
+                      value={s.reviewer_skill}
+                      onChange={(e) => set("reviewer_skill", e.target.value)}
+                    >
+                      {!skills.includes(s.reviewer_skill) && (
+                        <option value={s.reviewer_skill}>
+                          {s.reviewer_skill} (not in this workspace)
+                        </option>
+                      )}
+                      {skills.map((k) => (
+                        <option key={k} value={k}>
+                          {k}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field
+                    label="Reviews in a run"
+                    hint="How many times the reviewer can send the work back to the agent, before the run stops."
+                  >
+                    <input
+                      type="number"
+                      min={0}
+                      value={s.max_reviews}
+                      onChange={(e) => set("max_reviews", num(e.target.value))}
+                    />
+                  </Field>
+                </>
+              )}
+            </>
+          )}
+
+          {tab === "permissions" && (
+            <>
+              {isAdmin && (
+                <Field
+                  label="Owner"
+                  hint="The user that the workspace belongs to. Admins see all workspaces. A member sees only their own workspaces."
+                >
+                  <select
+                    value={owner}
+                    onChange={(e) => {
+                      const o = e.target.value;
+                      api.put(`/workspaces/${wsId}/owner`, { owner: o }).then(
+                        () => {
+                          setOwner(o);
+                          const u = users.find((x) => x.id === o);
+                          setConfined(u?.role === "member");
+                          setMsg(
+                            `Now ${u?.name ?? "someone else"}'s workspace.`,
+                          );
+                        },
+                        (e) => setMsg(e.message),
+                      );
+                    }}
+                  >
+                    {!users.some((u) => u.id === owner) && (
+                      <option value={owner}>No owner (admins only)</option>
+                    )}
+                    {users.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.name} ({u.role})
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              )}
+              {confined ? (
+                <p className="note small">
+                  {isAdmin
+                    ? "This workspace belongs to a member. Thus it"
+                    : "This workspace"}{" "}
+                  runs commands only in its own VMs, and it can use only the
+                  engines that an admin shares with members.
+                </p>
+              ) : (
+                <Check
+                  label="Run commands only in this workspace's VMs"
+                  hint="On: the agent runs commands only in the VMs of this workspace, isolated from your machine. Off: the agent can also run commands directly on the machine where KodoKuru runs, in the workspace folder, with your user's rights. This needs a host environment, and it is for trusted work only."
+                  checked={s.vm_only}
+                  onChange={(v) => set("vm_only", v)}
+                />
+              )}
+              {policy(
+                "env_policy",
+                "Create the VMs that the agent proposes",
+                "The agent proposes the VMs that the work needs. Ask me: you see each proposal, and you can change it before KodoKuru makes the VMs.",
+              )}
+              {policy(
+                "command_policy",
+                "Run commands",
+                "Ask me: you approve each command before it runs. Allow: the agent runs commands in the environments of this workspace without asking.",
+              )}
+              {policy(
+                "skill_policy",
+                "Save new skills",
+                "The agent can write new skills (instructions for a type of work). Ask me: you approve each new or changed skill.",
+              )}
+              {policy(
+                "paid_engine_policy",
+                "Use paid engines",
+                "Ask me: you approve each use of an engine that costs money (an engine with the cost set to paid).",
+              )}
+              {chatEngines.length > 0 && (
+                <div
+                  className="field-group"
+                  title="The engines that the agent can use in this workspace, also for helpers and for media tools. None selected: all engines."
+                >
+                  <span>Engines that the agent can use</span>
+                  <div className="checks-inline">
+                    {chatEngines.map((e) => (
+                      <label key={e.id} className="check">
+                        <input
+                          type="checkbox"
+                          checked={s.allowed_engines.includes(e.id)}
+                          onChange={(ev) =>
+                            set(
+                              "allowed_engines",
+                              ev.target.checked
+                                ? [...s.allowed_engines, e.id]
+                                : s.allowed_engines.filter((x) => x !== e.id),
+                            )
+                          }
+                        />{" "}
+                        {e.id}
+                      </label>
+                    ))}
+                  </div>
+                  <span className="muted small block">
+                    The engines that the agent can use in this workspace, also
+                    for helpers and for media tools. None selected: all engines.
+                  </span>
+                </div>
+              )}
+            </>
+          )}
+
+          {tab === "advanced" && (
+            <>
+              <Field
+                label="Tool steps in a run"
+                hint="A run pauses after this number of tool rounds. Empty or 0: no limit. A run that repeats the same tool calls with the same results pauses after 6 rounds in all cases."
+              >
+                <input
+                  type="number"
+                  min={0}
+                  placeholder="No limit"
+                  value={s.max_steps_per_run || ""}
+                  onChange={(e) =>
+                    set("max_steps_per_run", num(e.target.value))
+                  }
+                />
+              </Field>
+              <Field
+                label="Continue after a cut-off reply"
+                hint="When the output limit cuts a reply, KodoKuru tells the agent to continue. This is how many times, before the run pauses."
+              >
+                <input
+                  type="number"
+                  min={0}
+                  value={s.max_continuations}
+                  onChange={(e) =>
+                    set("max_continuations", num(e.target.value))
+                  }
+                />
+              </Field>
+              <Field
+                label="Largest tool result in the conversation (bytes)"
+                hint="A longer tool result goes to /outputs in full, and the agent gets the start, the end and how to read the rest. Make it smaller for a model with a small context."
+              >
+                <input
+                  type="number"
+                  min={2000}
+                  value={s.tool_output_limit}
+                  onChange={(e) =>
+                    set("tool_output_limit", num(e.target.value, 2000))
+                  }
+                />
+              </Field>
+              <Field
+                label="Compact the conversation at (% of the context)"
+                hint="When the prompt gets to this part of the engine's context, KodoKuru makes the old part of the conversation shorter. It keeps the original text, and the agent can read it again."
+              >
+                <input
+                  type="number"
+                  min={30}
+                  max={100}
+                  step={5}
+                  value={Math.round(s.compaction.trigger * 100)}
+                  onChange={(e) =>
+                    set("compaction", {
+                      ...s.compaction,
+                      trigger: Math.min(100, num(e.target.value, 30)) / 100,
+                    })
+                  }
+                />
+              </Field>
+              <Field
+                label="Keep the latest part as it is (% of the context)"
+                hint="When KodoKuru compacts, it does not change the latest part of the conversation, up to this part of the context."
+              >
+                <input
+                  type="number"
+                  min={5}
+                  max={80}
+                  step={5}
+                  value={Math.round(s.compaction.keep_recent * 100)}
+                  onChange={(e) =>
+                    set("compaction", {
+                      ...s.compaction,
+                      keep_recent: Math.min(80, num(e.target.value, 5)) / 100,
+                    })
+                  }
+                />
+              </Field>
+              <Check
+                label="Make a checkpoint of the files before each run"
+                hint="With a checkpoint, you can go back: edit or remove one of your messages, and the files go back to the state before it."
+                checked={s.auto_checkpoints}
+                onChange={(v) => set("auto_checkpoints", v)}
+              />
+              {s.auto_checkpoints && (
+                <Field
+                  label="Automatic checkpoints to keep"
+                  hint="KodoKuru removes older automatic checkpoints. It keeps checkpoints that you make yourself."
+                >
+                  <input
+                    type="number"
+                    min={1}
+                    value={s.keep_checkpoints}
+                    onChange={(e) =>
+                      set("keep_checkpoints", num(e.target.value, 1))
+                    }
+                  />
+                </Field>
+              )}
+              {vms.length > 1 && (
+                <Field
+                  label="Default VM"
+                  hint="The VM where commands run when the agent does not name a VM."
+                >
+                  <select
+                    value={s.default_environment ?? ""}
+                    onChange={(e) =>
+                      set("default_environment", e.target.value || null)
+                    }
+                  >
+                    <option value="">None: the agent must name the VM</option>
+                    {vms.map((v) => (
+                      <option key={v} value={v}>
+                        {v}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              )}
+              <Check
+                label="Save the full requests to the model, for debugging"
+                hint={
+                  <>
+                    KodoKuru saves each request that it sends to the engine in
+                    this workspace's <code>debug/requests</code> folder. The
+                    requests contain the prompts and file contents. Export never
+                    includes them. Keep this off, unless you look for a problem
+                    with an engine.
+                  </>
+                }
+                checked={s.capture_requests}
+                onChange={(v) => set("capture_requests", v)}
+              />
+              <p className="muted small">
+                Folder: <code>{root}</code>. Everything of this workspace is in
+                this folder, also the VM disks. To move KodoKuru to a different
+                machine, stop KodoKuru (this stops the VMs), then copy the home
+                folder. To move only this workspace, stop KodoKuru, then copy
+                this folder into the <code>workspaces</code> folder of the other
+                home.
+              </p>
+            </>
+          )}
+
+          <div className="row-actions ws-save">
+            <button className="btn primary" disabled={!dirty} onClick={save}>
+              Save
+            </button>
+            {dirty && <span className="muted small">Not saved yet.</span>}
+            {msg && <span className="muted">{msg}</span>}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1643,17 +1974,20 @@ export function EngineSelect({
   value,
   onChange,
   emptyLabel,
+  hint,
 }: {
   label: string;
   info: EnginesInfo | null;
   value: string;
   onChange: (v: string) => void;
   emptyLabel: string;
+  /** What the choice does (under the control, and as a tooltip). */
+  hint?: string;
 }) {
   const chat = engineList(info).filter((e) => (e.kind ?? "chat") === "chat");
   const known = !value || chat.some((e) => e.id === value);
   return (
-    <label>
+    <label title={hint}>
       {label}
       <select value={value} onChange={(e) => onChange(e.target.value)}>
         <option value="">{emptyLabel}</option>
@@ -1665,6 +1999,7 @@ export function EngineSelect({
         ))}
         {!known && <option value={value}>{value} (not configured)</option>}
       </select>
+      {hint && <span className="muted small block">{hint}</span>}
     </label>
   );
 }
