@@ -4,7 +4,7 @@
 //! keeps the tool list short — tool choice degrades as the list grows,
 //! especially on smaller local models.
 
-mod board;
+pub(crate) mod board;
 pub use board::render_checklist;
 pub(crate) mod delegate;
 pub(crate) mod envs;

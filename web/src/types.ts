@@ -349,6 +349,8 @@ export interface WorkspaceSettings {
   max_self_checks: number;
   max_reviews: number;
   checklist_reminders: number;
+  require_checklist?: boolean;
+  writing_style?: "ste" | "plain";
   control_max_tokens?: number | null;
   engine_wait_minutes: number;
   tool_output_limit: number;

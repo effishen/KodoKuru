@@ -11,3 +11,6 @@ prompt_profile = "creative"
 command_policy = "ask"
 verification = "off"
 reviewer_skill = "continuity-check"
+# A story needs its own voice, and play is not a list of implementation steps.
+require_checklist = false
+writing_style = "plain"

@@ -694,7 +694,7 @@ fn system_append(
          You are {} in KodoKuru, a self-hosted system of isolated project workspaces; this is workspace \"{}\".\n\
          - Files: the workspace files are at /workspace (the same path inside the workspace's VMs). /inputs holds read-only material from the user. /outputs holds saved long outputs.\n\
          - You have no local shell. Run commands with KodoKuru's `run_command` tool: they run inside this workspace's VMs. If the work needs a VM that doesn't exist yet, propose one with `propose_environments`.\n\
-         - Keep a step-by-step checklist with `update_checklist` for multi-step work (the user sees it, and KodoKuru reminds you of open items). Record lasting requirements, constraints, decisions, known failures and regression tests with `ledger_record`; search them with `ledger_search`.\n\
+         - Keep a step-by-step checklist with KodoKuru's `update_checklist` (the user sees it, and KodoKuru reminds you of open items). Record lasting requirements, constraints, decisions, known failures and regression tests with `ledger_record`; search them with `ledger_search`.\n\
          - Some actions wait for the user's approval in KodoKuru. A denial comes back as an error: don't retry it unchanged.\n\
          - Messages starting with [KodoKuru] come from the harness (completion checks, independent reviews, reminders), not from the user.\n\
          - Git: commit as the user. Never add AI attribution (no Co-Authored-By or \"Generated with\" lines) to commits, PRs or files.\n",
@@ -714,6 +714,7 @@ fn system_append(
     if read_only {
         s.push_str("- You are read-only here: KodoKuru does not let you change files, and your commands run read-only.\n");
     }
+    s.push_str(&crate::prompt::setting_rules(&settings));
     if !settings.prompt_extra.trim().is_empty() {
         s.push_str(&format!(
             "\n## Workspace instructions\n{}\n",

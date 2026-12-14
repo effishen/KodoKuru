@@ -2166,6 +2166,16 @@ td.small {
   margin-top: 8px;
   display: inline-block;
 }
+label.check.top {
+  align-items: flex-start;
+}
+label.check.top > input {
+  margin-top: 3px;
+}
+.muted.small.block {
+  display: block;
+  margin-top: 2px;
+}
 .row-actions label.check {
   margin: 0;
 }

@@ -1095,11 +1095,11 @@ function WorkspaceSettingsView({
             )
           }
         />
+        <span className="muted small">
+          Empty or 0 means no limit. A run that repeats the same tool calls with
+          the same results pauses after 6 rounds.
+        </span>
       </label>
-      <p className="muted">
-        Empty or 0 means no limit. A run that repeats the same tool calls with
-        the same results pauses after 6 rounds.
-      </p>
       <details className="budgets">
         <summary>Orchestration budgets and limits</summary>
         <label>
@@ -1231,6 +1231,30 @@ function WorkspaceSettingsView({
           (Claude has no Minimal; others stop at High).
         </span>
       </label>
+      <label className="check top">
+        <input
+          type="checkbox"
+          checked={s.require_checklist ?? true}
+          onChange={(e) => set("require_checklist", e.target.checked)}
+        />
+        <span>
+          Require a checklist before changes
+          <span className="muted small block">
+            The agent must write its steps, and mark the step that it works on,
+            before it can change anything. Until then it can only investigate.
+          </span>
+        </span>
+      </label>
+      <label>
+        Writing style of the agent
+        <select
+          value={s.writing_style ?? "ste"}
+          onChange={(e) => set("writing_style", e.target.value)}
+        >
+          <option value="ste">ASD-STE100 Simplified Technical English</option>
+          <option value="plain">No style rule</option>
+        </select>
+      </label>
       <label>
         Time-taken summary under the agent's final reply
         <select
@@ -1258,9 +1282,11 @@ function WorkspaceSettingsView({
           checked={s.capture_requests}
           onChange={(e) => set("capture_requests", e.target.checked)}
         />{" "}
-        Save full request bodies for debugging (stays in this workspace's{" "}
-        <code>debug/requests</code>; contains prompts and file contents; never
-        exported)
+        <span>
+          Save full request bodies for debugging (stays in this workspace's{" "}
+          <code>debug/requests</code>; contains prompts and file contents; never
+          exported)
+        </span>
       </label>
       <div className="row-actions">
         <button

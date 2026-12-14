@@ -498,6 +498,18 @@ pub enum TimeSummary {
     Always,
 }
 
+/// The language style that agents write in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WritingStyle {
+    /// ASD-STE100 Simplified Technical English, for at least 80% of the
+    /// text (replies, reports, documents, comments, commit messages).
+    #[default]
+    Ste,
+    /// No style rule.
+    Plain,
+}
+
 /// How a final reply is checked before it counts as done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -587,6 +599,14 @@ pub struct WorkspaceSettings {
     /// Reminders about open checklist items before a reply is accepted.
     #[serde(default = "one")]
     pub checklist_reminders: u32,
+    /// An agent must write its checklist, and mark the step that it works
+    /// on `in_progress`, before it may change anything. Until then it can
+    /// only investigate (enforced by the tool layer).
+    #[serde(default = "yes")]
+    pub require_checklist: bool,
+    /// The language style of the agents' text.
+    #[serde(default)]
+    pub writing_style: WritingStyle,
     /// Output budget for control calls (self-check, compaction); unset =
     /// the engine's full output budget, so reasoning models have room.
     #[serde(default, skip_serializing_if = "Option::is_none")]

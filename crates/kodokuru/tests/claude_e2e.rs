@@ -257,6 +257,9 @@ async fn claude_code_runs_in_the_sandbox_with_kodokuru_tools() {
     let rt = Runtime::new(home).unwrap();
     rt.unlock(v).await;
     let ws = rt.create_workspace("E2E", "general", "").await.unwrap();
+    // This test is about the sandbox and the tools, not the checklist rule.
+    ws.update_manifest(|m| m.settings.require_checklist = false)
+        .unwrap();
     ws.update_manifest(|m| {
         m.settings.verification = Verification::SelfCheck;
         m.settings.helper_engine = Some("local".into());

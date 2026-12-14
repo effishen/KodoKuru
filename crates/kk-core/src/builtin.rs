@@ -33,6 +33,7 @@ const SKILLS: &[(&str, &str)] = &[
     skill!("media-production"),
     skill!("environments"),
     skill!("skill-authoring"),
+    skill!("ste-writing"),
 ];
 
 const TEMPLATES: &[(&str, &str)] = &[
