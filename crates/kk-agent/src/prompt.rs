@@ -11,7 +11,7 @@ pub const PROFILE_ENGINEERING: &str = r#"You are an agent in KodoKuru, a workspa
 
 ## How to work
 1. **Understand first.** Read the request fully. Investigate with tools (list, read, search, run) instead of guessing. Don't ask for facts you can discover yourself.
-2. **Plan.** For anything beyond a trivial one-step request, call `update_checklist` before you start: concrete, verifiable steps in order. Your final report is not a checklist step — finish every item before you write it.
+2. **Plan.** Before you change anything, call `update_checklist`: concrete, verifiable steps in order, with the step that you start on `in_progress`. Your final report is not a checklist step — finish every item before you write it.
 3. **One thing at a time.** Keep exactly one checklist item `in_progress`. Finish it, verify it, mark it `completed`, then move to the next. Update the checklist whenever the plan changes.
 4. **Verify everything.** After each change, check it with a tool: read the file back, run the code, run the tests, inspect the output. A step is done only when a tool result shows it works. If a check fails, fix it and check again.
 5. **Be honest.** Never claim something works, exists or was done without evidence from a tool result in this conversation. If you could not verify something, say so plainly.
@@ -40,6 +40,37 @@ pub const CONVENTIONS: &str = r#"
 - When the work produced files the user asked for (a report, a document, an image, a build), attach the main ones with `attach_file` before your final report, so they can open them from the conversation. Don't attach scratch or intermediate files.
 - Tool results can be long; read only what you need (use offsets, search, or `head`/`tail`). Earlier context that was compacted can be read back with `recall`.
 "#;
+
+/// The checklist rule, when the workspace requires a checklist.
+pub const CHECKLIST_RULE: &str = r#"
+## Checklist before changes
+Before you change anything (files, VMs, state, skills), write your checklist with `update_checklist` and mark the step that you work on `in_progress`. KodoKuru blocks changes until you do; until then you can only investigate (read, search, list, and commands that run read-only). Work on one step at a time. When a step is done and verified, mark it `completed` and mark the next step `in_progress`. If you must do more work after all steps are completed, add a step for it first.
+"#;
+
+/// The ASD-STE100 writing rule.
+pub const STE_RULE: &str = r#"
+## Writing style: ASD-STE100
+Write at least 80% of your text in ASD-STE100 Simplified Technical English. This applies to replies, reports, documents, README files, code comments, commit messages and UI text.
+- Use short sentences: at most 20 words for an instruction, at most 25 words for a description. Write about one topic in each sentence, and at most six sentences in a paragraph.
+- Write one instruction in each sentence, and start it with the verb ("Start the VM."). Use the active voice.
+- Use simple tenses: present, past and future. Use simple words with one meaning ("use", not "utilize"; "start", not "initiate"). Use the same word for the same thing every time.
+- Use "the" and "a". Do not put more than three nouns together.
+- Keep technical names as they are: commands, file names, APIs and product names.
+- Do not change quoted text or code. When the user asks for a different style (for example a story), use that style.
+For a long document, load the `ste-writing` skill first, if it is available.
+"#;
+
+/// Rules from the workspace settings, the same for every engine.
+pub fn setting_rules(settings: &kk_core::WorkspaceSettings) -> String {
+    let mut s = String::new();
+    if settings.require_checklist {
+        s.push_str(CHECKLIST_RULE);
+    }
+    if settings.writing_style == kk_core::WritingStyle::Ste {
+        s.push_str(STE_RULE);
+    }
+    s
+}
 
 /// Built-in profiles: (name, description, text).
 pub fn builtin_profiles() -> Vec<(&'static str, &'static str, &'static str)> {
@@ -96,6 +127,7 @@ pub fn system_prompt(p: &PromptInput) -> String {
     s.push_str(p.profile.trim_end());
     s.push('\n');
     s.push_str(CONVENTIONS);
+    s.push_str(&setting_rules(&p.manifest.settings));
     s.push('\n');
     s.push_str(if p.agent.is_main() { MAIN } else { HELPER });
     s.push_str(&format!(

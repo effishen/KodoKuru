@@ -32,6 +32,24 @@ fn tool_calls(calls: &[(&str, Value)]) -> Value {
     json!({"choices": [{"message": {"content": "", "tool_calls": tc}, "finish_reason": "tool_calls"}]})
 }
 
+/// One round: write a one-step checklist (in progress), then make calls.
+fn plan_then(calls: &[(&str, Value)]) -> Value {
+    let mut all = vec![(
+        "update_checklist",
+        json!({"items": [{"content": "Do the work", "status": "in_progress"}]}),
+    )];
+    all.extend(calls.iter().cloned());
+    tool_calls(&all)
+}
+
+/// Mark the one-step checklist completed.
+fn done_checklist() -> Value {
+    tool_call(
+        "update_checklist",
+        json!({"items": [{"content": "Do the work", "status": "completed"}]}),
+    )
+}
+
 fn text(t: &str) -> Value {
     json!({"choices": [{"message": {"content": t}, "finish_reason": "stop"}]})
 }
@@ -231,6 +249,12 @@ async fn wait_for(mut f: impl FnMut() -> bool) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("timed out waiting for condition");
+}
+
+/// For tests of other things: allow changes without a checklist.
+fn no_checklist(ws: &kk_agent::Workspace) {
+    ws.update_manifest(|m| m.settings.require_checklist = false)
+        .unwrap();
 }
 
 async fn wait_idle(ws: &kk_agent::Workspace, id: &str, finals_wanted: usize) {
@@ -526,6 +550,7 @@ async fn saving_a_skill_waits_for_approval() {
         .create_workspace("Skillful", "general", "")
         .await
         .unwrap();
+    no_checklist(&ws);
     let main = ws.main_agent().unwrap();
     ws.send_user_message("make a release skill").unwrap();
     wait_for(|| !ws.pending_approvals().is_empty()).await;
@@ -627,17 +652,14 @@ async fn locked_runtime_does_not_run() {
 
 #[tokio::test]
 async fn eval_runner_measures_and_reports() {
+    let fix = json!({"path": "calc.py", "old_string": "a - b", "new_string": "a + b"});
     let s = script(
         vec![
-            tool_call(
-                "edit_file",
-                json!({"path": "calc.py", "old_string": "a - b", "new_string": "a + b"}),
-            ),
+            plan_then(&[("edit_file", fix.clone())]),
+            done_checklist(),
             text("Fixed."),
-            tool_call(
-                "edit_file",
-                json!({"path": "calc.py", "old_string": "a - b", "new_string": "a + b"}),
-            ),
+            plan_then(&[("edit_file", fix)]),
+            done_checklist(),
             text("Fixed again."),
             text("No idea."),
         ],
@@ -764,6 +786,8 @@ async fn proposed_vms_are_approved_edited_created_and_used() {
         .create_workspace("VMs", "software-dev", "")
         .await
         .unwrap();
+
+    no_checklist(&ws);
     assert!(ws.settings().vm_only, "workspaces are VM-only by default");
     assert!(
         ws.env_recipes().unwrap().is_empty(),
@@ -913,6 +937,7 @@ async fn cut_off_replies_never_run_partial_tool_calls() {
     );
     let (_d, rt) = setup(s.clone(), 1).await;
     let ws = rt.create_workspace("Cut", "general", "").await.unwrap();
+    no_checklist(&ws);
     ws.update_manifest(|m| m.settings.verification = Verification::Off)
         .unwrap();
     let main = ws.main_agent().unwrap();
@@ -1193,6 +1218,7 @@ async fn plan_first_blocks_changes_until_the_plan_is_approved() {
     );
     let (_d, rt) = setup(s.clone(), 1).await;
     let ws = rt.create_workspace("Plan", "general", "").await.unwrap();
+    no_checklist(&ws);
     ws.update_manifest(|m| {
         m.settings.approval_mode = ApprovalMode::PlanFirst;
         m.settings.verification = Verification::Off;
@@ -1251,6 +1277,7 @@ async fn reviewers_are_read_only_by_construction() {
     let s = script(vec![], vec![]);
     let (_d, rt) = setup(s, 1).await;
     let ws = rt.create_workspace("RO", "general", "").await.unwrap();
+    no_checklist(&ws);
     let main = ws.main_agent().unwrap();
     let reviewer = ws
         .create_helper_with(
@@ -1388,6 +1415,7 @@ async fn rewind_restores_files_and_conversation_and_can_be_undone() {
     );
     let (_d, rt) = setup(s.clone(), 1).await;
     let ws = rt.create_workspace("Rewind", "general", "").await.unwrap();
+    no_checklist(&ws);
     ws.update_manifest(|m| m.settings.verification = Verification::Off)
         .unwrap();
     std::fs::write(ws.files_dir().join("app.txt"), "v1 (good)").unwrap();
@@ -1450,6 +1478,7 @@ async fn editing_a_message_rewinds_to_just_before_it() {
     );
     let (_d, rt) = setup(s.clone(), 1).await;
     let ws = rt.create_workspace("Edit", "general", "").await.unwrap();
+    no_checklist(&ws);
     ws.update_manifest(|m| m.settings.verification = Verification::Off)
         .unwrap();
     let main = ws.main_agent().unwrap();
@@ -1557,6 +1586,7 @@ async fn attach_file_puts_a_result_in_the_conversation() {
     );
     let (_d, rt) = setup(s.clone(), 1).await;
     let ws = rt.create_workspace("Attach", "general", "").await.unwrap();
+    no_checklist(&ws);
     ws.update_manifest(|m| m.settings.verification = Verification::Off)
         .unwrap();
     let main = ws.main_agent().unwrap();
@@ -1723,4 +1753,60 @@ async fn a_stuck_agent_is_warned_then_paused_but_progress_is_not_limited() {
     ws.send_user_message("count").unwrap();
     wait_idle(&ws, &main.id, 1).await;
     assert_eq!(finals(&ws, &main.id).last().unwrap(), "Done.");
+}
+
+#[tokio::test]
+async fn changes_need_a_checklist_step_in_progress() {
+    let s = script(
+        vec![
+            // Reading is allowed without a checklist; writing is not.
+            tool_calls(&[
+                ("list_files", json!({"path": "/workspace"})),
+                ("write_file", json!({"path": "a.txt", "content": "1"})),
+            ]),
+            plan_then(&[("write_file", json!({"path": "a.txt", "content": "2"}))]),
+            done_checklist(),
+            // All steps are completed: a new change needs a new step.
+            tool_call("write_file", json!({"path": "b.txt", "content": "3"})),
+            text("Done."),
+        ],
+        vec![],
+    );
+    let (_d, rt) = setup(s.clone(), 1).await;
+    let ws = rt.create_workspace("List", "general", "").await.unwrap();
+    assert!(ws.settings().require_checklist, "on by default");
+    let main = ws.main_agent().unwrap();
+    ws.send_user_message("write it").unwrap();
+    wait_idle(&ws, &main.id, 1).await;
+    let results: Vec<(String, bool)> = ws
+        .store()
+        .agent_events(&main.id, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.kind {
+            EventKind::ToolResult {
+                name,
+                output,
+                is_error,
+                ..
+            } if name == "write_file" => Some((output, is_error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results.len(), 3);
+    assert!(
+        results[0].1 && results[0].0.contains("update_checklist"),
+        "{:?}",
+        results[0]
+    );
+    assert!(!results[1].1, "{:?}", results[1]);
+    assert!(
+        results[2].1,
+        "a completed checklist does not allow new changes"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.files_dir().join("a.txt")).unwrap(),
+        "2"
+    );
+    assert!(!ws.files_dir().join("b.txt").exists());
 }

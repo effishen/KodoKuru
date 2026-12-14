@@ -63,11 +63,13 @@ pub fn render_task(t: &Task, agents: &[AgentInfo]) -> String {
     s
 }
 
+pub const UPDATE_CHECKLIST: &str = "update_checklist";
+
 struct UpdateChecklist;
 #[async_trait]
 impl Tool for UpdateChecklist {
     fn name(&self) -> &'static str {
-        "update_checklist"
+        UPDATE_CHECKLIST
     }
     fn changes_things(&self) -> bool {
         false

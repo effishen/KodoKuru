@@ -451,7 +451,35 @@ impl Workspace {
         if self.settings().approval_mode == ApprovalMode::PlanFirst && !self.plan_approved()? {
             return Ok(Some("before the user approves your plan (this workspace is plan-first: investigate, then submit_plan)".into()));
         }
+        if self.settings().require_checklist && !self.checklist_ready(&agent.id)? {
+            return Ok(Some(format!(
+                "before you write your checklist for this request: call `{}` with your steps, and mark the step that you work on `in_progress`. Mark each step `completed` when it is done and verified",
+                crate::tools::board::UPDATE_CHECKLIST
+            )));
+        }
         Ok(None)
+    }
+
+    /// Whether the agent's checklist for its current request (written after
+    /// its last final reply) has a step `in_progress`.
+    pub fn checklist_ready(&self, agent_id: &str) -> Result<bool> {
+        let events = self.store().agent_events(agent_id, 0)?;
+        for e in events.iter().rev() {
+            match &e.kind {
+                EventKind::Checklist { items } => {
+                    return Ok(items
+                        .iter()
+                        .any(|i| i.status == ChecklistStatus::InProgress))
+                }
+                EventKind::Assistant {
+                    tool_calls,
+                    cut_off: None,
+                    ..
+                } if tool_calls.is_empty() => return Ok(false),
+                _ => {}
+            }
+        }
+        Ok(false)
     }
 
     /// Whether the main agent's current request has an approved plan: a
