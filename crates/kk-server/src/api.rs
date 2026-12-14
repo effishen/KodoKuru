@@ -901,6 +901,90 @@ pub async fn list_evals(State(st): State<AppState>, _a: Admin) -> R {
     ))
 }
 
+/// One eval case as TOML, for the editor.
+pub async fn get_eval(State(st): State<AppState>, _a: Admin, Path(id): Path<String>) -> R {
+    if let Some(p) = st.rt.home.eval_file(&id) {
+        let toml = std::fs::read_to_string(&p).map_err(anyhow::Error::from)?;
+        let builtin = kk_core::builtin::eval_text(&id).is_some();
+        return Ok(Json(json!({
+            "toml": toml,
+            "source": if builtin { "override" } else { "library" },
+            "path": p,
+        })));
+    }
+    match kk_core::builtin::eval_text(&id) {
+        Some(t) => Ok(Json(json!({"toml": t, "source": "builtin"}))),
+        None => Err(err(StatusCode::NOT_FOUND, format!("no eval case {id}"))),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct EvalPut {
+    toml: String,
+}
+
+/// Save an eval case. The id comes from the text; it must match the path.
+/// A built-in case gets a file in `evals/` that overrides it.
+pub async fn put_eval(
+    State(st): State<AppState>,
+    _a: Admin,
+    Path(id): Path<String>,
+    Json(r): Json<EvalPut>,
+) -> R {
+    let case: kk_core::EvalCase = toml::from_str(&r.toml).map_err(|e| {
+        err(
+            StatusCode::BAD_REQUEST,
+            format!("not valid TOML for an eval case: {e}"),
+        )
+    })?;
+    if case.id != id {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "the id in the text is {:?}, but this case is {id:?}",
+                case.id
+            ),
+        ));
+    }
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "the id can contain only letters, digits, - and _",
+        ));
+    }
+    case.validate()
+        .map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    let path = st
+        .rt
+        .home
+        .eval_file(&id)
+        .unwrap_or_else(|| st.rt.home.evals_dir().join(format!("{id}.toml")));
+    std::fs::create_dir_all(path.parent().unwrap()).map_err(anyhow::Error::from)?;
+    kk_home::fsutil::write_atomic(&path, r.toml.as_bytes())?;
+    Ok(Json(json!({"ok": true, "path": path})))
+}
+
+/// Delete a user eval case. For a built-in case, this removes the file
+/// that overrides it, and the built-in case is used again.
+pub async fn delete_eval(State(st): State<AppState>, _a: Admin, Path(id): Path<String>) -> R {
+    match st.rt.home.eval_file(&id) {
+        Some(p) => {
+            std::fs::remove_file(&p).map_err(anyhow::Error::from)?;
+            let builtin = kk_core::builtin::eval_text(&id).is_some();
+            Ok(Json(json!({"ok": true, "reverted_to_builtin": builtin})))
+        }
+        None if kk_core::builtin::eval_text(&id).is_some() => Err(err(
+            StatusCode::BAD_REQUEST,
+            "a built-in case cannot be deleted; KodoKuru has it in the program",
+        )),
+        None => Err(err(StatusCode::NOT_FOUND, format!("no eval case {id}"))),
+    }
+}
+
 pub async fn run_evals(
     State(st): State<AppState>,
     _a: Admin,
@@ -1418,10 +1502,30 @@ pub async fn env_action(
     Ok(Json(json!({"ok": true})))
 }
 
-pub async fn prepare_migration(State(st): State<AppState>, a: Authed, Path(id): Path<String>) -> R {
+#[derive(Deserialize)]
+pub struct DeleteWsQ {
+    /// The workspace name, as typed by the user (a guard against mistakes).
+    #[serde(default)]
+    confirm: String,
+}
+
+/// Delete a workspace for good (its owner or an admin).
+pub async fn delete_workspace(
+    State(st): State<AppState>,
+    a: Authed,
+    Path(id): Path<String>,
+    Query(q): Query<DeleteWsQ>,
+) -> R {
     let w = ws(&st, &a, &id).await?;
-    w.prepare_migration().await?;
-    Ok(Json(json!({"ok": true, "path": w.root()})))
+    if q.confirm.trim() != w.name().trim() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "type the name of the workspace to confirm the delete",
+        ));
+    }
+    drop(w);
+    st.rt.delete_workspace(&id).await?;
+    Ok(Json(json!({"ok": true})))
 }
 
 // ------------------------------------------------------ prompts & inspector
@@ -1659,4 +1763,46 @@ pub async fn skill_history(State(st): State<AppState>, _a: Admin, Path(name): Pa
     Ok(Json(
         json!({"versions": h.into_iter().map(|(v, t)| json!({"version": v, "text": t})).collect::<Vec<_>>()}),
     ))
+}
+
+// ------------------------------------------------------------ UI prefs
+
+/// Where a user's sidebar layout is kept: `<home>/ui/<user>.json`.
+fn ui_prefs_path(st: &AppState, user: &str) -> std::path::PathBuf {
+    let safe: String = user
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    st.rt.home.root.join("ui").join(format!("{safe}.json"))
+}
+
+/// The user's own layout of the sidebar (order of workspaces and groups,
+/// hidden groups). Free JSON that only the web UI reads.
+pub async fn get_ui_prefs(State(st): State<AppState>, a: Authed) -> R {
+    let p = ui_prefs_path(&st, &a.user.id);
+    let v: Value = std::fs::read_to_string(&p)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| json!({}));
+    Ok(Json(v))
+}
+
+pub async fn put_ui_prefs(State(st): State<AppState>, a: Authed, Json(v): Json<Value>) -> R {
+    if !v.is_object() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "the layout must be a JSON object",
+        ));
+    }
+    let text = serde_json::to_string_pretty(&v).map_err(anyhow::Error::from)?;
+    if text.len() > 256 * 1024 {
+        return Err(err(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "the layout is too large",
+        ));
+    }
+    let p = ui_prefs_path(&st, &a.user.id);
+    std::fs::create_dir_all(p.parent().unwrap()).map_err(anyhow::Error::from)?;
+    kk_home::fsutil::write_atomic(&p, text.as_bytes())?;
+    Ok(Json(json!({"ok": true})))
 }

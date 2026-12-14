@@ -438,6 +438,33 @@ impl Home {
     }
 
     /// All eval cases: built-in, `evals/*.toml`, and `skills/*/evals/*.toml`.
+    /// The file of a user eval case: in the library (`evals/`) or in a
+    /// skill (`skills/<name>/evals/`). None for a built-in case that has no
+    /// file that overrides it.
+    pub fn eval_file(&self, id: &str) -> Option<PathBuf> {
+        let mut dirs = vec![self.evals_dir()];
+        if let Ok(rd) = std::fs::read_dir(self.skills_dir()) {
+            dirs.extend(rd.flatten().map(|d| d.path().join("evals")));
+        }
+        for dir in dirs {
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for f in rd.flatten() {
+                let p = f.path();
+                if p.extension().is_some_and(|x| x == "toml")
+                    && std::fs::read_to_string(&p)
+                        .ok()
+                        .and_then(|t| toml::from_str::<EvalCase>(&t).ok())
+                        .is_some_and(|e| e.id == id)
+                {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
+
     pub fn evals(&self) -> Result<Vec<(EvalCase, Source)>> {
         let mut out: Vec<(EvalCase, Source)> = kk_core::builtin::evals()
             .into_iter()

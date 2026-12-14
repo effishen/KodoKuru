@@ -46,6 +46,7 @@ pub fn router(state: AppState) -> Router {
     use api::*;
     let api = Router::new()
         .route("/state", get(get_state))
+        .route("/me/ui", get(get_ui_prefs).put(put_ui_prefs))
         .route("/setup", post(setup))
         .route("/login", post(login))
         .route("/recover", post(recover))
@@ -97,12 +98,19 @@ pub fn router(state: AppState) -> Router {
         .route("/evals", get(list_evals))
         .route("/evals/run", post(run_evals))
         .route("/evals/cancel", post(cancel_evals))
+        .route(
+            "/evals/{id}",
+            get(get_eval).put(put_eval).delete(delete_eval),
+        )
         .route("/templates", get(list_templates))
         .route("/doctor", get(doctor))
         .route("/vm-check", get(get_vm_check).post(start_vm_check))
         .route("/vm-check/cancel", post(cancel_vm_check))
         .route("/workspaces", get(list_workspaces).post(create_workspace))
-        .route("/workspaces/{id}", get(get_workspace))
+        .route(
+            "/workspaces/{id}",
+            get(get_workspace).delete(delete_workspace),
+        )
         .route("/workspaces/{id}/settings", put(put_settings))
         .route("/workspaces/{id}/events", get(get_events))
         .route("/workspaces/{id}/messages", post(post_message))
@@ -123,10 +131,6 @@ pub fn router(state: AppState) -> Router {
         .route("/workspaces/{id}/download", get(files::download))
         .route("/workspaces/{id}/state", get(get_world_state))
         .route("/workspaces/{id}/envs/{name}/{action}", post(env_action))
-        .route(
-            "/workspaces/{id}/prepare-migration",
-            post(prepare_migration),
-        )
         .route("/ws", get(ws_handler));
     Router::new()
         .nest("/api", api)

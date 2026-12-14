@@ -932,14 +932,36 @@ impl Workspace {
             .collect()
     }
 
-    /// Prepare for copying the folder elsewhere: stop VMs, flush the database.
-    pub async fn prepare_migration(&self) -> Result<()> {
-        let problems = self.stop_vms().await;
+    /// Before a delete: stop every run, reject the open approvals, and
+    /// delete the VMs with their disks. Returns problems; the folder stays.
+    pub async fn erase(&self) -> Result<()> {
+        for a in self.agents().unwrap_or_default() {
+            self.stop(&a.id);
+        }
+        for _ in 0..100 {
+            if self.runs.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        anyhow::ensure!(
+            self.runs.lock().unwrap().is_empty(),
+            "the agent did not stop; try again"
+        );
+        let mut problems = Vec::new();
+        for r in self.env_recipes().unwrap_or_default() {
+            let Ok(e) = self.env(&r.name).await else {
+                continue;
+            };
+            if let Err(err) = e.destroy().await {
+                problems.push(format!("VM {}: {err:#}", r.name));
+            }
+        }
         anyhow::ensure!(
             problems.is_empty(),
-            "could not stop: {}",
+            "could not delete: {}. Nothing else was deleted",
             problems.join("; ")
         );
-        self.store().checkpoint()
+        Ok(())
     }
 }

@@ -1,6 +1,7 @@
 import { Inspector, Ledger } from "./components/Panels";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, live } from "./api";
+import { confirmDialog, noticeDialog } from "./components/Dialog";
 import { ReferencesEditor, type RefDraft } from "./components/References";
 import { useGlobalLive, useLocalStorage, useWorkspace } from "./hooks";
 import type {
@@ -11,7 +12,18 @@ import type {
 } from "./types";
 import { Login, Setup } from "./components/Auth";
 import { Chat, stateLabel } from "./components/Chat";
-import { Close, Dots, Gear, Logo, Panel, Plus, Menu } from "./components/Icons";
+import {
+  Chevron,
+  Close,
+  Dots,
+  Gear,
+  Logo,
+  Panel,
+  Plus,
+  Menu,
+  Trash,
+} from "./components/Icons";
+import { applyOrder, Grip, useReorder } from "./components/Reorder";
 import { ContextMenu, menuAt, type MenuAt } from "./components/Menu";
 import {
   Board,
@@ -152,6 +164,92 @@ function NewWorkspace({
   );
 }
 
+type UiPrefs = {
+  /** Workspace ids in the user's order, for each group. */
+  ws_order?: Record<string, string[]>;
+  group_order?: string[];
+  /** Groups whose workspaces are hidden. */
+  hidden?: string[];
+};
+
+type WsGroupT = { key: string; label: string; items: WorkspaceSummary[] };
+
+/** A group of workspaces in the sidebar: a header that moves the group and
+ *  hides or shows its workspaces, and workspaces that move in the group. */
+function WsGroup({
+  group,
+  many,
+  hidden,
+  dragging,
+  handle,
+  order,
+  onToggle,
+  onReorder,
+  renderItem,
+}: {
+  group: WsGroupT;
+  many: boolean;
+  hidden: boolean;
+  dragging: boolean;
+  handle: React.HTMLAttributes<HTMLButtonElement>;
+  order?: string[];
+  onToggle: () => void;
+  onReorder: (ids: string[]) => void;
+  renderItem: (
+    w: WorkspaceSummary,
+    handle: React.HTMLAttributes<HTMLButtonElement>,
+  ) => React.ReactNode;
+}) {
+  const items = applyOrder(group.items, (w) => w.id, order);
+  const r = useReorder(items, (w) => w.id, onReorder);
+  return (
+    <div
+      className={`ws-group ${dragging ? "dragging" : ""}`}
+      data-drag-id={group.key}
+    >
+      {many ? (
+        <div className="side-label group-head">
+          <button
+            className="group-toggle"
+            aria-expanded={!hidden}
+            title={hidden ? "Show these workspaces" : "Hide these workspaces"}
+            onClick={onToggle}
+          >
+            <Chevron open={!hidden} size={12} />
+            <span className="group-name">{group.label}</span>
+            {hidden && (
+              <span className="group-count">{group.items.length}</span>
+            )}
+          </button>
+          <button
+            className="drag-handle"
+            title="Drag to move this group (or use the arrow keys)"
+            aria-label={`Move the group ${group.label}`}
+            {...handle}
+          >
+            <Grip />
+          </button>
+        </div>
+      ) : (
+        <div className="side-label">{group.label}</div>
+      )}
+      {!hidden && (
+        <div ref={r.container}>
+          {r.sorted.map((w) => (
+            <div
+              key={w.id}
+              data-drag-id={w.id}
+              className={`drag-item ${r.dragging === w.id ? "dragging" : ""}`}
+            >
+              {renderItem(w, r.handle(w.id))}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 type PanelTab =
   "checklist" | "tasks" | "ledger" | "skills" | "envs" | "files" | "inference";
 const PANEL_TABS: PanelTab[] = [
@@ -266,28 +364,92 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
     const others = new Map<string, WorkspaceSummary[]>();
     for (const w of workspaces) {
       if (w.owner === me?.id) continue;
-      const k = w.owner_name ?? "";
+      // An owner this KodoKuru doesn't know counts as "no owner".
+      const k = w.owner_name ? w.owner : "";
       others.set(k, [...(others.get(k) ?? []), w]);
     }
     if (!others.size)
       return [{ key: "mine", label: "Workspaces", items: workspaces }];
+    const nameOf = (k: string) =>
+      workspaces.find((w) => w.owner === k)?.owner_name ?? "";
     return [
       ...(mine.length
         ? [{ key: "mine", label: "Your workspaces", items: mine }]
         : []),
       ...[...others.entries()]
-        .sort(([a], [b]) => (a === "" ? 1 : b === "" ? -1 : a.localeCompare(b)))
+        .sort(([a], [b]) =>
+          a === "" ? 1 : b === "" ? -1 : nameOf(a).localeCompare(nameOf(b)),
+        )
         .map(([k, items]) => ({
           key: "u:" + k,
-          label: k ? `${k}'s workspaces` : "No owner (admins only)",
+          label: k ? `${nameOf(k)}'s workspaces` : "No owner (admins only)",
           items,
         })),
     ];
   }, [workspaces, me?.id]);
+  // The user's own layout of the sidebar (saved on the server).
+  const [ui, setUi] = useState<UiPrefs>({});
+  useEffect(() => {
+    if (!me?.id) return;
+    api
+      .get<UiPrefs>("/me/ui")
+      .then(setUi)
+      .catch(() => {});
+  }, [me?.id]);
+  const saveUi = (u: UiPrefs) => {
+    setUi(u);
+    api.put("/me/ui", u).catch(() => {});
+  };
+  const orderedGroups = useMemo(
+    () => applyOrder(groups, (g) => g.key, ui.group_order),
+    [groups, ui.group_order],
+  );
+  const groupDrag = useReorder(
+    orderedGroups,
+    (g) => g.key,
+    (keys) => saveUi({ ...ui, group_order: keys }),
+  );
   useEffect(() => {
     if (workspaces.length && (!wsId || !workspaces.some((w) => w.id === wsId)))
       setWsId(workspaces[0].id);
   }, [workspaces, wsId, setWsId]);
+
+  const deleteWorkspace = async (id: string) => {
+    const w = workspaces.find((x) => x.id === id);
+    if (!w) return;
+    const readers = w.read_by?.map((r) => `"${r.name}"`).join(", ");
+    const ok = await confirmDialog({
+      title: `Delete "${w.name}"?`,
+      message: (
+        <>
+          <p>
+            KodoKuru deletes this workspace for good: its conversation, files,
+            attachments, checkpoints and VMs, with their disks. You cannot undo
+            this.
+          </p>
+          {readers && (
+            <p>
+              {readers} read{w.read_by!.length === 1 ? "s" : ""} this workspace.
+              They stop reading it.
+            </p>
+          )}
+        </>
+      ),
+      ok: "Delete for good",
+      danger: true,
+      confirmText: w.name,
+    });
+    if (!ok) return;
+    try {
+      await api.del(
+        `/workspaces/${id}?${new URLSearchParams({ confirm: w.name })}`,
+      );
+      if (wsId === id) setWsId(null);
+      await loadWs();
+    } catch (e: any) {
+      await noticeDialog("The workspace was not deleted", e.message);
+    }
+  };
 
   const { detail, events, streams, envLogs, phases } = useWorkspace(wsId);
   const current = detail?.agents.find((a) => a.agent.kind === "main");
@@ -369,50 +531,77 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           <Plus size={15} /> New workspace
         </button>
         <div className="side-scroll">
-          {groups.map((g) => (
-            <div key={g.key} className="ws-group">
-              <div className="side-label">{g.label}</div>
-              {g.items.map((w) => (
-                <div
-                  key={w.id}
-                  className={`ws-row ${wsMenu?.id === w.id ? "menu-open" : ""}`}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    setWsMenu({ at: menuAt(e), id: w.id });
-                  }}
-                >
-                  <button
-                    className={`ws-item ${w.id === wsId ? "on" : ""}`}
-                    onClick={() => (setWsId(w.id), setSettings(false))}
-                  >
-                    <span className={`status-dot ${dotClass(st(w))}`} />
-                    <span className="ws-text">
-                      <span className="ws-name">{w.name}</span>
-                      {st(w).state !== "idle" && (
-                        <span
-                          className={`ws-status ${st(w).state}`}
-                          title={st(w).detail}
-                        >
-                          {statusText(st(w))}
-                        </span>
-                      )}
-                    </span>
-                  </button>
-                  <button
-                    className="icon-btn small ws-more"
-                    title="Workspace menu"
-                    aria-label={`Menu for ${w.name}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
+          <div ref={groupDrag.container}>
+            {groupDrag.sorted.map((g) => (
+              <WsGroup
+                key={g.key}
+                group={g}
+                many={groups.length > 1}
+                hidden={!!ui.hidden?.includes(g.key)}
+                dragging={groupDrag.dragging === g.key}
+                handle={groupDrag.handle(g.key)}
+                order={ui.ws_order?.[g.key]}
+                onToggle={() =>
+                  saveUi({
+                    ...ui,
+                    hidden: ui.hidden?.includes(g.key)
+                      ? ui.hidden.filter((k) => k !== g.key)
+                      : [...(ui.hidden ?? []), g.key],
+                  })
+                }
+                onReorder={(ids) =>
+                  saveUi({ ...ui, ws_order: { ...ui.ws_order, [g.key]: ids } })
+                }
+                renderItem={(w, handle) => (
+                  <div
+                    key={w.id}
+                    className={`ws-row ${wsMenu?.id === w.id ? "menu-open" : ""}`}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
                       setWsMenu({ at: menuAt(e), id: w.id });
                     }}
                   >
-                    <Dots />
-                  </button>
-                </div>
-              ))}
-            </div>
-          ))}
+                    <button
+                      className="drag-handle"
+                      title="Drag to move (or use the arrow keys)"
+                      aria-label={`Move ${w.name}`}
+                      {...handle}
+                    >
+                      <Grip />
+                    </button>
+                    <button
+                      className={`ws-item ${w.id === wsId ? "on" : ""}`}
+                      onClick={() => (setWsId(w.id), setSettings(false))}
+                    >
+                      <span className={`status-dot ${dotClass(st(w))}`} />
+                      <span className="ws-text">
+                        <span className="ws-name">{w.name}</span>
+                        {st(w).state !== "idle" && (
+                          <span
+                            className={`ws-status ${st(w).state}`}
+                            title={st(w).detail}
+                          >
+                            {statusText(st(w))}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                    <button
+                      className="icon-btn small ws-more"
+                      title="Workspace menu"
+                      aria-label={`Menu for ${w.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setWsMenu({ at: menuAt(e), id: w.id });
+                      }}
+                    >
+                      <Dots />
+                    </button>
+                  </div>
+                )}
+              />
+            ))}
+          </div>
           {!workspaces.length && (
             <p className="muted small pad">No workspaces yet.</p>
           )}
@@ -482,6 +671,12 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
               label: "Workspace settings",
               icon: <Gear />,
               onClick: () => (setNav(false), setWsSettings(wsMenu.id)),
+            },
+            {
+              label: "Delete workspace…",
+              icon: <Trash />,
+              danger: true,
+              onClick: () => deleteWorkspace(wsMenu.id),
             },
           ]}
         />
