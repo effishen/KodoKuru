@@ -3554,3 +3554,51 @@ textarea.code-edit {
 .form > label.check.top {
   margin: 6px 0;
 }
+
+/* Sidebar alignment: the arrow of a group lines up with the status dots,
+   and the group name with the workspace names. */
+.group-head {
+  gap: 0;
+}
+.group-head .group-toggle {
+  padding-left: 0;
+}
+.group-head .group-toggle svg {
+  margin-right: 4px;
+  flex: none;
+}
+.users-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 4px 24px;
+  font-size: 12.5px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.users-check input {
+  margin: 0;
+}
+.group-head .group-toggle {
+  gap: 0;
+}
+.group-head .group-count {
+  margin-left: 6px;
+}
+
+/* Sidebar levels: group headers at the left edge, workspaces one step in. */
+.group-head {
+  padding-left: 8px;
+}
+.side-label {
+  padding-left: 8px;
+}
+.ws-row .ws-item {
+  padding-left: 32px;
+}
+.ws-row .drag-handle {
+  left: 10px;
+}
+.users-check {
+  padding-left: 8px;
+}

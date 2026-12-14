@@ -216,18 +216,6 @@ function WsGroup({
     >
       {many ? (
         <div className="side-label group-head">
-          {handle ? (
-            <button
-              className="drag-handle"
-              title="Drag to move this group (or use the arrow keys)"
-              aria-label={`Move the group ${group.label}`}
-              {...handle}
-            >
-              <Grip />
-            </button>
-          ) : (
-            <span className="drag-space" />
-          )}
           <button
             className="group-toggle"
             aria-expanded={!hidden}
@@ -240,6 +228,16 @@ function WsGroup({
               <span className="group-count">{group.items.length}</span>
             )}
           </button>
+          {handle && (
+            <button
+              className="drag-handle"
+              title="Drag to move this group (or use the arrow keys)"
+              aria-label={`Move the group ${group.label}`}
+              {...handle}
+            >
+              <Grip />
+            </button>
+          )}
         </div>
       ) : (
         <div className="side-label">{group.label}</div>
@@ -613,7 +611,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           // A choice closes the narrow sidebar; menus, hide/show and drag
           // handles do not.
           (e.target as HTMLElement).closest(
-            "button:not(.ws-more):not(.users-toggle):not(.group-toggle):not(.drag-handle)",
+            "button:not(.ws-more):not(.group-toggle):not(.drag-handle)",
           ) && setNav(false)
         }
       >
@@ -628,26 +626,21 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           {orderedGroups.length > 0 && (
             <>
               {mineGroup && <hr className="side-rule" />}
-              <button
-                className="side-label users-toggle"
-                aria-expanded={!ui.users_hidden}
-                title={
-                  ui.users_hidden
-                    ? "Show the workspaces of other users"
-                    : "Hide the workspaces of other users"
-                }
-                onClick={() =>
-                  saveUi({ ...ui, users_hidden: !ui.users_hidden })
-                }
-              >
-                <Chevron open={!ui.users_hidden} size={12} />
-                <span className="group-name">Users' workspaces</span>
+              <label className="users-check">
+                <input
+                  type="checkbox"
+                  checked={!ui.users_hidden}
+                  onChange={(e) =>
+                    saveUi({ ...ui, users_hidden: !e.target.checked })
+                  }
+                />
+                Show users' workspaces
                 {ui.users_hidden && (
                   <span className="group-count">
                     {orderedGroups.reduce((n, g) => n + g.items.length, 0)}
                   </span>
                 )}
-              </button>
+              </label>
               {!ui.users_hidden && (
                 <div ref={groupDrag.container} className="user-groups">
                   {groupDrag.sorted.map((g) =>
