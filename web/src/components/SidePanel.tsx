@@ -15,7 +15,7 @@ export function ChecklistView({ items }: { items: ChecklistItem[] }) {
   if (!items.length)
     return (
       <p className="muted small">
-        No checklist yet. Agents write one when they plan a task.
+        No checklist yet. The agent writes one before it changes anything.
       </p>
     );
   const done = items.filter((i) => i.status === "completed").length;
@@ -58,8 +58,8 @@ export function Board({ tasks }: { tasks: Task[] }) {
   if (!tasks.length)
     return (
       <p className="muted small">
-        No tasks. The agent records work here when it spans more than one
-        conversation.
+        No tasks. The agent records work here when the work continues in more
+        than one conversation.
       </p>
     );
   return (
@@ -219,7 +219,7 @@ export function Envs({
         ? {
             title: `Start VM “${name}”?`,
             message: absent
-              ? `It isn't created yet: KodoKuru downloads its image and builds it from the recipe first, which can take several minutes. It then runs with ${recipe.cpus} CPU and ${recipe.memory} of memory.`
+              ? `It does not exist yet. First KodoKuru downloads its image and makes it from the recipe. This can take some minutes. Then it runs with ${recipe.cpus} CPU and ${recipe.memory} of memory.`
               : `It boots with ${recipe.cpus} CPU and ${recipe.memory} of memory.`,
             ok: "Start",
           }
@@ -227,7 +227,7 @@ export function Envs({
           ? {
               title: `Stop VM “${name}”?`,
               message:
-                "Anything running in it is cut off, including the agent's commands. Files in /workspace are kept, and so is the VM's own disk.",
+                "All programs in it stop, also the commands of the agent. The files in /workspace stay, and the own disk of the VM stays.",
               ok: "Stop",
               danger: true,
             }
@@ -315,8 +315,7 @@ export function Envs({
                 </div>
                 {starting && prog.creating && (
                   <div className="muted small">
-                    The first start builds the VM: this can take several
-                    minutes.
+                    The first start makes the VM. This can take some minutes.
                   </div>
                 )}
               </div>
@@ -422,8 +421,8 @@ export function SkillsPanel({
   return (
     <div className="skills-panel">
       <p className="muted small">
-        The agent sees each skill's description and loads the instructions only
-        when a task needs them.
+        The agent sees the description of each skill. It loads the instructions
+        only when a task needs them.
       </p>
       {err && <div className="error small">{err}</div>}
       {skills.map((r) => (
@@ -472,7 +471,7 @@ export function SkillsPanel({
                       {r.evals > 0 && (
                         <button
                           className="btn small"
-                          title="Run the skill's evals with the library version and this one; promote only if this one does at least as well"
+                          title="Run the evals of the skill with the library version and with this version. Copy it to the library only if this version is as good or better."
                           onClick={() => act(r.skill.name, "evaluate-promote")}
                         >
                           Evaluate & promote
@@ -493,7 +492,7 @@ export function SkillsPanel({
                     (await confirmDialog({
                       title: `Remove ${r.skill.name} from this workspace?`,
                       message:
-                        "The agent can't use it here any more. The skill library keeps its own copy.",
+                        "The agent cannot use it in this workspace after this. The skill library keeps its own copy.",
                       ok: "Remove",
                       danger: true,
                     })) && act(r.skill.name, "remove")

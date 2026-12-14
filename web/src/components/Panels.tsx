@@ -47,9 +47,10 @@ export function Ledger({ wsId, version }: { wsId: string; version: number }) {
   return (
     <div className="ledger">
       <p className="muted small">
-        Lasting facts kept apart from the conversation, so they survive
-        compaction and new conversations. The agent records and searches them;
-        reviewers check the work against them and run the regression tests.
+        Facts that stay, separate from the conversation. They stay when KodoKuru
+        makes the conversation shorter, and in new conversations. The agent
+        records and searches them. Reviewers check the work against them, and
+        run the regression tests.
       </p>
       <div className="row-actions">
         <button
@@ -318,7 +319,7 @@ export function Inspector({
       <p className="muted small">
         Tokens are as reported by the server ("–" = not reported).{" "}
         {d.settings.capture_requests
-          ? "Full request bodies are being saved in the workspace's debug/requests folder."
+          ? "KodoKuru saves the full requests in the debug/requests folder of the workspace."
           : "Saving full request bodies is off (workspace settings)."}{" "}
         <button className="link small" onClick={() => exportFor(wsId)}>
           Export diagnostics

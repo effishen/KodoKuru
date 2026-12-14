@@ -160,7 +160,7 @@ export function Explorer({
     !dirty ||
     (await confirmDialog({
       title: "Discard your changes?",
-      message: `Your edits to ${file?.path} aren't saved.`,
+      message: `Your changes to ${file?.path} are not saved.`,
       ok: "Discard",
       cancel: "Keep editing",
       danger: true,
@@ -236,7 +236,7 @@ export function Explorer({
         r.state === "exists" &&
         (await confirmDialog({
           title: `Replace ${item.path}?`,
-          message: "A file with this name is already here.",
+          message: "A file with this name is already in this folder.",
           ok: "Replace",
           cancel: "Skip",
           danger: true,
@@ -274,7 +274,10 @@ export function Explorer({
       () => {},
     );
     if (r.state !== "done")
-      return setMsg({ ok: false, text: r.error ?? "couldn't create it" });
+      return setMsg({
+        ok: false,
+        text: r.error ?? "KodoKuru could not make it",
+      });
     setCreating(null);
     await load();
     await openFile(p);
@@ -297,7 +300,7 @@ export function Explorer({
     if (
       !(await confirmDialog({
         title: `Delete ${what}?`,
-        message: "This can't be undone.",
+        message: "You cannot undo this.",
         ok: "Delete",
         danger: true,
       }))
@@ -398,7 +401,9 @@ export function Explorer({
           <input
             autoFocus
             placeholder={
-              creating === "folder" ? "Folder name" : "File name, e.g. notes.md"
+              creating === "folder"
+                ? "Folder name"
+                : "File name, for example notes.md"
             }
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
@@ -477,7 +482,7 @@ export function Explorer({
                 {!ro && (
                   <button
                     className="icon-btn small"
-                    title="Rename or move (type a path to move)"
+                    title="Rename or move (type a path to move it)"
                     onClick={() => (setRenaming(e.name), setNewName(e.name))}
                   >
                     <Pencil size={14} />
@@ -688,9 +693,9 @@ export function Explorer({
       </div>
       <p className="explorer-about muted small">
         {root === "files"
-          ? "The agent's working folder: it reads, creates and changes files here (/workspace in its VM)."
+          ? "The working folder of the agent: it reads, makes and changes files here (/workspace in its VM)."
           : root === "inputs"
-            ? "Files you give the agent to read, such as files attached in the chat. It can't change them (/inputs in its VM)."
+            ? "Files that you give the agent to read, for example files that you attach in the chat. The agent cannot change them (/inputs in its VM)."
             : `The files of the workspace "${refTitle}", which this workspace reads. Read-only here; change them in that workspace (${root.replace("ref:", "/refs/")}/files for the agent).`}
       </p>
       {uploads.length > 0 && (

@@ -89,9 +89,9 @@ function NewWorkspace({
           </button>
         </div>
         <p className="muted small">
-          Each workspace is an isolated folder with its own agent, skills,
-          files, environments and history. Copy the folder to move it to another
-          machine.
+          Each workspace is a separate folder with its own agent, skills, files,
+          VMs and history. To move a workspace to a different machine, copy its
+          folder.
         </p>
         <label className="form">
           Name
@@ -99,7 +99,7 @@ function NewWorkspace({
             autoFocus
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="e.g. Router firmware analysis"
+            placeholder="For example: Router firmware analysis"
             onKeyDown={(e) => e.key === "Enter" && name && create()}
           />
         </label>
@@ -119,9 +119,9 @@ function NewWorkspace({
                   : ""}{" "}
                 ·{" "}
                 {t.settings.verification === "reviewer"
-                  ? "independent review"
+                  ? "independent reviewer"
                   : t.settings.verification === "off"
-                    ? "no verification"
+                    ? "no check"
                     : "self-check"}
               </span>
             </button>
@@ -129,7 +129,8 @@ function NewWorkspace({
         </div>
         <div className="form">
           <EngineSelect
-            label="Engine for this workspace's agent (change it later: right-click the workspace → Workspace settings)"
+            label="Engine of the agent"
+            hint="The model that the agent of this workspace uses. You can change it later in the chat box or in the workspace settings."
             info={engines}
             value={engine}
             onChange={setEngine}
@@ -684,7 +685,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           {vmChecked !== true && isAdmin && (
             <button className="vm-hint" onClick={() => setSettings(true)}>
               {vmChecked === false
-                ? "VM check failed on this machine"
+                ? "The VM check on this machine failed"
                 : "VMs not checked on this machine"}{" "}
               · Settings → About
             </button>
@@ -706,7 +707,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
             </span>
             <button
               className="link small"
-              title="End this browser session; agents keep working"
+              title="Log out of this browser. The agents continue their work."
               onClick={logout}
             >
               Log out
@@ -789,7 +790,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
                 {detail.manifest.owner && detail.manifest.owner !== me?.id && (
                   <span
                     className="pill owner-pill"
-                    title="An admin is viewing another user's workspace"
+                    title="You are an admin, and this is the workspace of a different user."
                   >
                     {workspaces.find((w) => w.id === detail.manifest.id)
                       ?.owner_name ?? "no owner"}
@@ -833,7 +834,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
                 )}
                 <label
                   className="toggle small"
-                  title="Show harness messages, completion checks and helper task details"
+                  title="Show the messages of KodoKuru, the completion checks and the details of helper tasks"
                 >
                   <input
                     type="checkbox"

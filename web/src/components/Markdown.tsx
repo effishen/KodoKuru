@@ -8,9 +8,13 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
     <div className="md">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
-        rehypePlugins={[[rehypeHighlight, { detect: true, ignoreMissing: true }]]}
+        rehypePlugins={[
+          [rehypeHighlight, { detect: true, ignoreMissing: true }],
+        ]}
         components={{
-          a: ({ node: _n, ...p }) => <a {...p} target="_blank" rel="noreferrer" />,
+          a: ({ node: _n, ...p }) => (
+            <a {...p} target="_blank" rel="noreferrer" />
+          ),
         }}
       >
         {text}
