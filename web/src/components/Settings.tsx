@@ -4,6 +4,7 @@ import { VmCheck } from "./VmCheck";
 import { Close, Download } from "./Icons";
 import { confirmDialog } from "./Dialog";
 import { WorkspaceReferences } from "./References";
+import { Check, Field, FieldGroup, InfoTip } from "./Field";
 import {
   Engines,
   engineList,
@@ -55,8 +56,8 @@ export function Settings({
     ? [
         "engines",
         "secrets",
-        "prompts",
         "skills",
+        "prompts",
         "evals",
         "users",
         "security",
@@ -86,7 +87,7 @@ export function Settings({
             className={tab === t ? "on" : ""}
             onClick={() => setTab(t)}
           >
-            {t[0].toUpperCase() + t.slice(1)}
+            {TAB_LABELS[t]}
           </button>
         ))}
       </div>
@@ -105,6 +106,18 @@ export function Settings({
   );
 }
 
+const TAB_LABELS: Record<Tab, string> = {
+  engines: "Engines",
+  secrets: "Secrets",
+  skills: "Skills",
+  prompts: "Working styles",
+  evals: "Evals",
+  users: "Users",
+  security: "Security",
+  export: "Export",
+  about: "About",
+};
+
 type Part = {
   id: string;
   label: string;
@@ -117,52 +130,52 @@ const PARTS: Part[] = [
   {
     id: "calls",
     label: "Model-call record",
-    what: "When each model call ran, which engine, token counts, speed and errors. No text.",
+    what: "The time, engine, token counts, speed and errors of each model call. No text.",
   },
   {
     id: "conversation",
     label: "Conversations",
-    what: "Your messages, the agents' replies, their tool calls, notices and checks, as a readable transcript and raw events.",
+    what: "Your messages, the replies of the agents, their tool calls, the notices and the checks. As a transcript and as raw events.",
     sensitive: true,
   },
   {
     id: "thinking",
     label: "The models' thinking",
-    what: "Reasoning shown in the Thought process sections.",
+    what: "The text in the Thought process sections.",
     under: "conversation",
   },
   {
     id: "tool_results",
     label: "Tool results",
-    what: "What commands printed and what the agents read. Can quote file contents.",
+    what: "The output of commands and the text that agents read. This can include file contents.",
     sensitive: true,
     under: "conversation",
   },
   {
     id: "prompts",
-    label: "Prompts",
-    what: "Prompt profiles and each workspace's extra instructions.",
+    label: "Working styles and instructions",
+    what: "The working styles, and the extra instructions of each workspace.",
   },
   {
     id: "skills",
     label: "Skills",
-    what: "The skill library and each workspace's skills.",
+    what: "The skill library, and the skills of each workspace.",
   },
   {
     id: "ledger",
     label: "Ledger, tasks and checklists",
-    what: "Requirements, decisions, known failures and tests the agents recorded.",
+    what: "The requirements, decisions, known failures and tests that the agents recorded.",
   },
   {
     id: "evals",
     label: "Evals",
-    what: "Eval cases and results.",
+    what: "The eval cases and their results.",
     admin: true,
   },
   {
     id: "requests",
-    label: "Saved request bodies",
-    what: "Everything sent to the model, file contents included. Only exists for workspaces that save request bodies (a debugging setting).",
+    label: "Saved requests",
+    what: 'All that was sent to the model, also file contents. Only workspaces with the debugging setting "Save the full requests" have them.',
     sensitive: true,
   },
 ];
@@ -221,9 +234,10 @@ function Export({ isAdmin, only }: { isAdmin: boolean; only?: string }) {
   return (
     <div className="form export">
       <p className="muted">
-        Download one .zip to share for a review of how KodoKuru and its agents
-        work, or with a problem report. You choose what goes in. Settings,
-        engines (without keys) and versions are always included.
+        Download one .zip file to share: for a review of how KodoKuru and its
+        agents work, or with a problem report. You choose the contents. The file
+        always contains the settings, the engines (without keys) and the
+        versions.
       </p>
       <div className="seg export-presets" role="group" aria-label="Presets">
         <button
@@ -243,11 +257,11 @@ function Export({ isAdmin, only }: { isAdmin: boolean; only?: string }) {
         <legend>Workspaces</legend>
         <label className="check">
           <input type="radio" checked={all} onChange={() => setAll(true)} /> All
-          the workspaces you can see ({spaces.length})
+          the workspaces that you can see ({spaces.length})
         </label>
         <label className="check">
           <input type="radio" checked={!all} onChange={() => setAll(false)} />{" "}
-          Only these:
+          Only the workspaces below:
         </label>
         {!all && (
           <div className="export-ws">
@@ -270,7 +284,7 @@ function Export({ isAdmin, only }: { isAdmin: boolean; only?: string }) {
         )}
       </fieldset>
       <fieldset className="export-box">
-        <legend>What to include</legend>
+        <legend>Contents</legend>
         {parts.map((p) => (
           <label
             key={p.id}
@@ -295,10 +309,10 @@ function Export({ isAdmin, only }: { isAdmin: boolean; only?: string }) {
         ))}
       </fieldset>
       <p className="muted small">
-        Never included: the workspace files, attachments, command outputs,
-        checkpoints, VM disks, the vault and API keys. Any secret value that
-        appears in the text is replaced by «secret:NAME».
-        {!isAdmin && " As a member, you export only your own workspaces."}
+        The file never contains the workspace files, attachments, command
+        outputs, checkpoints, VM disks, the vault or API keys. KodoKuru replaces
+        each secret value in the text with «secret:NAME».
+        {!isAdmin && " As a member, you can export only your own workspaces."}
       </p>
       <div className="row-actions">
         <a
@@ -309,7 +323,7 @@ function Export({ isAdmin, only }: { isAdmin: boolean; only?: string }) {
           <Download size={15} /> Download .zip
         </a>
         {none && (
-          <span className="muted small">Choose at least one workspace.</span>
+          <span className="muted small">Select one or more workspaces.</span>
         )}
       </div>
     </div>
@@ -340,27 +354,30 @@ function Secrets() {
   return (
     <div>
       <p className="muted">
-        Secrets are encrypted in the home folder's vault with a key only your
-        password (or recovery key) can unlock. Values are never shown again or
-        sent to agents.
+        A secret is a value such as an API key. KodoKuru keeps it encrypted in
+        the vault in the home folder. Only an admin password or the recovery key
+        can unlock the vault. KodoKuru never shows a value again, and agents
+        never see it. To use a secret in an engine, write{" "}
+        <code>secret:NAME</code> in its API key (the engine form does this for
+        you).
       </p>
       <ul className="secret-list">
         {names.map((n) => (
           <li key={n}>
             <code>secret:{n}</code>
             <button
-              className="link danger"
+              className="btn small ghost danger"
               onClick={async () =>
                 (await confirmDialog({
-                  title: `Delete secret ${n}?`,
+                  title: `Delete the secret ${n}?`,
                   message:
-                    "Engines or VMs that use it stop working until you add it again.",
+                    "Engines and VMs that use it stop until you add it again.",
                   ok: "Delete",
                   danger: true,
                 })) && api.del(`/secrets/${n}`).then(load)
               }
             >
-              delete
+              Delete
             </button>
           </li>
         ))}
@@ -368,12 +385,12 @@ function Secrets() {
       </ul>
       <div className="inline-form">
         <input
-          placeholder="name, e.g. omlx"
+          placeholder="Name, for example omlx"
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
         <input
-          placeholder="value"
+          placeholder="Value"
           type="password"
           value={value}
           onChange={(e) => setValue(e.target.value)}
@@ -423,50 +440,62 @@ function Skills() {
     const set = (k: keyof Skill, v: any) => setEdit({ ...edit, [k]: v });
     return (
       <div className="form role-form">
-        <label>
-          Name (lowercase-with-dashes)
+        <Field
+          label="Name"
+          hint="Lowercase letters, digits and -. You cannot change the name later."
+        >
           <input
             value={edit.name}
             disabled={!isNew}
             onChange={(e) => set("name", e.target.value)}
           />
-        </label>
-        <label>
-          Description — decides when the skill is used; start with "Use when…"
+        </Field>
+        <Field
+          label="Description"
+          hint='The agent reads only this to decide when to load the skill. Start with "Use when…", and name the kind of work.'
+        >
           <input
             value={edit.description}
             onChange={(e) => set("description", e.target.value)}
           />
-        </label>
-        <label>
-          Extra tool groups it unlocks (comma separated)
-          <input
-            value={edit.tools.join(", ")}
-            onChange={(e) =>
-              set(
-                "tools",
-                e.target.value
-                  .split(",")
-                  .map((x) => x.trim())
-                  .filter(Boolean),
-              )
-            }
-          />
-        </label>
-        <div className="muted small">
-          {groups.map(([g, d]) => `${g}: ${d}`).join(" · ")}
-        </div>
-        <label>
-          Instructions (Markdown)
+        </Field>
+        <FieldGroup
+          label="Tools that the skill adds"
+          hint="When the agent loads the skill, it also gets these groups of tools. Most skills need none. Point to a group to see what it contains."
+        >
+          <div className="checks-inline">
+            {groups.map(([g, d]) => (
+              <label key={g} className="check" title={d}>
+                <input
+                  type="checkbox"
+                  checked={edit.tools.includes(g)}
+                  onChange={(e) =>
+                    set(
+                      "tools",
+                      e.target.checked
+                        ? [...edit.tools, g]
+                        : edit.tools.filter((x) => x !== g),
+                    )
+                  }
+                />{" "}
+                {g}
+              </label>
+            ))}
+          </div>
+        </FieldGroup>
+        <Field
+          label="Instructions (Markdown)"
+          hint="The steps that the agent follows when it uses the skill."
+        >
           <textarea
             rows={16}
             value={edit.body}
             onChange={(e) => set("body", e.target.value)}
           />
-        </label>
+        </Field>
         <div className="muted small">
-          ~{Math.round((edit.body.length * 2) / 7)} tokens — keep skills short;
-          local models have small context windows.
+          About {Math.round((edit.body.length * 2) / 7)} tokens. Keep skills
+          short, because local models have small contexts.
         </div>
         {!isNew && (
           <SkillHistory
@@ -489,12 +518,13 @@ function Skills() {
   return (
     <div>
       <p className="muted">
-        Skills are procedures the agent loads only when a task needs them.
-        Built-ins ship with KodoKuru; saving one makes your own copy that
-        overrides it. New workspaces copy the skills their template lists. The
-        flags help keep the library small and distinct: remove skills that are
-        never used, shorten large ones, merge overlapping ones, and add evals so
-        changes can be measured.
+        A skill is a procedure for one kind of work. The agent loads it only
+        when the task needs it. KodoKuru has built-in skills. When you save a
+        built-in skill, your version replaces it. A new workspace gets the
+        skills of its template. The labels on each skill help to keep the
+        library small and clear: remove skills that are not used, make large
+        skills shorter, merge skills that overlap, and add evals to measure
+        changes.
       </p>
       <button
         className="btn"
@@ -523,9 +553,9 @@ function Skills() {
             </div>
             <div className="muted small">{r.skill.description}</div>
             <div className="small">
-              used {r.uses}× · in {r.workspaces} workspace
-              {r.workspaces === 1 ? "" : "s"} · ~{r.tokens} tokens · {r.evals}{" "}
-              eval{r.evals === 1 ? "" : "s"}
+              Used {r.uses}× · in {r.workspaces} workspace
+              {r.workspaces === 1 ? "" : "s"} · about {r.tokens} tokens ·{" "}
+              {r.evals} eval{r.evals === 1 ? "" : "s"}
             </div>
             {r.flags.length > 0 && (
               <div className="flags">
@@ -541,22 +571,23 @@ function Skills() {
             )}
             {r.source && r.source !== "builtin" && (
               <button
-                className="link danger small"
+                className="btn small ghost danger"
                 onClick={async (e) => {
                   e.stopPropagation();
                   if (
                     await confirmDialog(
                       r.source === "override"
                         ? {
-                            title: `Restore the built-in ${r.skill.name}?`,
-                            message: "Your version of this skill is removed.",
-                            ok: "Restore built-in",
+                            title: `Use the built-in ${r.skill.name} again?`,
+                            message:
+                              "KodoKuru deletes your version of this skill.",
+                            ok: "Reset to built-in",
                             danger: true,
                           }
                         : {
                             title: `Delete ${r.skill.name}?`,
                             message:
-                              "It's removed from the skill library. Workspaces that already use it keep their copy.",
+                              "KodoKuru removes it from the skill library. Workspaces that use it keep their copy.",
                             ok: "Delete",
                             danger: true,
                           },
@@ -565,7 +596,7 @@ function Skills() {
                     api.del(`/skills/${r.skill.name}`).then(load);
                 }}
               >
-                {r.source === "override" ? "restore built-in" : "delete"}
+                {r.source === "override" ? "Reset to built-in" : "Delete"}
               </button>
             )}
           </div>
@@ -841,7 +872,7 @@ function Evals({ health }: { health: EngineHealth[] }) {
       </table>
       <div className="inline-form wrap">
         <select value={engine} onChange={(e) => setEngine(e.target.value)}>
-          <option value="">Engine: workspace default</option>
+          <option value="">Engine: as in the workspace</option>
           {chat.map((h) => (
             <option key={h.id} value={h.id}>
               Engine: {h.id}
@@ -852,13 +883,13 @@ function Evals({ health }: { health: EngineHealth[] }) {
           value={verification}
           onChange={(e) => setVerification(e.target.value)}
         >
-          <option value="">Verification: template default</option>
-          <option value="off">Verification: off</option>
-          <option value="self_check">Verification: self-check</option>
-          <option value="reviewer">Verification: independent reviewer</option>
+          <option value="">Check: as in the template</option>
+          <option value="off">Check: none</option>
+          <option value="self_check">Check: self-check</option>
+          <option value="reviewer">Check: independent reviewer</option>
         </select>
         <select value={runs} onChange={(e) => setRuns(+e.target.value)}>
-          <option value={0}>Runs: each case's own</option>
+          <option value={0}>Runs: as in each case</option>
           {[1, 2, 3, 5, 10].map((n) => (
             <option key={n} value={n}>
               Runs: {n} per case
@@ -866,7 +897,7 @@ function Evals({ health }: { health: EngineHealth[] }) {
           ))}
         </select>
         <input
-          placeholder="Label (e.g. qwen3 + reviewer)"
+          placeholder="Name of the run, for example qwen3 + reviewer"
           value={label}
           onChange={(e) => setLabel(e.target.value)}
         />
@@ -901,16 +932,16 @@ function Evals({ health }: { health: EngineHealth[] }) {
               <b>{rep.options.label || rep.id}</b>
               <span className="muted small">
                 {rep.status} · {rep.options.engine || "default engine"} ·{" "}
-                {rep.options.verification ?? "template verification"}
+                {rep.options.verification ?? "check as in the template"}
               </span>
               <span className="report-score">
                 {st.passed}/{st.runs} passed
                 {st.skipped ? ` · ${st.skipped} skipped` : ""}
               </span>
               <span className="muted small">
-                ~{st.avgSec}s/run ·{" "}
+                about {st.avgSec} s for each run ·{" "}
                 {st.tokens == null
-                  ? "tokens unknown (not reported by the server)"
+                  ? "tokens unknown (the server does not report them)"
                   : `${st.tokens.toLocaleString()} tokens`}
                 {rep.limits &&
                   Object.entries(rep.limits).map(([id, l]) => (
@@ -1036,113 +1067,6 @@ const WS_TABS: [WsTab, string][] = [
   ["refs", "Workspace access"],
   ["advanced", "Advanced"],
 ];
-
-/** An ⓘ next to a setting: hover or focus shows what the setting does at
- *  once; a click or a tap keeps the text open under the setting (phones
- *  have no hover). */
-function InfoTip({
-  hint,
-  open,
-  onToggle,
-}: {
-  hint: React.ReactNode;
-  open: boolean;
-  onToggle: () => void;
-}) {
-  return (
-    <span className="info-tip">
-      <button
-        type="button"
-        className="info-btn"
-        aria-label={open ? "Hide the explanation" : "What does this do?"}
-        aria-expanded={open}
-        onClick={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          onToggle();
-        }}
-      >
-        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
-          <circle
-            cx="12"
-            cy="12"
-            r="9.5"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.8"
-          />
-          <circle cx="12" cy="7.6" r="1.3" fill="currentColor" />
-          <path
-            d="M12 11v6"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-          />
-        </svg>
-      </button>
-      {!open && (
-        <span className="info-bubble" role="tooltip">
-          {hint}
-        </span>
-      )}
-    </span>
-  );
-}
-
-/** One setting: its name with an ⓘ, and the control. */
-export function Field({
-  label,
-  hint,
-  children,
-}: {
-  label: React.ReactNode;
-  hint?: React.ReactNode;
-  children: React.ReactNode;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <label>
-      <span className="field-label">
-        {label}
-        {hint && (
-          <InfoTip hint={hint} open={open} onToggle={() => setOpen(!open)} />
-        )}
-      </span>
-      {children}
-      {open && <span className="muted small block">{hint}</span>}
-    </label>
-  );
-}
-
-function Check({
-  label,
-  hint,
-  checked,
-  onChange,
-}: {
-  label: React.ReactNode;
-  hint: React.ReactNode;
-  checked: boolean;
-  onChange: (v: boolean) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <label className="check top">
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={(e) => onChange(e.target.checked)}
-      />
-      <span>
-        <span className="field-label">
-          {label}
-          <InfoTip hint={hint} open={open} onToggle={() => setOpen(!open)} />
-        </span>
-        {open && <span className="muted small block">{hint}</span>}
-      </span>
-    </label>
-  );
-}
 
 function EnginesAllowed({
   engines,
@@ -1773,29 +1697,29 @@ function ConnectionSecurity({ app }: { app: AppState }) {
       <h3>This connection</h3>
       {!t ? (
         <p className="small">
-          Not encrypted: KodoKuru is serving plain HTTP (started with --no-tls).
+          Not encrypted: KodoKuru uses plain HTTP (it started with --no-tls).
         </p>
       ) : t.post_quantum ? (
         <p className="small">
-          Post-quantum protected: {t.version.replace("TLSv1_3", "TLS 1.3")} with
-          the hybrid key exchange <code>{t.key_exchange}</code> (X25519 +
-          ML-KEM-768). Traffic recorded today can't be decrypted later by a
-          quantum computer.
+          Post-quantum protection: {t.version.replace("TLSv1_3", "TLS 1.3")}{" "}
+          with the hybrid key exchange <code>{t.key_exchange}</code> (X25519 +
+          ML-KEM-768). A quantum computer cannot decrypt a recording of this
+          traffic later.
         </p>
       ) : (
         <p className="small">
-          Classical only: your browser negotiated{" "}
-          <code>{t.key_exchange || "unknown"}</code>. KodoKuru offers
-          post-quantum key exchange, but this browser doesn't support it; update
-          it (Chrome 131+, Firefox 132+, Safari 26+) for post-quantum
-          protection.
+          Classical protection only: your browser uses{" "}
+          <code>{t.key_exchange || "unknown"}</code>. KodoKuru offers a
+          post-quantum key exchange, but this browser does not support it. For
+          post-quantum protection, update the browser (Chrome 131 or later,
+          Firefox 132 or later, Safari 26 or later).
         </p>
       )}
       <p className="muted small">
-        Secrets in the vault use 256-bit keys (XChaCha20-Poly1305, Argon2id),
-        which quantum computers don't meaningfully weaken. The certificate's
-        signature is still classical because browsers don't accept post-quantum
-        certificates yet.
+        The vault uses 256-bit keys (XChaCha20-Poly1305, Argon2id). Quantum
+        computers do not make these keys much weaker. The signature of the
+        certificate is still classical, because browsers do not accept
+        post-quantum certificates yet.
       </p>
     </div>
   );
@@ -1812,8 +1736,8 @@ function Security({ app }: { app: AppState }) {
       <ConnectionSecurity app={app} />
       <h3>Change your password</h3>
       <p className="muted small">
-        Logged in as <b>{app.user?.name}</b> ({app.user?.role}). Changing it
-        logs out your other browsers.
+        You are logged in as <b>{app.user?.name}</b> ({app.user?.role}). A new
+        password logs out your other browsers.
       </p>
       <label>
         Current password{" "}
@@ -1824,7 +1748,7 @@ function Security({ app }: { app: AppState }) {
         />
       </label>
       <label>
-        New password{" "}
+        New password (8 characters or more){" "}
         <input
           type="password"
           value={nw}
@@ -1836,7 +1760,7 @@ function Security({ app }: { app: AppState }) {
         disabled={!cur || nw.length < 8}
         onClick={() =>
           api.post("/password", { current: cur, new: nw }).then(
-            () => (setMsg("Password changed."), setCur(""), setNw("")),
+            () => (setMsg("The password is changed."), setCur(""), setNw("")),
             (e) => setMsg(e.message),
           )
         }
@@ -1847,10 +1771,12 @@ function Security({ app }: { app: AppState }) {
         <>
           <h3>Recovery key</h3>
           <p className="muted small">
-            Creates a new recovery key; the old one stops working.
+            The recovery key unlocks KodoKuru if all admins forget their
+            passwords. Keep it in a safe place, away from this machine. A new
+            recovery key replaces the old one, and the old one stops working.
           </p>
           <label>
-            Password{" "}
+            Your password{" "}
             <input
               type="password"
               value={pw}
@@ -1871,7 +1797,7 @@ function Security({ app }: { app: AppState }) {
                 )
             }
           >
-            New recovery key
+            Make a new recovery key
           </button>
           {key && <div className="recovery-key">{key}</div>}
         </>
@@ -1899,7 +1825,7 @@ function About({ app }: { app: AppState }) {
         <p className="muted small">
           {app.vm_checked
             ? "VMs work on this machine."
-            : "An admin hasn't checked VMs on this machine yet."}
+            : "An admin did not check VMs on this machine yet."}
         </p>
       )}
       <h3>VM prerequisites</h3>
@@ -1920,8 +1846,8 @@ function About({ app }: { app: AppState }) {
         </table>
       )}
       <p className="muted small">
-        Fix missing items with <code>kodokuru doctor --fix</code> in a terminal
-        on the KodoKuru machine.
+        To install missing items, run <code>kodokuru doctor --fix</code> in a
+        terminal on the KodoKuru machine.
       </p>
     </div>
   );
@@ -1957,13 +1883,13 @@ function Prompts() {
   return (
     <div className="form">
       <p className="muted small">
-        A profile is the working-style part of the system prompt (choose one per
-        workspace in its Workspace settings: right-click it in the sidebar).
-        Profiles shape how the agent works; they never change what it may do:
-        approvals, read-only modes and sandboxes are enforced by KodoKuru
-        itself. Engines can add model-specific text with{" "}
-        <code>prompt_append</code>, and workspaces their own instructions. See
-        the exact result in a workspace's Inference panel.
+        A working style is the part of the agent's instructions that tells how
+        it works: for example step by step with checks, or free for stories.
+        Each workspace selects one (Workspace settings → Agent). A working style
+        never changes what the agent is allowed to do: KodoKuru itself enforces
+        approvals, read-only modes and sandboxes. Engines can add text for their
+        model (<code>prompt_append</code>), and workspaces can add their own
+        instructions. The Inference panel of a workspace shows the full result.
       </p>
       {list.map((p) => (
         <div key={p.name} className="skill-card">
@@ -1973,17 +1899,35 @@ function Prompts() {
           <div className="muted small">{p.description}</div>
           <div className="row-actions">
             <button
-              className="link small"
+              className="btn small ghost"
               onClick={() => setEdit({ name: p.name, text: p.text })}
             >
-              edit
+              Edit
             </button>
             {p.source !== "builtin" && (
               <button
-                className="link danger small"
-                onClick={() => api.del(`/prompts/${p.name}`).then(load)}
+                className="btn small ghost danger"
+                onClick={async () =>
+                  (await confirmDialog(
+                    p.source === "overridden"
+                      ? {
+                          title: `Use the built-in ${p.name} again?`,
+                          message:
+                            "KodoKuru deletes your version of this working style.",
+                          ok: "Reset to built-in",
+                          danger: true,
+                        }
+                      : {
+                          title: `Delete the working style ${p.name}?`,
+                          message:
+                            "Workspaces that use it get the engineering style.",
+                          ok: "Delete",
+                          danger: true,
+                        },
+                  )) && api.del(`/prompts/${p.name}`).then(load)
+                }
               >
-                {p.source === "overridden" ? "reset to built-in" : "delete"}
+                {p.source === "overridden" ? "Reset to built-in" : "Delete"}
               </button>
             )}
           </div>
@@ -1993,13 +1937,13 @@ function Prompts() {
         className="btn ghost small"
         onClick={() => setEdit({ name: "", text: "", isNew: true })}
       >
-        New profile
+        New working style
       </button>
       {edit && (
         <div className="skill-edit">
           {edit.isNew && (
             <input
-              placeholder="name (a-z, 0-9, -)"
+              placeholder="Name (a-z, 0-9 and -)"
               value={edit.name}
               onChange={(e) => setEdit({ ...edit, name: e.target.value })}
             />
@@ -2058,7 +2002,7 @@ function SkillHistory({
               className="link small"
               onClick={() => onRestore(body(v.text))}
             >
-              load into editor
+              Load into the editor
             </button>
           </summary>
           <pre className="plain small">{v.text}</pre>
@@ -2127,12 +2071,13 @@ function Users({ app }: { app: AppState }) {
   return (
     <div className="form">
       <p className="muted small">
-        <b>Admins</b> see and manage everything: every workspace, engines,
-        secrets, skills and users. Their password can unlock KodoKuru after a
-        restart. <b>Members</b> see only their own workspaces, use only the
-        engines an admin shares with them (Settings → Engines), and their
-        workspaces run commands only inside their own VMs. A member's password
-        can't decrypt anything, so after a restart an admin logs in first.
+        <b>Admins</b> see and manage all: all workspaces, engines, secrets,
+        skills and users. The password of an admin unlocks KodoKuru after a
+        restart. <b>Members</b> see only their own workspaces. They can use only
+        the engines that an admin shares with them (Settings → Engines), and
+        their workspaces run commands only in their own VMs. The password of a
+        member cannot decrypt anything. Thus after a restart, an admin must log
+        in first.
       </p>
       <div className="user-list">
         {users.map((u) => (
@@ -2150,7 +2095,7 @@ function Users({ app }: { app: AppState }) {
             </div>
             {u.role === "admin" && !u.can_unlock && (
               <div className="muted small">
-                Can unlock KodoKuru after their next login.
+                This admin can unlock KodoKuru after the next login.
               </div>
             )}
             {resetFor === u.id ? (
@@ -2158,7 +2103,7 @@ function Users({ app }: { app: AppState }) {
                 <input
                   type="password"
                   className="grow"
-                  placeholder="New password (8+ characters)"
+                  placeholder="New password (8 characters or more)"
                   autoComplete="new-password"
                   value={resetPw}
                   onChange={(e) => setResetPw(e.target.value)}
@@ -2169,7 +2114,7 @@ function Users({ app }: { app: AppState }) {
                   onClick={() =>
                     run(
                       api.put(`/users/${u.id}`, { password: resetPw }),
-                      `New password set for ${u.name}; their browsers were logged out.`,
+                      `${u.name} has a new password. KodoKuru logged out their browsers.`,
                     ).then(() => (setResetFor(null), setResetPw("")))
                   }
                 >
@@ -2186,20 +2131,20 @@ function Users({ app }: { app: AppState }) {
               <div className="row-actions">
                 {u.id !== me && (
                   <button
-                    className="link small"
+                    className="btn small ghost"
                     onClick={() => (setResetFor(u.id), setResetPw(""))}
                   >
-                    reset password
+                    Set a new password
                   </button>
                 )}
                 {u.id === me && (
                   <span className="muted small">
-                    Change your own password in Security.
+                    You change your own password in Security.
                   </span>
                 )}
                 {u.id !== me && (
                   <button
-                    className="link small"
+                    className="btn small ghost"
                     onClick={() =>
                       run(
                         api.put(`/users/${u.id}`, {
@@ -2211,24 +2156,24 @@ function Users({ app }: { app: AppState }) {
                       )
                     }
                   >
-                    {u.role === "admin" ? "make member" : "make admin"}
+                    {u.role === "admin" ? "Make member" : "Make admin"}
                   </button>
                 )}
                 {u.id !== me && (
                   <button
-                    className="link small danger"
+                    className="btn small ghost danger"
                     onClick={async () =>
                       (await confirmDialog({
                         title: `Remove ${u.name}?`,
                         message:
-                          "They can no longer log in. Their workspaces stay, visible to admins, who can give them to someone else.",
+                          "They cannot log in after this. Their workspaces stay. Admins see them, and can give them to a different user.",
                         ok: "Remove",
                         danger: true,
                       })) &&
                       run(api.del(`/users/${u.id}`), `${u.name} removed.`)
                     }
                   >
-                    remove
+                    Remove
                   </button>
                 )}
               </div>
@@ -2252,7 +2197,7 @@ function Users({ app }: { app: AppState }) {
               value={name}
               autoFocus
               autoComplete="off"
-              placeholder="e.g. alex"
+              placeholder="For example alex"
               onChange={(e) => setName(e.target.value)}
             />
           </label>
@@ -2267,14 +2212,15 @@ function Users({ app }: { app: AppState }) {
                 <b>{r === "member" ? "Member" : "Admin"}</b>
                 <span className="muted small">
                   {r === "member"
-                    ? "Their own workspaces only, with the engines you share."
-                    : "Everything, including users, secrets and every workspace."}
+                    ? "Only their own workspaces, with the engines that you share."
+                    : "All, also users, secrets and all workspaces."}
                 </span>
               </button>
             ))}
           </div>
           <label>
-            Password (tell them; they can change it in Settings → Security)
+            Password (8 characters or more; tell it to the user, who can change
+            it in Settings → Security)
             <input
               type="password"
               autoComplete="new-password"

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { confirmDialog } from "./Dialog";
+import { Check, Field } from "./Field";
 import type { EngineHealth } from "../types";
 
 /** An engine as stored in engines.toml (only the fields the UI uses). */
@@ -47,30 +48,30 @@ const TYPES: { type: EngineType; title: string; blurb: string }[] = [
     type: "local",
     title: "Your own model server",
     blurb:
-      "oMLX, llama.cpp, vLLM, Ollama… (OpenAI-compatible). Everything stays on your hardware.",
+      "oMLX, llama.cpp, vLLM, Ollama and others (OpenAI-compatible). All data stays on your hardware.",
   },
   {
     type: "claude_sub",
     title: "Claude: your Claude subscription",
     blurb:
-      "Claude Code as the agent, sandboxed to the workspace. Uses your plan's limits.",
+      "Claude Code is the agent, in a sandbox for the workspace. It uses the limits of your plan.",
   },
   {
     type: "claude_key",
     title: "Claude: Anthropic API key",
-    blurb: "The same, billed per token to an Anthropic API key.",
+    blurb: "The same, but you pay for each token with an Anthropic API key.",
   },
   {
     type: "chatgpt_sub",
     title: "ChatGPT: your ChatGPT plan",
     blurb:
-      "OpenAI's Codex as the agent, sandboxed to the workspace. Uses your plan's limits.",
+      "Codex from OpenAI is the agent, in a sandbox for the workspace. It uses the limits of your plan.",
   },
   {
     type: "provider",
     title: "Another API provider",
     blurb:
-      "OpenAI, OpenRouter or any OpenAI-compatible service, with an API key.",
+      "OpenAI, OpenRouter or a different OpenAI-compatible service, with an API key.",
   },
 ];
 
@@ -145,10 +146,10 @@ export function Engines({ health }: { health: EngineHealth[] }) {
   return (
     <div className="engines">
       <p className="muted">
-        Engines are the models workspaces use. Each workspace chooses its own
-        engine (and, optionally, separate engines for helpers and reviews) when
-        you create it, or later in its Workspace settings (right-click it in the
-        sidebar).
+        An engine is a model that workspaces use. You select the engine of a
+        workspace when you make it, or later in its Workspace settings (Engines
+        tab). A workspace can also use different engines for helpers and for
+        reviews.
       </p>
       <div className="engine-list">
         {engines.map((e) => {
@@ -159,7 +160,7 @@ export function Engines({ health }: { health: EngineHealth[] }) {
                 <span className={`dot-s ${st?.status ?? ""}`} /> <b>{e.id}</b>
                 <span className="pill info">{typeLabel(e)}</span>
                 {e.shared && (
-                  <span className="pill" title="Members can use this engine">
+                  <span className="pill" title="Members can use this engine.">
                     shared with members
                   </span>
                 )}
@@ -167,7 +168,7 @@ export function Engines({ health }: { health: EngineHealth[] }) {
                 {st?.transport === "plain" && (
                   <span
                     className="pill warn"
-                    title="Prompts, code and replies cross the network unencrypted"
+                    title="Prompts, code and replies go across the network without encryption."
                   >
                     unencrypted
                   </span>
@@ -189,7 +190,7 @@ export function Engines({ health }: { health: EngineHealth[] }) {
                   <>
                     {e.base_url} {e.model ? `· ${e.model}` : ""}
                     {st?.limits &&
-                      ` · context ${st.limits.context_window.toLocaleString()}${st.limits.context_source === "configured" ? "" : st.limits.context_source === "backend" ? " (from the server)" : " (assumed: set it)"}`}
+                      ` · context ${st.limits.context_window.toLocaleString()}${st.limits.context_source === "configured" ? "" : st.limits.context_source === "backend" ? " (from the server)" : " (an estimate: set it in the engine)"}`}
                   </>
                 )}
                 {e.notes && <div>{e.notes}</div>}
@@ -223,9 +224,9 @@ export function Engines({ health }: { health: EngineHealth[] }) {
                   className="link danger small"
                   onClick={async () =>
                     (await confirmDialog({
-                      title: `Remove engine “${e.id}”?`,
+                      title: `Remove the engine “${e.id}”?`,
                       message:
-                        "Workspaces that use it fall back to the default engine.",
+                        "Workspaces that use it use the default engine after this.",
                       ok: "Remove",
                       danger: true,
                     })) && act(() => api.del(`/engines/entry/${e.id}`))
@@ -238,7 +239,7 @@ export function Engines({ health }: { health: EngineHealth[] }) {
           );
         })}
         {!engines.length && (
-          <p className="muted">No engines yet. Add one to start.</p>
+          <p className="muted">There are no engines yet. Add one to start.</p>
         )}
       </div>
       {edit ? (
@@ -273,14 +274,14 @@ export function Engines({ health }: { health: EngineHealth[] }) {
       {!edit && hasCodex && <CodexPanel />}
       <details className="advanced">
         <summary>
-          Advanced: edit engines.toml (voice, image and other engine kinds,
-          every option)
+          Advanced: edit engines.toml (voice, image and other kinds of engines,
+          and all options)
         </summary>
         <p className="muted small">
           <code>kind</code> is <code>chat</code>, <code>tts</code>,{" "}
           <code>image</code>, <code>stt</code> or <code>embeddings</code>.
           Reference stored keys as <code>api_key = "secret:name"</code>{" "}
-          (Settings → Secrets). All options are described in the documentation.
+          (Settings → Secrets). The documentation describes all options.
         </p>
         <textarea
           className="code"
@@ -491,8 +492,8 @@ function EngineForm({
         <div className="claude-steps">
           <p className="muted small">
             {codex
-              ? "Codex runs as the workspace's agent in a sandbox that sees only that workspace, with no shell of its own: it reads, changes and runs things through KodoKuru's tools, so approvals and checks still apply. Whatever it reads is sent to OpenAI."
-              : "Claude Code runs as the workspace's agent in a sandbox that sees only that workspace; KodoKuru's tools, approvals and checks still apply. Whatever it reads is sent to Anthropic."}
+              ? "Codex is the agent of the workspace, in a sandbox that sees only that workspace. It has no shell of its own: it reads, changes and runs things with KodoKuru's tools. Thus approvals and checks apply. All that it reads goes to OpenAI."
+              : "Claude Code is the agent of the workspace, in a sandbox that sees only that workspace. KodoKuru's tools, approvals and checks apply. All that it reads goes to Anthropic."}
           </p>
           <ol className="steps">
             {[
@@ -546,15 +547,17 @@ function EngineForm({
           )}
           {ccStep === 2 && (
             <button className="link small" onClick={() => setSignInLater(true)}>
-              Sign in later and set up the engine now
+              Sign in later, and set up the engine now
             </button>
           )}
         </div>
       )}
       {showRest && (
         <div className="form">
-          <label>
-            Name (used in settings)
+          <Field
+            label="Name"
+            hint="The name of the engine in KodoKuru (in settings and in the chat box). You cannot change it later."
+          >
             <input
               value={id}
               disabled={!isNew}
@@ -562,10 +565,9 @@ function EngineForm({
                 setId(e.target.value.replace(/[^A-Za-z0-9._-]/g, "-"))
               }
             />
-          </label>
+          </Field>
           {type === "provider" && (
-            <label>
-              Provider
+            <Field label="Provider" hint="The service that runs the model.">
               <select
                 value={PROVIDERS.find((p) => p.url === url)?.url ?? ""}
                 onChange={(e) => setUrl(e.target.value)}
@@ -576,21 +578,25 @@ function EngineForm({
                   </option>
                 ))}
               </select>
-            </label>
+            </Field>
           )}
           {!agentProgram && (
-            <label>
-              Server address (OpenAI-compatible, ending in /v1)
+            <Field
+              label="Server address"
+              hint="The address of an OpenAI-compatible server. It usually ends in /v1. An http:// address on your network is not encrypted: prompts and code go across the network as readable text."
+            >
               <input
                 value={url}
                 placeholder="http://10.0.0.20:8000/v1"
                 onChange={(e) => setUrl(e.target.value)}
               />
-            </label>
+            </Field>
           )}
           {claude ? (
-            <label>
-              Model
+            <Field
+              label="Model"
+              hint="The Claude model that Claude Code uses. The default of Claude Code changes when Anthropic changes it."
+            >
               <select
                 value={CLAUDE_MODELS.includes(model) ? model : "custom"}
                 onChange={(e) =>
@@ -606,7 +612,7 @@ function EngineForm({
                     {m || "Claude Code's default"}
                   </option>
                 ))}
-                <option value="custom">a specific model name…</option>
+                <option value="custom">A specific model name…</option>
               </select>
               {!CLAUDE_MODELS.includes(model) && (
                 <input
@@ -614,24 +620,28 @@ function EngineForm({
                   onChange={(e) => setModel(e.target.value)}
                 />
               )}
-            </label>
+            </Field>
           ) : codex ? (
-            <label>
-              Model (empty = Codex's default)
+            <Field
+              label="Model"
+              hint="The model that Codex uses. Empty: the default of Codex."
+            >
               <input
                 value={model}
-                placeholder="e.g. gpt-5-codex"
+                placeholder="For example gpt-5-codex"
                 onChange={(e) => setModel(e.target.value)}
               />
-            </label>
+            </Field>
           ) : models.state === "ok" &&
             models.list.length > 0 &&
             !typeModel &&
             (!model || listed) ? (
-            <label>
-              Model
+            <Field
+              label="Model"
+              hint="The model on the server. The list comes from the server. Its context size shows if the server gives it."
+            >
               <select value={model} onChange={(e) => setModel(e.target.value)}>
-                <option value="">the server's default</option>
+                <option value="">The default of the server</option>
                 {models.list.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.id}
@@ -648,28 +658,32 @@ function EngineForm({
                   className="link small"
                   onClick={() => setTypeModel(true)}
                 >
-                  Type a name instead
+                  Type a name
                 </button>
               </span>
-            </label>
+            </Field>
           ) : (
-            <label>
-              Model (empty = the server's default)
+            <Field
+              label="Model"
+              hint="The name of the model, as the server lists it. Empty: the default of the server."
+            >
               <input
                 value={model}
                 placeholder={
-                  type === "provider" ? "e.g. gpt-5" : "as the server lists it"
+                  type === "provider"
+                    ? "For example gpt-5"
+                    : "As the server lists it"
                 }
                 onChange={(e) => setModel(e.target.value)}
               />
               <span className="muted small models-hint">
                 {models.state === "loading" ? (
-                  "Looking up the server's models…"
+                  "KodoKuru gets the list of models from the server…"
                 ) : models.state === "error" ? (
                   <>
                     {models.error}
                     {type !== "local" && !key && !hasKey
-                      ? " (enter the API key below first)"
+                      ? " (type the API key below first)"
                       : ""}{" "}
                     <button
                       className="link small"
@@ -687,16 +701,21 @@ function EngineForm({
                     {models.list.length === 1 ? "" : "s"}
                   </button>
                 ) : models.state === "ok" ? (
-                  "The server lists no models; type the name."
+                  "The server lists no models. Type the name."
                 ) : (
-                  "Fill in the server address to choose from its models."
+                  "Type the server address, then select one of its models."
                 )}
               </span>
-            </label>
+            </Field>
           )}
-          <label>
-            Reasoning effort{" "}
-            {agentProgram ? "" : "(only for models that support it)"}
+          <Field
+            label="Reasoning effort"
+            hint={
+              agentProgram
+                ? "How much the model thinks before it replies. A workspace can change this with its thinking level."
+                : "How much the model thinks before it replies. Only for models that support it; other servers ignore it. A workspace can change this with its thinking level."
+            }
+          >
             <select
               value={effort ?? ""}
               onChange={(e) => setEffort(e.target.value)}
@@ -708,35 +727,38 @@ function EngineForm({
                   : ["", "low", "medium", "high"]
               ).map((x) => (
                 <option key={x} value={x}>
-                  {x || "default"}
+                  {x || "Default"}
                 </option>
               ))}
             </select>
-          </label>
+          </Field>
           {(type === "claude_key" ||
             type === "provider" ||
             type === "local") && (
-            <label>
-              API key{" "}
-              {type === "local" ? "(only if your server needs one)" : ""}
+            <Field
+              label="API key"
+              hint={
+                (type === "local" ? "Only if your server needs a key. " : "") +
+                "KodoKuru keeps it encrypted in its vault (Settings → Secrets). Agents never see it."
+              }
+            >
               <input
                 type="password"
                 autoComplete="off"
                 value={key}
                 placeholder={
-                  hasKey ? "stored in the vault: leave empty to keep it" : ""
+                  hasKey ? "In the vault. Leave empty to keep it." : ""
                 }
                 onChange={(e) => setKey(e.target.value)}
               />
-              <span className="muted small">
-                Stored encrypted in KodoKuru's vault; agents never see it.
-              </span>
-            </label>
+            </Field>
           )}
           {!agentProgram && (
             <>
-              <label>
-                Requests at a time (1 for a single local machine)
+              <Field
+                label="Requests at the same time"
+                hint="How many requests KodoKuru sends to this server at the same time. Use 1 for one local machine: more requests at the same time make each one slower. Other requests wait in a queue, and the chat shows them as queued."
+              >
                 <input
                   type="number"
                   min={1}
@@ -744,46 +766,45 @@ function EngineForm({
                   value={slots}
                   onChange={(e) => setSlots(Math.max(1, +e.target.value))}
                 />
-              </label>
-              <label>
-                Context window in tokens (empty = what the server reports, or
-                32,768 if it reports nothing)
+              </Field>
+              <Field
+                label="Context size (tokens)"
+                hint="How much text the model can read at one time. Empty: the size that the server reports, or 32,768 if it reports nothing. KodoKuru makes old parts of a conversation shorter before it gets to this size."
+              >
                 <input
                   type="number"
                   min={2048}
-                  placeholder="e.g. 1048576"
+                  placeholder="For example 1048576"
                   value={ctx}
                   onChange={(e) => setCtx(e.target.value)}
                 />
-              </label>
+              </Field>
             </>
           )}
-          <label>
-            Notes for agents (what it's good at)
+          <Field
+            label="Notes for agents"
+            hint="What this engine is good at, in a few words. An agent reads this when it selects an engine for a helper."
+          >
             <input value={notes} onChange={(e) => setNotes(e.target.value)} />
-          </label>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={makeDefault}
-              onChange={(e) => setMakeDefault(e.target.checked)}
-            />{" "}
-            Default engine for workspaces that don't choose one
-          </label>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={shared}
-              onChange={(e) => setShared(e.target.checked)}
-            />{" "}
-            Members can use this engine (admins always can)
-          </label>
+          </Field>
+          <Check
+            label="Default engine"
+            hint="Workspaces that do not select an engine use the default engine."
+            checked={makeDefault}
+            onChange={setMakeDefault}
+          />
+          <Check
+            label="Members can use this engine"
+            hint="Admins can always use all engines. Members can use only the engines that you share with them."
+            checked={shared}
+            onChange={setShared}
+          />
           {shared && (type === "claude_sub" || codex) && (
             <p className="warn-text small">
               {codex ? "A ChatGPT plan" : "A Claude subscription"} is for one
-              person. Letting other people run agents on yours likely breaks{" "}
-              {codex ? "OpenAI's" : "Anthropic's"} terms; give them an API key
-              engine instead.
+              person. If other people run agents on your plan, this probably
+              breaks the terms of {codex ? "OpenAI" : "Anthropic"}. Give them an
+              engine with an API key.
             </p>
           )}
         </div>
@@ -899,9 +920,10 @@ export function ClaudeCodePanel({
       {!embedded && <h3>Claude Code</h3>}
       {!s.bubblewrap && (
         <p className="warn-text small">
-          The sandbox program (bubblewrap) is missing on this machine, so Claude
-          Code can't run yet. Restart KodoKuru with <code>./kodokuru.sh</code>{" "}
-          (it installs it), or run <code>kodokuru doctor --fix</code>.
+          The sandbox program (bubblewrap) is not on this machine. Thus Claude
+          Code cannot run yet. Start KodoKuru again with{" "}
+          <code>./kodokuru.sh</code> (it installs bubblewrap), or run{" "}
+          <code>kodokuru doctor --fix</code>.
         </p>
       )}
       <div className="claude-row">
@@ -910,8 +932,8 @@ export function ClaudeCodePanel({
           <b>Program</b>
           <div className="muted small">
             {installed
-              ? `Claude Code ${(installed.version ?? "").replace(" (Claude Code)", "")} ${installed.managed ? "· installed by KodoKuru (moves with the KodoKuru folder)" : `· ${installed.path}`}`
-              : `Not installed${latest ? ` · latest is ${latest}` : ""}. KodoKuru downloads Anthropic's official program and verifies its checksum.`}
+              ? `Claude Code ${(installed.version ?? "").replace(" (Claude Code)", "")} ${installed.managed ? "· installed by KodoKuru (it moves with the KodoKuru folder)" : `· ${installed.path}`}`
+              : `Not installed${latest ? ` · the latest version is ${latest}` : ""}. KodoKuru downloads the official program of Anthropic and checks its checksum.`}
           </div>
           {s.job.state === "running" && (
             <div className="small">
@@ -955,7 +977,7 @@ export function ClaudeCodePanel({
               <div className="muted small">
                 {signedIn
                   ? `Signed in${s.auth?.plan ? ` · ${s.auth.plan} plan` : ""}${s.auth?.method && s.auth.method !== "claude.ai" ? ` · ${s.auth.method}` : ""}`
-                  : "Not signed in. Engines with an API key don't need this."}
+                  : "Not signed in. Engines with an API key do not need this."}
               </div>
             </div>
             {installed && !signedIn && !url && (
@@ -980,9 +1002,9 @@ export function ClaudeCodePanel({
                 disabled={busy}
                 onClick={async () =>
                   (await confirmDialog({
-                    title: "Sign Claude Code out?",
+                    title: "Sign out of Claude Code?",
                     message:
-                      "Claude engines on this machine stop working until you sign in again.",
+                      "Claude engines on this machine stop until you sign in again.",
                     ok: "Sign out",
                     danger: true,
                   })) && run(() => api.post("/claude/logout").then(() => {}))
@@ -1000,9 +1022,9 @@ export function ClaudeCodePanel({
                   <a href={url} target="_blank" rel="noreferrer noopener">
                     Anthropic's sign-in page
                   </a>{" "}
-                  and approve access with your Claude account.
+                  and give access with your Claude account.
                 </li>
-                <li>Copy the code it shows and paste it here.</li>
+                <li>Copy the code that it shows, and paste it here.</li>
               </ol>
               <div className="row-actions">
                 <input
@@ -1041,8 +1063,8 @@ export function ClaudeCodePanel({
                 </button>
               </div>
               <p className="muted small">
-                The code goes straight to the official Claude Code program,
-                which keeps the sign-in; KodoKuru doesn't store it.
+                The code goes directly to the official Claude Code program,
+                which keeps the sign-in. KodoKuru does not keep it.
               </p>
             </div>
           )}
@@ -1134,9 +1156,9 @@ export function CodexPanel({
       {!embedded && <h3>Codex (ChatGPT)</h3>}
       {!s.bubblewrap && (
         <p className="warn-text small">
-          The sandbox program (bubblewrap) is missing on this machine, so Codex
-          can't run yet. Restart KodoKuru with <code>./kodokuru.sh</code> (it
-          installs it), or run <code>kodokuru doctor --fix</code>.
+          The sandbox program (bubblewrap) is not on this machine. Thus Codex
+          cannot run yet. Start KodoKuru again with <code>./kodokuru.sh</code>{" "}
+          (it installs bubblewrap), or run <code>kodokuru doctor --fix</code>.
         </p>
       )}
       <div className="claude-row">
@@ -1145,8 +1167,8 @@ export function CodexPanel({
           <b>Program</b>
           <div className="muted small">
             {installed
-              ? `Codex ${installed.version ?? ""} ${installed.managed ? "· installed by KodoKuru (moves with the KodoKuru folder)" : `· ${installed.path}`}`
-              : `Not installed${latest ? ` · latest is ${latest}` : ""}. KodoKuru downloads OpenAI's official program (about 150 MB) and verifies its checksum.`}
+              ? `Codex ${installed.version ?? ""} ${installed.managed ? "· installed by KodoKuru (it moves with the KodoKuru folder)" : `· ${installed.path}`}`
+              : `Not installed${latest ? ` · the latest version is ${latest}` : ""}. KodoKuru downloads the official program of OpenAI (about 150 MB) and checks its checksum.`}
           </div>
           {s.job.state === "running" && (
             <div className="small">
@@ -1187,7 +1209,7 @@ export function CodexPanel({
                 {signedIn
                   ? `Signed in${s.auth?.method === "api_key" ? " with an API key" : " with ChatGPT"}`
                   : login.state === "waiting"
-                    ? "Waiting for you to enter the code…"
+                    ? "KodoKuru waits for you to type the code…"
                     : "Not signed in."}
               </div>
             </div>
@@ -1210,7 +1232,7 @@ export function CodexPanel({
                   (await confirmDialog({
                     title: "Sign Codex out?",
                     message:
-                      "ChatGPT engines on this machine stop working until you sign in again.",
+                      "ChatGPT engines on this machine stop until you sign in again.",
                     ok: "Sign out",
                     danger: true,
                   })) && run(() => api.post("/codex/logout").then(() => {}))
@@ -1228,9 +1250,9 @@ export function CodexPanel({
                   <a href={login.url} target="_blank" rel="noreferrer noopener">
                     {login.url.replace("https://", "")}
                   </a>{" "}
-                  on any device and sign in to ChatGPT.
+                  on a device, and sign in to ChatGPT.
                 </li>
-                <li>Enter this code (it expires in 15 minutes):</li>
+                <li>Type this code (it stops working after 15 minutes):</li>
               </ol>
               <div className="device-code">
                 <span>{login.code}</span>
@@ -1252,7 +1274,7 @@ export function CodexPanel({
               <div className="row-actions">
                 <span className="spinner" />
                 <span className="muted small grow">
-                  This page updates by itself when you're signed in.
+                  This page changes by itself when you are signed in.
                 </span>
                 <button
                   className="btn small ghost"
@@ -1264,10 +1286,10 @@ export function CodexPanel({
                 </button>
               </div>
               <p className="muted small">
-                Never share this code. The official Codex program keeps the
-                sign-in; KodoKuru doesn't see it. If ChatGPT says device codes
-                are off, turn on device code authorization in ChatGPT → Settings
-                → Security.
+                Do not give this code to other persons. The official Codex
+                program keeps the sign-in, and KodoKuru does not see it. If
+                ChatGPT says that device codes are off, turn on device code
+                authorization in ChatGPT → Settings → Security.
               </p>
             </div>
           )}

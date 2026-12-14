@@ -472,21 +472,21 @@ function ApprovalCard({
       )}
       {pending && isPlan && (
         <p className="muted small">
-          Until you approve, the agent can only look: changes are blocked by
-          KodoKuru itself, not just asked for.
+          Until you approve, the agent can only investigate. KodoKuru itself
+          blocks the changes; the agent is not only asked to wait.
         </p>
       )}
       {pending && proposal && (
         <p className="muted small">
-          Approved VMs are created and started inside this workspace's folder,
-          and commands then run only inside them. The first VM takes a few
-          minutes (it downloads Ubuntu once).
+          KodoKuru makes and starts the approved VMs in the folder of this
+          workspace. Then commands run only in them. The first VM takes a few
+          minutes, because it downloads Ubuntu one time.
         </p>
       )}
       {pending && (
         <div className="approval-actions">
           <input
-            placeholder="Optional note to the agent"
+            placeholder="A note to the agent (optional)"
             value={note}
             onChange={(e) => setNote(e.target.value)}
           />
@@ -784,9 +784,10 @@ function RewindDialog({
           <div className="bubble rewind-quote">{text}</div>
         )}
         <div className="notice warn">
-          This rewinds the workspace to just before this message: the
-          conversation from here on is removed and the files go back to how they
-          were. A running agent is stopped. <b>This can't be undone.</b>
+          The workspace goes back to the state before this message. KodoKuru
+          removes the conversation from here, and the files go back to their
+          earlier state. If the agent works, it stops.{" "}
+          <b>You cannot undo this.</b>
         </div>
         {err && <div className="notice err">{err}</div>}
         <div className="row-btns">
@@ -1323,7 +1324,7 @@ function waitsOf(events: KEvent[], agentId: string): Map<number, Wait> {
         open = {
           seq: e.seq,
           kind: "restart",
-          text: "while KodoKuru restarted (stopped, then waiting to be unlocked)",
+          text: "while KodoKuru started again (stopped, then locked until a login)",
         };
       }
       continue;
@@ -1347,7 +1348,7 @@ function waitsOf(events: KEvent[], agentId: string): Map<number, Wait> {
         open?.kind === "restart" ? open.text : "for KodoKuru to be unlocked";
     } else if (s.state === "paused" || s.state === "stopped") {
       kind = "stopped";
-      text = "while stopped, until you continued";
+      text = "while stopped, until you continued it";
     }
     if (kind && open?.kind === kind) continue;
     close(e.ts);
@@ -1610,7 +1611,7 @@ function ComposerBar({
         ? [
             {
               label: `Engine default${own ? ` (${own})` : ""}`,
-              hint: "Whatever the engine is set to",
+              hint: "The setting of the engine",
               checked: !thinking,
               onClick: () => save({ thinking: null }),
             },
@@ -1623,13 +1624,13 @@ function ComposerBar({
         : [
             {
               label: "Auto",
-              hint: "The agent works through each request on its own",
+              hint: "The agent does the work of each request on its own",
               checked: !plan,
               onClick: () => save({ approval_mode: "autonomous" }),
             },
             {
               label: "Plan first",
-              hint: "It only investigates, then waits for you to approve its plan",
+              hint: "It only investigates, then waits until you approve its plan",
               checked: plan,
               onClick: () => save({ approval_mode: "plan_first" }),
             },
@@ -1671,7 +1672,7 @@ function ComposerBar({
         </button>
         <button
           className={`bar-btn ${thinking ? "set" : ""}`}
-          title="How hard the model thinks in this workspace"
+          title="How much the model thinks in this workspace"
           aria-haspopup="menu"
           onClick={open("thinking")}
         >
@@ -1834,8 +1835,8 @@ export function Chat({
           <Upload size={28} />
           <b>Drop files or folders to attach</b>
           <span className="muted small">
-            They're saved to this workspace's attachments (Files → Attachments),
-            which the agent can read but not change.
+            KodoKuru saves them in the attachments of this workspace (Files →
+            Attachments). The agent can read them, but not change them.
           </span>
         </div>
       )}
@@ -1845,9 +1846,9 @@ export function Chat({
             <div className="welcome">
               <h2>What should {ws.manifest.name} work on?</h2>
               <p className="muted">
-                {main.agent.name} plans the work, loads the skills it needs,
-                brings in helpers for independent checks or parallel work, and
-                shows you everything it does.
+                {main.agent.name} plans the work and loads the skills that it
+                needs. It uses helpers for independent checks and for work in
+                parallel. You see all that it does.
               </p>
             </div>
           )}

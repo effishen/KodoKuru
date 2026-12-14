@@ -94,7 +94,7 @@ export function Setup({ onDone }: { onDone: () => void }) {
           }
         />
         <p className="muted small auth-foot">
-          You can run the check again any time in Settings → About.
+          You can do the check again at any time in Settings → About.
         </p>
       </Shell>
     );
@@ -129,7 +129,7 @@ export function Setup({ onDone }: { onDone: () => void }) {
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErr(null);
-    if (pw !== pw2) return setErr("Passwords don't match.");
+    if (pw !== pw2) return setErr("The two passwords are not the same.");
     setBusy(true);
     try {
       const r = await api.post<{ recovery_key: string }>("/setup", {

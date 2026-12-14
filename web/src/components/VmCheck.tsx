@@ -7,7 +7,7 @@ const PLAN: { name: string; label: string; hint: string }[] = [
   {
     name: "Prerequisites",
     label: "Check this machine",
-    hint: "KVM, QEMU and the tools VMs need",
+    hint: "KVM, QEMU and the tools that VMs need",
   },
   {
     name: "Lima",
@@ -27,7 +27,7 @@ const PLAN: { name: string; label: string; hint: string }[] = [
   {
     name: "Network isolation",
     label: "Network isolation",
-    hint: "VMs set to no network really have none",
+    hint: "a VM without network access really has none",
   },
   { name: "Clean up", label: "Clean up", hint: "deletes the test VM" },
 ];
@@ -152,17 +152,20 @@ export function VmCheck({
       {!compact && (
         <p className="muted small">
           This machine: {st.cpus} CPUs, {st.memory_gib.toFixed(0)} GiB memory.
-          The check boots a small throwaway Ubuntu VM, makes sure the workspace
-          folders are shared with it (read-write and read-only) and that offline
-          VMs stay offline, then deletes it. The first run downloads the Ubuntu
-          image (about 600 MB), which later VMs reuse.
+          The check starts a small, temporary Ubuntu VM. It makes sure that the
+          VM can use the workspace folders (one read-write, one read-only), and
+          that a VM without network access really has none. Then it deletes the
+          VM. The first check downloads the Ubuntu image (about 600 MB). Later
+          VMs use it again.
         </p>
       )}
 
       {r && !running && (
         <div className={`vmcheck-banner ${r.ok ? "ok" : "bad"}`}>
           <b>
-            {r.ok ? "VMs work on this machine." : "VMs don't work here yet."}
+            {r.ok
+              ? "VMs work on this machine."
+              : "VMs do not work on this machine yet."}
           </b>
           <span className="muted small">
             {" "}
@@ -216,8 +219,7 @@ export function VmCheck({
 
       {!r && !running && !compact && (
         <p className="small">
-          Not checked on this machine yet. It takes a few minutes the first
-          time.
+          Not checked on this machine yet. The first check takes a few minutes.
         </p>
       )}
       {r && !r.ok && !running && (

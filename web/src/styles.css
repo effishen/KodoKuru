@@ -3538,3 +3538,19 @@ textarea.code-edit {
   max-height: 320px;
   overflow-y: auto;
 }
+/* A destructive action in a list: red text and outline, not a solid button. */
+.btn.ghost.danger {
+  background: transparent;
+  color: var(--err);
+  border-color: var(--border-strong);
+}
+.btn.ghost.danger:hover:not(:disabled) {
+  background: var(--err-soft);
+  border-color: var(--err);
+  filter: none;
+}
+/* Checkboxes in a form sit closer together. */
+.form > label.check,
+.form > label.check.top {
+  margin: 6px 0;
+}
