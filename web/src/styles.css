@@ -162,6 +162,8 @@ code {
   border-radius: 8px;
   padding: 6px;
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
   color: var(--muted);
 }
 .icon-btn:hover,
@@ -2788,7 +2790,9 @@ a.icon-btn {
   position: relative;
 }
 .ws-row .ws-item {
-  padding-right: 56px;
+  /* Room for the drag handle on the left and the menu on the right. */
+  padding-left: 24px;
+  padding-right: 34px;
 }
 .ws-more {
   position: absolute;
@@ -3307,9 +3311,43 @@ a.btn {
 }
 .ws-row .drag-handle {
   position: absolute;
-  right: 32px;
+  left: 2px;
   top: 50%;
   transform: translateY(-50%);
+  z-index: 1;
+}
+.drag-space {
+  width: 20px;
+  flex: none;
+}
+.side-rule {
+  border: none;
+  border-top: 1px solid var(--border-strong);
+  margin: 12px 8px 6px;
+}
+.users-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  text-align: left;
+  padding: 6px 8px 4px 26px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.users-toggle:hover {
+  background: var(--border);
+}
+.user-groups {
+  padding-left: 0;
 }
 .drag-item.dragging .ws-row,
 .ws-group.dragging {
@@ -3419,4 +3457,84 @@ textarea.code-edit {
   white-space: pre;
   overflow-wrap: normal;
   overflow-x: auto;
+}
+
+/* ⓘ next to a setting: the explanation on hover, focus, click or tap */
+.field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.info-tip {
+  position: relative;
+  display: inline-flex;
+}
+.info-btn {
+  border: none;
+  background: none;
+  padding: 2px 4px;
+  margin: -2px 0;
+  color: var(--muted);
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  cursor: help;
+}
+.info-btn:hover,
+.info-btn[aria-expanded="true"] {
+  color: var(--accent);
+}
+.info-bubble {
+  display: none;
+  position: absolute;
+  top: calc(100% + 6px);
+  left: -6px;
+  width: max-content;
+  max-width: min(340px, 70vw);
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--text);
+  color: var(--bg);
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.45;
+  text-transform: none;
+  letter-spacing: normal;
+  white-space: normal;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
+  z-index: 30;
+  pointer-events: none;
+}
+.info-bubble code {
+  background: none;
+  color: inherit;
+}
+.info-tip:hover .info-bubble,
+.info-btn:focus-visible + .info-bubble {
+  display: block;
+}
+@media (hover: none) {
+  .info-tip:hover .info-bubble {
+    display: none;
+  }
+}
+.refs-list li.on {
+  border-color: var(--border-strong);
+}
+.refs-list label.check.ref-row {
+  margin: 0;
+}
+.refs-h {
+  margin: 4px 0 4px;
+  font-size: 15px;
+}
+.refs-section .refs-h + p,
+.refs-section > p {
+  margin-top: 0;
+}
+.refs-editor-scroll,
+.refs-new .refs-list,
+.refs-section .refs-list:first-of-type {
+  max-height: 320px;
+  overflow-y: auto;
 }

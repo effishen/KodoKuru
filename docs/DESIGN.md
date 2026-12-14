@@ -366,6 +366,7 @@ Only a `pass` from a reviewer shows as **Verified**. All other results show as w
 - `max_steps_per_run` tool rounds (0: no limit, the default). After that, the run is *paused*;
 - a stuck agent: when the same tool calls give the same results 3 rounds in a row, the agent gets a warning. At 6 rounds, the run is *paused*. This applies with or without a step limit;
 - `max_parallel_helpers` (3), also limited by the `max_concurrent` of the engine;
+- `allowed_engines`: the agent does not choose its own engine, but it can choose one for a helper (`delegate`) and for a voice or image tool. This list limits those choices (all kinds of engines). Empty: all engines;
 - `max_continuations` (3), `max_self_checks` (2), `max_reviews` (2), `checklist_reminders` (1);
 - `control_max_tokens` and `compaction.summary_max_tokens`: the output budgets for self-checks and for summaries. By default, each is the full output budget of the engine, with the sampling settings of the engine. Thus reasoning models have space to think. These two are not in the UI, because the default is correct and the output limit of the engine already controls them. Set them in `workspace.toml` if necessary.
 
@@ -652,17 +653,17 @@ UI conventions (all screens follow them):
 - **The chat box.** The message box has Send (and Stop while the agent runs). The row below it has **+** (attach) on the left. On the right, it has quick selectors for this workspace: the **engine** of the agent (shown by the model name), the **thinking** level and the working mode (**Auto** or **Plan first**). Each selector opens a menu with a check mark on the current selection. A change saves the workspace settings and applies from the next model call. If an agent has its own engine, the engine selector shows it, but you cannot change it there.
 - **No browser pop-ups.** Questions and confirmations use the dialog of the app (`confirmDialog` in `components/Dialog.tsx`), never `alert`, `confirm` or `prompt`. Destructive actions have a red button and tell what you lose. Escape or a click outside the dialog cancels it.
 - **Writing style.** Text in KodoKuru (documents, UI text, commit messages and pull requests) uses ASD-STE100 Simplified Technical English where possible.
-- **Each setting tells what it does.** A short text under each setting, and the same text as a tooltip. A setting that depends on another shows only when it applies (for example, the reviewer engine shows only with the independent reviewer).
+- **Each setting tells what it does.** An ⓘ next to the name of each setting shows the explanation at once on hover or keyboard focus. A click or a tap keeps the text open under the setting (phones have no hover). A setting that depends on another shows only when it applies (for example, the reviewer engine shows only with the independent reviewer).
 
 **Workspace settings** (right-click a workspace in the sidebar, or its ⋯ menu) have six tabs:
 - *Agent*: the way of working, the working style, the writing style, the time-taken summary and extra instructions.
 - *Engines*: the agent engine, the thinking level, the helper engine, the number of helpers at the same time, and the time to wait for an offline engine.
 - *Checks*: the checklist rule and its reminders, and the check before a reply counts as done (with its settings).
 - *Permissions*: the owner, "run commands only in VMs", the approvals, and the engines that the agent can use.
-- *Other workspaces*: the references (see *Workspace references*).
+- *Workspace access*: the workspaces that this workspace reads (tick any number, each with a role), and the workspaces that read it, each with *Remove access* (see *Workspace references*).
 - *Advanced*: the step limit, continuations, the size of tool results, compaction, checkpoints, the default VM and the capture of requests for debugging.
 
-**Sidebar.** Each workspace and each group of workspaces has a drag handle (on the right; it shows when the pointer is on the row, and always on touch screens). The arrow keys on a handle also move it. A click on a group name hides or shows its workspaces; a hidden group shows its number of workspaces. KodoKuru keeps the order and the hidden groups for each user on the server (`home/ui/<user>.json`). Thus they are the same on all devices. A new workspace shows at the top of its group.
+**Sidebar.** Each workspace has a drag handle on the left, before its status dot. It shows when the pointer is on the row, and always on touch screens. The arrow keys on a handle also move it. For an admin, the own workspaces come first. Below a line, *Users' workspaces* holds the groups of the other users, and one click hides all of them (the header and a count stay). Each user group has its own drag handle and its own hide/show. KodoKuru keeps the order and the hidden groups for each user on the server (`home/ui/<user>.json`). Thus they are the same on all devices. A new workspace shows at the top of its group. On a narrow screen, hide/show and the drag handles do not close the sidebar.
 
 **Delete a workspace.** The ⋯ menu of a workspace has *Delete workspace…*. You must type the name of the workspace. The server checks the name too. KodoKuru stops the agent, deletes the VMs with their disks, and then deletes the folder. If it cannot delete a VM, it deletes nothing. Workspaces that read the deleted workspace stop reading it.
 

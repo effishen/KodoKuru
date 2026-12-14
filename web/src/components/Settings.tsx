@@ -983,12 +983,15 @@ export function WorkspaceSettingsDialog({
   isAdmin,
   workspaces,
   onClose,
+  onChanged,
 }: {
   wsId: string;
   name: string;
   isAdmin: boolean;
   workspaces: WorkspaceSummary[];
   onClose: () => void;
+  /** The list of workspaces must be loaded again. */
+  onChanged?: () => void;
 }) {
   useEffect(() => {
     const key = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -1016,6 +1019,7 @@ export function WorkspaceSettingsDialog({
           wsId={wsId}
           isAdmin={isAdmin}
           workspaces={workspaces}
+          onChanged={onChanged}
         />
       </div>
     </div>
@@ -1029,25 +1033,83 @@ const WS_TABS: [WsTab, string][] = [
   ["engines", "Engines"],
   ["checks", "Checks"],
   ["permissions", "Permissions"],
-  ["refs", "Other workspaces"],
+  ["refs", "Workspace access"],
   ["advanced", "Advanced"],
 ];
 
-/** One setting: its name, the control, and what it does (also a tooltip). */
-function Field({
+/** An ⓘ next to a setting: hover or focus shows what the setting does at
+ *  once; a click or a tap keeps the text open under the setting (phones
+ *  have no hover). */
+function InfoTip({
+  hint,
+  open,
+  onToggle,
+}: {
+  hint: React.ReactNode;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <span className="info-tip">
+      <button
+        type="button"
+        className="info-btn"
+        aria-label={open ? "Hide the explanation" : "What does this do?"}
+        aria-expanded={open}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onToggle();
+        }}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+          <circle
+            cx="12"
+            cy="12"
+            r="9.5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+          />
+          <circle cx="12" cy="7.6" r="1.3" fill="currentColor" />
+          <path
+            d="M12 11v6"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+          />
+        </svg>
+      </button>
+      {!open && (
+        <span className="info-bubble" role="tooltip">
+          {hint}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** One setting: its name with an ⓘ, and the control. */
+export function Field({
   label,
   hint,
   children,
 }: {
   label: React.ReactNode;
-  hint: React.ReactNode;
+  hint?: React.ReactNode;
   children: React.ReactNode;
 }) {
+  const [open, setOpen] = useState(false);
   return (
-    <label title={typeof hint === "string" ? hint : undefined}>
-      {label}
+    <label>
+      <span className="field-label">
+        {label}
+        {hint && (
+          <InfoTip hint={hint} open={open} onToggle={() => setOpen(!open)} />
+        )}
+      </span>
       {children}
-      <span className="muted small block">{hint}</span>
+      {open && <span className="muted small block">{hint}</span>}
     </label>
   );
 }
@@ -1063,21 +1125,78 @@ function Check({
   checked: boolean;
   onChange: (v: boolean) => void;
 }) {
+  const [open, setOpen] = useState(false);
   return (
-    <label
-      className="check top"
-      title={typeof hint === "string" ? hint : undefined}
-    >
+    <label className="check top">
       <input
         type="checkbox"
         checked={checked}
         onChange={(e) => onChange(e.target.checked)}
       />
       <span>
-        {label}
-        <span className="muted small block">{hint}</span>
+        <span className="field-label">
+          {label}
+          <InfoTip hint={hint} open={open} onToggle={() => setOpen(!open)} />
+        </span>
+        {open && <span className="muted small block">{hint}</span>}
       </span>
     </label>
+  );
+}
+
+function EnginesAllowed({
+  engines,
+  value,
+  onChange,
+}: {
+  engines: { id: string; kind: string }[];
+  value: string[];
+  onChange: (v: string[]) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const hint = (
+    <>
+      The agent does not choose its own engine: you choose it (in this settings
+      tab or in the chat box). But the agent can choose an engine in two places:
+      for a helper that it gives a task to, and for a voice or image tool. This
+      list limits these choices. If you select engines, the agent engine, helper
+      engine and reviewer engine must be in the list too. None selected: all
+      engines.
+    </>
+  );
+  const kindLabel = (k: string) =>
+    k === "tts" ? "voice" : k === "image" ? "image" : "chat";
+  return (
+    <div className="field-group">
+      <span className="field-label">
+        Engines that the agent can use
+        <InfoTip hint={hint} open={open} onToggle={() => setOpen(!open)} />
+      </span>
+      <div className="checks-inline">
+        {engines.map(({ id, kind }) => (
+          <label key={id} className="check">
+            <input
+              type="checkbox"
+              checked={value.includes(id)}
+              onChange={(ev) =>
+                onChange(
+                  ev.target.checked
+                    ? [...value, id]
+                    : value.filter((x) => x !== id),
+                )
+              }
+            />{" "}
+            {id} <span className="muted small">{kindLabel(kind)}</span>
+          </label>
+        ))}
+      </div>
+      {open && <span className="muted small block">{hint}</span>}
+      <span className="muted small block">
+        {value.length
+          ? `${value.length} selected.`
+          : "None selected: all engines."}
+      </span>
+    </div>
   );
 }
 
@@ -1085,10 +1204,12 @@ function WorkspaceSettingsView({
   wsId,
   isAdmin,
   workspaces,
+  onChanged,
 }: {
   wsId: string;
   isAdmin: boolean;
   workspaces: WorkspaceSummary[];
+  onChanged?: () => void;
 }) {
   const [tab, setTab] = useState<WsTab>("agent");
   const [s, setS] = useState<WorkspaceSettings | null>(null);
@@ -1142,9 +1263,6 @@ function WorkspaceSettingsView({
       </select>
     </Field>
   );
-  const chatEngines = engineList(engines).filter(
-    (e) => (e.kind ?? "chat") === "chat",
-  );
   const save = () =>
     api.put(`/workspaces/${wsId}/settings`, s).then(
       () => (setSaved(JSON.stringify(s)), setMsg("Saved.")),
@@ -1168,7 +1286,11 @@ function WorkspaceSettingsView({
       </div>
 
       {tab === "refs" ? (
-        <WorkspaceReferences wsId={wsId} workspaces={workspaces} />
+        <WorkspaceReferences
+          wsId={wsId}
+          workspaces={workspaces}
+          onChanged={onChanged}
+        />
       ) : (
         <div className="form">
           {tab === "agent" && (
@@ -1474,36 +1596,15 @@ function WorkspaceSettingsView({
                 "Use paid engines",
                 "Ask me: you approve each use of an engine that costs money (an engine with the cost set to paid).",
               )}
-              {chatEngines.length > 0 && (
-                <div
-                  className="field-group"
-                  title="The engines that the agent can use in this workspace, also for helpers and for media tools. None selected: all engines."
-                >
-                  <span>Engines that the agent can use</span>
-                  <div className="checks-inline">
-                    {chatEngines.map((e) => (
-                      <label key={e.id} className="check">
-                        <input
-                          type="checkbox"
-                          checked={s.allowed_engines.includes(e.id)}
-                          onChange={(ev) =>
-                            set(
-                              "allowed_engines",
-                              ev.target.checked
-                                ? [...s.allowed_engines, e.id]
-                                : s.allowed_engines.filter((x) => x !== e.id),
-                            )
-                          }
-                        />{" "}
-                        {e.id}
-                      </label>
-                    ))}
-                  </div>
-                  <span className="muted small block">
-                    The engines that the agent can use in this workspace, also
-                    for helpers and for media tools. None selected: all engines.
-                  </span>
-                </div>
+              {engineList(engines).length > 0 && (
+                <EnginesAllowed
+                  engines={engineList(engines).map((e) => ({
+                    id: e.id,
+                    kind: e.kind ?? "chat",
+                  }))}
+                  value={s.allowed_engines}
+                  onChange={(v) => set("allowed_engines", v)}
+                />
               )}
             </>
           )}
@@ -1987,8 +2088,7 @@ export function EngineSelect({
   const chat = engineList(info).filter((e) => (e.kind ?? "chat") === "chat");
   const known = !value || chat.some((e) => e.id === value);
   return (
-    <label title={hint}>
-      {label}
+    <Field label={label} hint={hint}>
       <select value={value} onChange={(e) => onChange(e.target.value)}>
         <option value="">{emptyLabel}</option>
         {chat.map((e) => (
@@ -1999,8 +2099,7 @@ export function EngineSelect({
         ))}
         {!known && <option value={value}>{value} (not configured)</option>}
       </select>
-      {hint && <span className="muted small block">{hint}</span>}
-    </label>
+    </Field>
   );
 }
 
