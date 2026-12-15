@@ -124,6 +124,40 @@ pub struct PromptInput<'a> {
     pub refs: String,
 }
 
+/// Keep recent user constraints visible even in a long project. Never
+/// truncate a test command, which could change what it does.
+pub(crate) fn ledger_summary(ledger: &[kk_core::LedgerItem]) -> String {
+    use kk_core::{LedgerKind, Sender};
+    let mut active: Vec<_> = ledger.iter().filter(|e| e.status == "active").collect();
+    active.sort_by_key(|e| {
+        (
+            !matches!(e.kind, LedgerKind::Requirement | LedgerKind::Constraint),
+            !matches!(e.by, Sender::User),
+            std::cmp::Reverse(e.updated),
+        )
+    });
+    let mut text = String::new();
+    let mut omitted = 0;
+    for e in active {
+        let mut line = format!("- [{}] {:?}: {}", e.id, e.kind, e.title);
+        if let Some(command) = &e.command {
+            line.push_str(&format!(" (run: {command})"));
+        }
+        line.push('\n');
+        if text.len() + line.len() <= 8000 {
+            text.push_str(&line);
+        } else {
+            omitted += 1;
+        }
+    }
+    if omitted > 0 {
+        text.push_str(&format!(
+            "{omitted} more active entries did not fit. Use ledger_search to read them.\n"
+        ));
+    }
+    text
+}
+
 pub fn system_prompt(p: &PromptInput) -> String {
     let mut s = String::with_capacity(8192);
     s.push_str(p.profile.trim_end());
@@ -215,35 +249,8 @@ pub fn system_prompt(p: &PromptInput) -> String {
         }
     }
     if p.agent.is_main() {
-        let active: Vec<&kk_core::LedgerItem> =
-            p.ledger.iter().filter(|e| e.status == "active").collect();
         s.push_str("\n## Engineering ledger\nLasting requirements, constraints, decisions, known failures and regression tests live in the ledger, not in the conversation. Record new ones with `ledger_record` as they come up; read details with `ledger_search`.\n");
-        let key: Vec<&&kk_core::LedgerItem> = active
-            .iter()
-            .filter(|e| {
-                matches!(
-                    e.kind,
-                    kk_core::LedgerKind::Requirement
-                        | kk_core::LedgerKind::Constraint
-                        | kk_core::LedgerKind::Decision
-                )
-            })
-            .take(40)
-            .collect();
-        for e in &key {
-            s.push_str(&format!("- [{}] {:?}: {}\n", e.id, e.kind, e.title));
-        }
-        let failures = active
-            .iter()
-            .filter(|e| e.kind == kk_core::LedgerKind::Failure)
-            .count();
-        let tests = active
-            .iter()
-            .filter(|e| e.kind == kk_core::LedgerKind::RegressionTest)
-            .count();
-        if failures + tests > 0 {
-            s.push_str(&format!("Also {failures} open known failure(s) and {tests} regression test(s): see ledger_search.\n"));
-        }
+        s.push_str(&ledger_summary(p.ledger));
     }
     if !p.extra.trim().is_empty() {
         s.push_str("\n## Additional instructions for this workspace\n");
@@ -272,7 +279,7 @@ Answer with only this JSON object:
 {"status": "COMPLETE" | "CONTINUE" | "NEEDS_INPUT", "unmet_requirement": "...", "next_action": "..."}"#;
 
 pub const COMPACTION: &str = r#"[KodoKuru context compaction — control message]
-The conversation is too long for the context window. Write the working memory you (or a fresh copy of you) need to continue without re-reading it. Every item above has a [#number]; the originals are kept and can be read with recall(ref=number), so cite numbers for anything that may need re-reading. The user's own messages are kept verbatim separately: summarise them briefly, don't copy them.
+The conversation is too long for the context window. Write the working memory you (or a fresh copy of you) need to continue without re-reading it. Every item above has a [#number]; the originals are kept and can be read with recall(ref=number), so cite numbers for anything that may need re-reading. For long histories the next prompt can contain excerpts of user messages. Preserve all requirements and corrections in the summary with their reference numbers.
 
 Use exactly these headings:
 ## Requirements and constraints

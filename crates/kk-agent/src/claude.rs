@@ -741,23 +741,10 @@ pub(crate) fn context_block(ws: &Workspace, agent: &AgentInfo) -> String {
         Ok(None) => {}
         Err(_) => {}
     }
-    let ledger: Vec<LedgerItem> = ws
-        .store()
-        .ledger()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|e| e.status == "active")
-        .collect();
+    let ledger = crate::prompt::ledger_summary(&ws.store().ledger().unwrap_or_default());
     if !ledger.is_empty() {
-        let mut l = String::from("Active ledger:\n");
-        for e in &ledger {
-            l.push_str(&format!("- [{}] {:?}: {}", e.id, e.kind, e.title));
-            if let Some(c) = &e.command {
-                l.push_str(&format!(" (run: {c})"));
-            }
-            l.push('\n');
-        }
-        s.push_str(&kk_llm::truncate(&l, 8000));
+        s.push_str("Active ledger:\n");
+        s.push_str(&ledger);
     }
     if let Ok(items) = ws.store().checklist(&agent.id) {
         if !items.is_empty() {
@@ -811,6 +798,7 @@ pub(crate) fn current_session(
 }
 
 struct Invocation {
+    seen_through: i64,
     end: End,
     used_tools: bool,
 }
@@ -896,7 +884,13 @@ async fn invoke(
             }
         }
     }
-    let new_upto = pending.last().map(|e| e.seq).unwrap_or(upto);
+    // A self-check sends only the control prompt. Do not mark new user
+    // messages as seen until a normal turn actually sends them.
+    let new_upto = if record {
+        pending.last().map(|e| e.seq).unwrap_or(upto)
+    } else {
+        upto
+    };
 
     // Sandbox.
     let program = program(engine, &rt.home.root).map_err(Abort::Fail)?;
@@ -1185,6 +1179,7 @@ async fn invoke(
         );
     }
     Ok(Invocation {
+        seen_through: new_upto,
         end,
         used_tools: stream.used_tools,
     })
@@ -1359,6 +1354,7 @@ pub(crate) async fn run_turns(
             return agent::exit_cancelled();
         }
         let inv = invoke(ws, agent, engine, ctl, only, None, "turn").await?;
+        gate.seen_through = inv.seen_through;
         did_work |= inv.used_tools;
         match inv.end {
             End::Done(text) => {

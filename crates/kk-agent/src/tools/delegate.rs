@@ -68,7 +68,7 @@ impl Tool for Delegate {
             text.push_str("\n\n## Context\n");
             text.push_str(c.trim());
         }
-        let read_only = a
+        let read_only = ctx.read_only || a
             .get("read_only")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
@@ -100,30 +100,43 @@ impl Tool for Delegate {
 fn provenance(ws: &crate::workspace::Workspace, helper_id: &str) -> Result<String> {
     let mut changed: Vec<String> = Vec::new();
     let mut commands = 0;
+    let mut pending = std::collections::HashMap::new();
     for e in ws.store().agent_events(helper_id, 0)? {
-        if let EventKind::Assistant { tool_calls, .. } = e.kind {
-            for c in tool_calls {
-                let a: Value = serde_json::from_str(&c.arguments).unwrap_or(Value::Null);
-                let path = |k: &str| a[k].as_str().map(str::to_string);
-                match c.name.as_str() {
-                    "write_file" | "edit_file" | "delete_path" => {
-                        changed.extend(path("path").map(|p| {
-                            format!(
-                                "{} ({})",
-                                p,
-                                c.name.trim_end_matches("_file").trim_end_matches("_path")
-                            )
-                        }))
-                    }
-                    "move_path" => changed.extend(
-                        path("from")
-                            .zip(path("to"))
-                            .map(|(f, t)| format!("{f} → {t} (move)")),
-                    ),
-                    "run_command" => commands += 1,
-                    _ => {}
+        let c = match e.kind {
+            EventKind::Assistant { tool_calls, .. } => {
+                for call in tool_calls {
+                    pending.insert(call.id.clone(), call);
                 }
+                continue;
             }
+            EventKind::ToolResult { call_id, is_error, .. } => {
+                let Some(call) = pending.remove(&call_id) else { continue };
+                if is_error {
+                    continue;
+                }
+                call
+            }
+            _ => continue,
+        };
+        let a: Value = serde_json::from_str(&c.arguments).unwrap_or(Value::Null);
+        let path = |k: &str| a[k].as_str().map(str::to_string);
+        match c.name.as_str() {
+            "write_file" | "edit_file" | "delete_path" => {
+                changed.extend(path("path").map(|p| {
+                    format!(
+                        "{} ({})",
+                        p,
+                        c.name.trim_end_matches("_file").trim_end_matches("_path")
+                    )
+                }))
+            }
+            "move_path" => changed.extend(
+                path("from")
+                    .zip(path("to"))
+                    .map(|(f, t)| format!("{f} → {t} (move)")),
+            ),
+            "run_command" => commands += 1,
+            _ => {}
         }
     }
     changed.dedup();
@@ -140,7 +153,7 @@ fn provenance(ws: &crate::workspace::Workspace, helper_id: &str) -> Result<Strin
         ));
     }
     if changed.is_empty() && commands == 0 {
-        s.push_str("\n\n[KodoKuru] This helper changed no files.");
+        s.push_str("\n\n[KodoKuru] The helper's confirmed operations changed no files.");
     }
     Ok(s)
 }

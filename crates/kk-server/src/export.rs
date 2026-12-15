@@ -1,9 +1,6 @@
-//! Settings → Export: one .zip to share for review or when reporting a
-//! problem. You choose what goes in; the "Diagnostics only" preset is the
-//! old per-workspace diagnostics. Never included: the workspace files,
-//! attachments (inputs), command outputs, checkpoints, VM disks, the vault
-//! or API keys; every known secret value is replaced by `«secret:NAME»`
-//! wherever it appears.
+//! Settings → Export. Diagnostics contain measurements and settings.
+//! Review exports may contain file excerpts in conversations or tool results.
+//! Saved requests are local only.
 
 use axum::body::Body;
 use axum::extract::{Query, State};
@@ -17,7 +14,7 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 
-use crate::api::{engines_info, llm_calls, ApiError};
+use crate::api::{diagnostic_calls, diagnostic_health, diagnostic_settings, engines_info, ApiError};
 use crate::auth::Authed;
 use crate::AppState;
 
@@ -30,7 +27,7 @@ pub struct ExportQ {
     #[serde(default)]
     ws: String,
     /// Comma-separated parts: calls, conversation, thinking, tool_results,
-    /// prompts, skills, ledger, evals, requests.
+    /// prompts, skills, ledger, evals.
     #[serde(default)]
     inc: String,
 }
@@ -375,6 +372,12 @@ pub async fn export(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
+    if inc.contains("requests") {
+        return Err(ApiError(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Saved model requests stay on this machine.".into(),
+        ));
+    }
     let admin = a.user.is_admin();
     let wanted: Option<BTreeSet<&str>> =
         (q.ws != "all" && !q.ws.is_empty()).then(|| q.ws.split(',').collect());
@@ -389,7 +392,7 @@ pub async fn export(
         spaces.push(w);
     }
     let engines = engines_info(&st).await;
-    let health = st.rt.health().await;
+    let health = diagnostic_health(&st).await;
     let profiles = (admin && inc.contains("prompts")).then(|| st.rt.prompt_profiles());
     let skills = if admin && inc.contains("skills") {
         st.rt.home.skills().ok()
@@ -412,12 +415,12 @@ pub async fn export(
             "README.md",
             &format!(
                 "# KodoKuru export\n\nKodoKuru {} · exported {now} · {count} workspace(s)\nIncluded: settings, engines (without keys), versions{}{}.\n\n\
-                 Never included: workspace files, attachments (inputs), command outputs, checkpoints, VM disks, the vault and API keys. \
-                 Known secret values are replaced by «secret:NAME» wherever they appear.\n\n\
+                 Saved model requests stay local. Review exports can contain file contents, command output and private text. \
+                 Check all selected content before you share this archive.\n\n\
                  - `kodokuru.json`: versions, engines, engine health, what was chosen\n\
                  - `prompts/`: prompt profiles\n- `skills/`: the skill library\n- `evals/`: eval cases and results\n\
                  - `workspaces/<name>/`: `workspace.json` (settings, agents), `transcript.md` (readable), `events.jsonl` (raw), \
-                 `ledger.json`, `tasks.json`, `checklists.json`, `llm_calls.json`, `skills/`, `requests/`\n",
+                 `ledger.json`, `tasks.json`, `checklists.json`, `llm_calls.json`, `skills/`\n",
                 env!("CARGO_PKG_VERSION"),
                 if parts.is_empty() { "" } else { ", " },
                 parts.join(", ")
@@ -450,17 +453,26 @@ pub async fn export(
                 dir = format!("workspaces/{}-{n}", slug(&w.name()));
                 n += 1;
             }
-            let agents = w.agents()?;
-            let mut m = serde_json::to_value(w.manifest())?;
-            if !inc.contains("prompts") {
-                if let Some(s) = m["settings"].as_object_mut() {
-                    s.remove("prompt_extra");
-                }
-            }
-            z.json(&format!("{dir}/workspace.json"), &json!({"id": w.id(), "manifest": m, "agents": agents}))?;
             if inc.contains("calls") {
-                z.json(&format!("{dir}/llm_calls.json"), &llm_calls(w, 100_000)?)?;
+                z.json(&format!("{dir}/llm_calls.json"), &diagnostic_calls(w, 100_000)?)?;
             }
+            let mut workspace = json!({
+                "id": w.id(), "manifest": {"settings": diagnostic_settings(w)}
+            });
+            if inc.contains("prompts") {
+                let manifest = w.manifest();
+                workspace["manifest"]["workspace_prompt"] = json!(manifest.workspace_prompt);
+                workspace["manifest"]["settings"]["prompt_extra"] = json!(manifest.settings.prompt_extra);
+            }
+            let agents = if inc.contains("conversation") || inc.contains("ledger") {
+                w.agents()?
+            } else {
+                Vec::new()
+            };
+            if inc.contains("conversation") {
+                workspace["agents"] = json!(agents);
+            }
+            z.json(&format!("{dir}/workspace.json"), &workspace)?;
             if inc.contains("ledger") {
                 z.json(&format!("{dir}/ledger.json"), &w.store().ledger()?)?;
                 z.json(&format!("{dir}/tasks.json"), &w.store().tasks()?)?;
@@ -472,9 +484,6 @@ pub async fn export(
             }
             if inc.contains("skills") {
                 z.dir(&w.skills_dir(), &format!("{dir}/skills"))?;
-            }
-            if inc.contains("requests") {
-                z.dir(&w.root().join("debug").join("requests"), &format!("{dir}/requests"))?;
             }
             if inc.contains("conversation") {
                 let events = w.store().events_after(0, u32::MAX)?;

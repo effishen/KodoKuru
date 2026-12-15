@@ -72,6 +72,7 @@ pub struct Workspace {
     manifest: RwLock<WorkspaceManifest>,
     envs: tokio::sync::Mutex<HashMap<String, Arc<dyn Environment>>>,
     runs: Mutex<HashMap<String, RunCtl>>,
+    checkpoint_io: Mutex<()>,
     approvals: Mutex<HashMap<String, PendingApproval>>,
     /// Referenced workspaces that the agent can use now (see `refs`).
     pub(crate) linked: RwLock<Vec<crate::refs::Linked>>,
@@ -88,6 +89,7 @@ impl Workspace {
             manifest: RwLock::new(manifest),
             envs: Default::default(),
             runs: Default::default(),
+            checkpoint_io: Default::default(),
             approvals: Default::default(),
             linked: Default::default(),
             ref_mounts: Default::default(),
@@ -333,6 +335,7 @@ impl Workspace {
         let me = self.clone();
         let label = label.to_string();
         let c = tokio::task::spawn_blocking(move || {
+            let _guard = me.checkpoint_io.lock().unwrap();
             let cps = me.checkpoints();
             let c = cps.create(&me.files_dir(), &label, seq, auto)?;
             cps.prune(me.settings().keep_checkpoints.max(1) as usize)?;
@@ -367,8 +370,11 @@ impl Workspace {
             .await?;
         let me = self.clone();
         let tid = id.to_string();
-        tokio::task::spawn_blocking(move || me.checkpoints().restore(&tid, &me.files_dir()))
-            .await??;
+        tokio::task::spawn_blocking(move || {
+            let _guard = me.checkpoint_io.lock().unwrap();
+            me.checkpoints().restore(&tid, &me.files_dir())
+        })
+        .await??;
         self.emit(
             None,
             EventKind::Rewind {
@@ -424,8 +430,11 @@ impl Workspace {
             Some(c) => {
                 let me = self.clone();
                 let id = c.id.clone();
-                tokio::task::spawn_blocking(move || me.checkpoints().restore(&id, &me.files_dir()))
-                    .await??;
+                tokio::task::spawn_blocking(move || {
+                    let _guard = me.checkpoint_io.lock().unwrap();
+                    me.checkpoints().restore(&id, &me.files_dir())
+                })
+                .await??;
                 true
             }
             None => false,
@@ -488,22 +497,27 @@ impl Workspace {
         Ok(false)
     }
 
-    /// Whether the main agent's current request has an approved plan: a
-    /// PlanApproved after its last final reply.
+    /// An approved plan stays in force during verification and corrections.
+    /// A new user request, a stop or the end of the run ends that approval.
     pub fn plan_approved(&self) -> Result<bool> {
-        let Ok(main) = self.main_agent() else {
-            return Ok(false);
-        };
+        let main = self.main_agent()?;
         let events = self.store().agent_events(&main.id, 0)?;
-        let last_final = events
-            .iter()
-            .rev()
-            .find(|e| matches!(&e.kind, EventKind::Assistant { tool_calls, cut_off: None, .. } if tool_calls.is_empty()))
-            .map(|e| e.seq)
-            .unwrap_or(0);
-        Ok(events
-            .iter()
-            .any(|e| e.seq > last_final && matches!(e.kind, EventKind::PlanApproved { .. })))
+        let hidden = self.store().rewound_ranges()?;
+        for e in events.iter().rev() {
+            if hidden.iter().any(|(a, b)| *a < e.seq && e.seq < *b) {
+                continue;
+            }
+            match &e.kind {
+                EventKind::PlanApproved { .. } => return Ok(true),
+                EventKind::Message { from: Sender::User | Sender::Workspace { answer: false, .. }, .. }
+                | EventKind::RunState {
+                    state: RunState::Idle | RunState::Stopped | RunState::Paused { .. }
+                        | RunState::Error { .. },
+                } => return Ok(false),
+                _ => {}
+            }
+        }
+        Ok(false)
     }
 
     // ------------------------------------------------------------ skills

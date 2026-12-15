@@ -305,19 +305,24 @@ impl EngineConfig {
             }
             (c, _) => (c, "configured"),
         };
-        let mut output = self.max_output_tokens;
-        if output > context.saturating_sub(1024) {
-            output = (context / 2).max(256);
+        let headroom = (context as f64 * self.context_headroom as f64) as u32;
+        let usable = context.saturating_sub(headroom);
+        // When a smaller backend window cannot accommodate the configured
+        // reply, keep room for the system prompt and tools as well.
+        let output = if self.max_output_tokens > usable.saturating_sub(1024) {
+            self.max_output_tokens
+                .min(usable / 2)
+                .min(usable.saturating_sub(512))
+        } else {
+            self.max_output_tokens
+        };
+        let prompt_budget = usable.saturating_sub(output);
+        if output < self.max_output_tokens {
             notes.push(format!(
-                "max_output_tokens ({}) does not fit the {context}-token context; using {output}.",
+                "With {context} tokens and {headroom} reserved, the output limit changes from {} to {output}.",
                 self.max_output_tokens
             ));
         }
-        let headroom = (context as f32 * self.context_headroom) as u32;
-        let prompt_budget = context
-            .saturating_sub(output)
-            .saturating_sub(headroom)
-            .max(512);
         EngineLimits {
             context_window: context,
             context_source: source.into(),

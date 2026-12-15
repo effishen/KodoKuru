@@ -1,5 +1,5 @@
 //! Robustness helpers for local models: inline `<think>` blocks, tool calls
-//! written as text, and slightly broken JSON arguments.
+//! written as text, and optional JSON repair for non-executable data.
 
 use kk_core::ToolCall;
 use std::sync::OnceLock;
@@ -92,18 +92,16 @@ fn partial_suffix(buf: &str, tag: &str) -> usize {
 pub fn extract_text_tool_calls(content: &str) -> (String, Vec<ToolCall>) {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
-        regex::Regex::new(r"(?s)<tool_call>\s*(.*?)\s*(?:</tool_call>|$)").unwrap()
+        regex::Regex::new(r"(?s)<tool_call>\s*(.*?)\s*</tool_call>").unwrap()
     });
     let mut calls = Vec::new();
     for (i, cap) in re.captures_iter(content).enumerate() {
         let body = strip_fences(cap.get(1).unwrap().as_str());
-        let Some(v) =
-            repair_json(body).and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        else {
-            continue;
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+            return (content.to_owned(), Vec::new());
         };
-        let Some(name) = v.get("name").and_then(|n| n.as_str()) else {
-            continue;
+        let Some(name) = v.get("name").and_then(|n| n.as_str()).filter(|n| !n.is_empty()) else {
+            return (content.to_owned(), Vec::new());
         };
         let args = v
             .get("arguments")
@@ -115,13 +113,16 @@ pub fn extract_text_tool_calls(content: &str) -> (String, Vec<ToolCall>) {
             other => other.to_string(),
         };
         calls.push(ToolCall {
-            id: format!("call_text_{i}"),
+            id: format!("{}_{i}", kk_core::short_id("call_text")),
             name: name.to_string(),
             arguments: args,
         });
     }
-    if calls.is_empty() {
-        return (content.to_string(), calls);
+    if calls.is_empty()
+        || calls.len() != content.matches("<tool_call>").count()
+        || calls.len() != content.matches("</tool_call>").count()
+    {
+        return (content.to_string(), Vec::new());
     }
     (re.replace_all(content, "").trim().to_string(), calls)
 }

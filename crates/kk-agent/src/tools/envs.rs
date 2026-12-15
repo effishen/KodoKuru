@@ -71,6 +71,10 @@ fn check_proposal(ctx: &ToolCtx, a: &Value) -> Result<Proposal> {
         serde_json::from_value(a.clone()).map_err(|e| anyhow::anyhow!("bad proposal: {e}"))?;
     anyhow::ensure!(!p.environments.is_empty(), "propose at least one VM");
     anyhow::ensure!(
+        p.vm_only != Some(false) || !ctx.ws.settings().vm_only,
+        "A VM proposal cannot turn off the workspace VM-only setting."
+    );
+    anyhow::ensure!(
         p.environments.len() <= 4,
         "propose at most 4 VMs; combine roles where you can"
     );
@@ -158,7 +162,7 @@ impl Tool for ProposeEnvironments {
                 "disk": {"type": "string", "description": "e.g. 40GiB"},
                 "provision": {"type": "string", "description": "bash script run as root on first boot: install everything the work needs"},
                 "local_dirs": {"type": "array", "items": {"type": "string"}, "description": "build/dependency folders to keep on the VM disk for speed, e.g. node_modules, target, .venv"},
-                "network": {"type": "boolean", "description": "needs internet (recorded; not enforced yet)"}
+                "network": {"type": "boolean", "description": "allow outbound traffic after provisioning"}
             }}},
             "default": {"type": "string", "description": "VM commands run in by default (default: the first)"},
             "vm_only": {"type": "boolean", "description": "run commands only inside VMs from now on (default true)"}
@@ -170,7 +174,7 @@ impl Tool for ProposeEnvironments {
     async fn approval(&self, ctx: &ToolCtx, a: &Value) -> Option<String> {
         // An invalid proposal goes straight back to the agent.
         let p = check_proposal(ctx, a).ok()?;
-        if ctx.ws.settings().env_policy == Policy::Auto {
+        if ctx.read_only || ctx.ws.settings().env_policy == Policy::Auto {
             return None;
         }
         let list: Vec<String> = p
@@ -187,6 +191,10 @@ impl Tool for ProposeEnvironments {
     }
     async fn run(&self, ctx: &ToolCtx, a: Value) -> Result<String> {
         let p = check_proposal(ctx, &a)?;
+        // The exception in execute_tool allows validation only.
+        if ctx.read_only {
+            anyhow::bail!("The proposal is valid. No VM was created. Submit the proposal again when changes are allowed.");
+        }
         let existing = ctx.ws.env_recipes()?;
         let mut out = Vec::new();
         for e in &p.environments {
@@ -362,7 +370,7 @@ impl Tool for EnvDefine {
             "memory": {"type": "string", "description": "e.g. 4GiB"},
             "disk": {"type": "string", "description": "e.g. 40GiB"},
             "provision": {"type": "string", "description": "bash script run as root on first boot"},
-            "network": {"type": "boolean", "description": "intended outbound network access (not enforced yet)"},
+            "network": {"type": "boolean", "description": "allow outbound traffic after provisioning"},
             "local_dirs": {"type": "array", "items": {"type": "string"}, "description": "build/dependency folders (relative, e.g. node_modules, target) to keep on the VM disk for speed"}
         }})
     }
@@ -372,7 +380,7 @@ impl Tool for EnvDefine {
             return None; // refused in run()
         }
         // Host environments are unisolated: always ask.
-        if kind == "host" || ctx.ws.settings().command_policy == Policy::Ask {
+        if kind == "host" || ctx.ws.settings().env_policy == Policy::Ask {
             return Some(format!(
                 "Define {kind} environment `{}`",
                 a.get("name").and_then(|v| v.as_str()).unwrap_or("?")
@@ -381,13 +389,14 @@ impl Tool for EnvDefine {
         None
     }
     async fn run(&self, ctx: &ToolCtx, a: Value) -> Result<String> {
+        let name = s(&a, "name")?;
         let mut r: EnvRecipe = ctx
             .ws
             .env_recipes()?
             .into_iter()
-            .find(|r| r.name == s(&a, "name").unwrap_or(""))
+            .find(|r| r.name == name)
             .unwrap_or_else(|| {
-                serde_json::from_value(json!({"name": a["name"]})).expect("recipe defaults")
+                serde_json::from_value(json!({"name": name})).expect("recipe defaults")
             });
         r.kind = match s(&a, "kind")? {
             "lima" => EnvKind::Lima,

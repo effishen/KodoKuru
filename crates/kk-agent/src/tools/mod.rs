@@ -56,7 +56,9 @@ impl ToolCtx {
         } else {
             id
         };
-        self.ws.outputs_dir().join(format!("{id}.{ext}"))
+        // Some servers reuse a call ID on every turn.
+        let nonce = rand::random::<u64>();
+        self.ws.outputs_dir().join(format!("{id}-{nonce:016x}.{ext}"))
     }
 }
 
@@ -205,21 +207,12 @@ pub fn text_instructions(tools: &[Arc<dyn Tool>]) -> String {
     s
 }
 
-/// Parse tool arguments, repairing slightly broken JSON from local models.
+/// Never invent missing text or closing delimiters for an executable call.
 pub fn parse_args(call: &ToolCall) -> Result<Value, String> {
-    let fixed = kk_llm::repair_json(&call.arguments).ok_or_else(|| {
-        format!(
-            "Could not parse the arguments of `{}` as JSON: {}. Send the call again with valid JSON arguments.",
-            call.name,
-            kk_llm::truncate(&call.arguments, 300)
-        )
-    })?;
-    let v: Value = serde_json::from_str(&fixed).map_err(|e| e.to_string())?;
-    match v {
-        Value::Object(_) => Ok(v),
-        Value::Null => Ok(Value::Object(Default::default())),
-        other => Err(format!(
-            "arguments of `{}` must be a JSON object, got {other}",
+    match serde_json::from_str::<Value>(&call.arguments) {
+        Ok(v @ Value::Object(_)) => Ok(v),
+        _ => Err(format!(
+            "Send the complete arguments of {} again as a valid JSON object.",
             call.name
         )),
     }
@@ -306,11 +299,11 @@ mod tests {
             name: "x".into(),
             arguments: "{\"a\": 1,}".into(),
         };
-        assert_eq!(parse_args(&c).unwrap()["a"], 1);
+        assert!(parse_args(&c).is_err());
         let c = ToolCall {
             id: "1".into(),
             name: "x".into(),
-            arguments: "".into(),
+            arguments: "{}".into(),
         };
         assert!(parse_args(&c).unwrap().is_object());
         let c = ToolCall {
