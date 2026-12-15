@@ -74,15 +74,20 @@ impl Checkpoints {
 
     pub fn list(&self) -> Result<Vec<Checkpoint>> {
         let mut out = Vec::new();
-        let Ok(rd) = std::fs::read_dir(self.index_dir()) else {
-            return Ok(out);
+        let rd = match std::fs::read_dir(self.index_dir()) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+            Err(e) => return Err(e.into()),
         };
-        for e in rd.flatten() {
-            if let Ok(t) = std::fs::read_to_string(e.path()) {
-                if let Ok(c) = serde_json::from_str::<Checkpoint>(&t) {
-                    out.push(c);
-                }
+        // Pruning must not discard objects referenced by an index it
+        // could not read. Ignore only non-index files such as a pending write.
+        for entry in rd {
+            let path = entry?.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
             }
+            let id = path.file_stem().and_then(|s| s.to_str()).context("bad checkpoint name")?;
+            out.push(self.get(id)?);
         }
         out.sort_by_key(|c| c.created);
         Ok(out)
@@ -95,7 +100,10 @@ impl Checkpoints {
         );
         let t = std::fs::read_to_string(self.index_dir().join(format!("{id}.json")))
             .with_context(|| format!("no checkpoint {id}"))?;
-        Ok(serde_json::from_str(&t)?)
+        let c: Checkpoint = serde_json::from_str(&t)
+            .with_context(|| format!("cannot read checkpoint {id}"))?;
+        anyhow::ensure!(c.id == id, "checkpoint ID does not match its file");
+        Ok(c)
     }
 
     /// Snapshot `files_dir` now.
@@ -106,6 +114,7 @@ impl Checkpoints {
         seq: i64,
         auto: bool,
     ) -> Result<Checkpoint> {
+        anyhow::ensure!(files_dir.symlink_metadata()?.is_dir(), "invalid workspace directory");
         let prev: std::collections::HashMap<String, FileEntry> = self
             .list()?
             .into_iter()
@@ -202,10 +211,10 @@ impl Checkpoints {
             skipped,
         };
         std::fs::create_dir_all(self.index_dir())?;
-        std::fs::write(
-            self.index_dir().join(format!("{}.json", c.id)),
-            serde_json::to_vec_pretty(&c)?,
-        )?;
+        let index = self.index_dir().join(format!("{}.json", c.id));
+        let tmp = index.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&c)?)?;
+        std::fs::rename(tmp, index)?;
         Ok(c)
     }
 
@@ -213,6 +222,7 @@ impl Checkpoints {
     /// checkpoint the current state first, so this can be undone.
     pub fn restore(&self, id: &str, files_dir: &Path) -> Result<()> {
         let c = self.get(id)?;
+        anyhow::ensure!(files_dir.symlink_metadata()?.is_dir(), "invalid workspace directory");
         // Validate the entire target before touching the live files. The undo
         // checkpoint cannot recover a large file that it had to skip.
         let mut wanted = HashSet::new();

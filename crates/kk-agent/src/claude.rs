@@ -789,7 +789,7 @@ pub(crate) fn current_session(
         .store()
         .rewound_ranges()?
         .iter()
-        .any(|(to, at)| *at > start && *to < upto);
+        .any(|(_, at)| *at > start);
     Ok(if rewound {
         (None, 0)
     } else {

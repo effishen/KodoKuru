@@ -213,8 +213,14 @@ pub async fn notice(ws: &Workspace) -> Option<String> {
         if last <= l.r.seen {
             continue;
         }
-        let events = a.store().events_after(l.r.seen, 20_000).unwrap_or_default();
-        seen.push((l.r.workspace.clone(), last));
+        let Ok(events) = a.store().events_after(l.r.seen, 20_000) else {
+            continue;
+        };
+        let through = events.last().map_or(l.r.seen, |e| e.seq);
+        let Ok(events) = a.store().visible_events(events) else {
+            continue;
+        };
+        seen.push((l.r.workspace.clone(), through));
         if let Some(text) = summarize(&l.r.name, &a.name(), &events, l.r.seen == 0, ws.id()) {
             parts.push(a.scrub(&text).await);
         }
@@ -398,7 +404,7 @@ pub async fn deliver_answers(a: &Arc<Workspace>, agent_id: &str) -> Result<()> {
         .meta_get(ANSWERED_UPTO)?
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    let events = a.store().agent_events(agent_id, upto)?;
+    let events = a.store().visible_agent_events(agent_id, upto)?;
     let Some((final_seq, reply)) = events.iter().rev().find_map(|e| match &e.kind {
         EventKind::Assistant {
             content,
@@ -463,7 +469,7 @@ pub async fn deliver_answers(a: &Arc<Workspace>, agent_id: &str) -> Result<()> {
 /// question from another workspace (no questions back), or it asked
 /// [`MAX_QUESTIONS`] without a new message from its user.
 pub fn ask_blocked(ws: &Workspace, agent_id: &str) -> Result<Option<String>> {
-    let events = ws.store().agent_events(agent_id, 0)?;
+    let events = ws.store().visible_agent_events(agent_id, 0)?;
     // The current request: the events after the last final reply.
     let start = events
         .iter()

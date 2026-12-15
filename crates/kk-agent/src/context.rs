@@ -27,14 +27,7 @@ pub const ELIDE_OVER: usize = 1200;
 const REQUESTS_BYTES: usize = 24_000;
 
 pub fn load(store: &Store, agent_id: &str) -> Result<History> {
-    let all = store.agent_events(agent_id, 0)?;
-    // Conversation rewinds hide (to_seq, rewind] from the agent; the events
-    // stay in the log.
-    let hidden = store.rewound_ranges()?;
-    let all: Vec<Event> = all
-        .into_iter()
-        .filter(|e| !hidden.iter().any(|(a, b)| e.seq > *a && e.seq < *b))
-        .collect();
+    let all = store.visible_agent_events(agent_id, 0)?;
     let mut summary = None;
     let mut cut = 0i64;
     let mut elide_upto = 0i64;

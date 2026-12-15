@@ -349,6 +349,8 @@ fn crate_checklist(items: &[ChecklistItem]) -> String {
 fn raw_event(e: &Event, inc: &BTreeSet<String>) -> Option<Value> {
     let mut v = serde_json::to_value(e).ok()?;
     match &e.kind {
+        // Only export these as filtered records in llm_calls.json.
+        EventKind::LlmCall { .. } => return None,
         EventKind::Assistant { .. } if !inc.contains("thinking") => {
             v.as_object_mut()?.remove("reasoning");
         }

@@ -108,7 +108,7 @@ pub(crate) fn exit_cancelled<T>() -> Result<T, Abort> {
 
 /// Seq of the agent's last final reply (assistant turn without tool calls).
 fn last_final_seq(ws: &Workspace, agent_id: &str) -> Result<i64> {
-    let events = ws.store().agent_events(agent_id, 0)?;
+    let events = ws.store().visible_agent_events(agent_id, 0)?;
     Ok(events
         .iter()
         .rev()
@@ -155,7 +155,7 @@ async fn run_inner(ws: &Arc<Workspace>, agent_id: &str, ctl: &RunCtl) -> Result<
         if ws.settings().auto_checkpoints {
             let label = ws
                 .store()
-                .agent_events(agent_id, inputs_after)?
+                .visible_agent_events(agent_id, inputs_after)?
                 .iter()
                 .rev()
                 .find_map(|e| match &e.kind {
@@ -274,7 +274,7 @@ fn unlocked_groups(
     }
     let loaded: BTreeSet<String> = ws
         .store()
-        .agent_events(&agent.id, 0)?
+        .visible_agent_events(&agent.id, 0)?
         .into_iter()
         .filter_map(|e| match e.kind {
             EventKind::SkillLoaded { skill } => Some(skill),
@@ -1831,7 +1831,7 @@ async fn review(
     };
     let requests: Vec<String> = ws
         .store()
-        .agent_events(&agent.id, inputs_after)?
+        .visible_agent_events(&agent.id, inputs_after)?
         .into_iter()
         .filter_map(|e| match e.kind {
             EventKind::Message {

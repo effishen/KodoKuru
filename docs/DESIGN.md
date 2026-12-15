@@ -499,7 +499,7 @@ Before each agent run, KodoKuru makes a checkpoint of the `files/` folder of the
 
 **Edit or remove a message.** Each of your messages to the agent has a menu (move the pointer over the message to see ⋯, or right-click it): *Edit* or *Remove*. The two actions show a warning first. They put the workspace back to the state just before that message, and you cannot undo this. The API is `POST /workspaces/{id}/messages/{seq}/rewind` with `action` `edit` or `remove`. KodoKuru does these steps:
 1. It stops the agent if the agent is running.
-2. It restores the files from the first checkpoint after the message (the checkpoint from when the agent started on it). This removes files that the agent made after that time. If there is no checkpoint, the files do not change.
+2. It uses the automatic checkpoint recorded at the start of the run for that message. This removes files that the agent made later. If the checkpoint expired or the message arrived during a run with no separate checkpoint, only the conversation changes.
 3. It makes a `Rewind` event that takes the message and all items after it out of the conversation. The agent does not see them in its context, and the chat does not show them. The events stay in the event log.
 4. For *Edit*, it sends the edited text as a new message.
 

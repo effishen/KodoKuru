@@ -397,6 +397,10 @@ impl Workspace {
         let main = self.main_agent()?;
         let ev = self.store().event(seq)?.context("no such message")?;
         anyhow::ensure!(
+            !self.store().rewound_ranges()?.iter().any(|(a, b)| *a < seq && seq < *b),
+            "this message has already been removed"
+        );
+        anyhow::ensure!(
             ev.agent_id.as_deref() == Some(main.id.as_str())
                 && matches!(
                     ev.kind,
@@ -420,12 +424,14 @@ impl Workspace {
                 "the agent didn't stop; try again in a moment"
             );
         }
-        let cp = self
-            .checkpoints()
-            .list()?
-            .into_iter()
-            .filter(|c| c.created >= ev.ts)
-            .min_by_key(|c| c.created);
+        let cp = match self.store().message_checkpoint(&main.id, seq)? {
+            Some(id) => self
+                .checkpoints()
+                .list()?
+                .into_iter()
+                .find(|c| c.id == id && c.auto && c.seq < seq),
+            None => None,
+        };
         let restored = match &cp {
             Some(c) => {
                 let me = self.clone();
@@ -478,7 +484,7 @@ impl Workspace {
     /// Whether the agent's checklist for its current request (written after
     /// its last final reply) has a step `in_progress`.
     pub fn checklist_ready(&self, agent_id: &str) -> Result<bool> {
-        let events = self.store().agent_events(agent_id, 0)?;
+        let events = self.store().visible_agent_events(agent_id, 0)?;
         for e in events.iter().rev() {
             match &e.kind {
                 EventKind::Checklist { items } => {
@@ -501,12 +507,8 @@ impl Workspace {
     /// A new user request, a stop or the end of the run ends that approval.
     pub fn plan_approved(&self) -> Result<bool> {
         let main = self.main_agent()?;
-        let events = self.store().agent_events(&main.id, 0)?;
-        let hidden = self.store().rewound_ranges()?;
+        let events = self.store().visible_agent_events(&main.id, 0)?;
         for e in events.iter().rev() {
-            if hidden.iter().any(|(a, b)| *a < e.seq && e.seq < *b) {
-                continue;
-            }
             match &e.kind {
                 EventKind::PlanApproved { .. } => return Ok(true),
                 EventKind::Message { from: Sender::User | Sender::Workspace { answer: false, .. }, .. }

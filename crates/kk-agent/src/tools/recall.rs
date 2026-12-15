@@ -49,7 +49,7 @@ impl Tool for Recall {
                 .agents()?
                 .iter()
                 .any(|h| h.id == owner && h.parent.as_deref() == Some(ctx.agent.id.as_str()));
-        if !mine {
+        if !mine || ctx.ws.store().rewound_ranges()?.iter().any(|(a, b)| *a < seq && seq < *b) {
             bail!("#{seq} is not part of your conversation");
         }
         let (label, text) = match e.kind {

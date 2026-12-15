@@ -68,10 +68,11 @@ impl Tool for Delegate {
             text.push_str("\n\n## Context\n");
             text.push_str(c.trim());
         }
-        let read_only = ctx.read_only || a
-            .get("read_only")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        // Each helper has its own checklist. A missing checklist on the
+        // parent must not make a writing helper permanently read-only.
+        let planning = ctx.ws.settings().approval_mode == kk_core::ApprovalMode::PlanFirst
+            && !ctx.ws.plan_approved()?;
+        let read_only = planning || a.get("read_only").and_then(Value::as_bool).unwrap_or(false);
         let helper = ctx
             .ws
             .create_helper_with(&ctx.agent, title, skill, engine, read_only)?;
