@@ -69,8 +69,12 @@ fn print_banner(home: &kk_home::Home, info: &RunInfo) {
     say!("  Home:  {}", home.root.display());
     if let Ok(code) = std::fs::read_to_string(home.run_dir().join("setup-code")) {
         if !kk_home::vault::exists(&home.vault_path()) {
-            say!("\n  First-time setup code: {}", code.trim());
-            say!("  Open the page above and enter this code to choose your password.");
+            if std::io::stdout().is_terminal() {
+                say!("\n  First-time setup code: {}", code.trim());
+                say!("  Open the page above and enter this code to choose your password.");
+            } else {
+                say!("  Run status in a terminal to see the first-time setup code.");
+            }
         }
     } else if kk_home::vault::exists(&home.vault_path())
         && read_activity(&home.root).is_none_or(|a| a.locked)
@@ -312,7 +316,8 @@ fn run_server(home: kk_home::Home, o: StartOpts) -> Result<()> {
         &info_path(&home.root),
         serde_json::to_string_pretty(&info)?.as_bytes(),
     )?;
-    if o.foreground && !o.detached_child {
+    // The setup code belongs on the operator's terminal, never in journald.
+    if o.foreground && !o.detached_child && std::env::var_os("NOTIFY_SOCKET").is_none() {
         print_banner(&home, &info);
     }
     tracing::info!(
@@ -399,6 +404,30 @@ pub fn status(loc: &Locations) -> Result<()> {
 pub fn is_running(loc: &Locations) -> Result<bool> {
     let home = loc.open()?;
     running(&home)
+}
+
+/// Return one validated argument per line for a manual-to-service handoff.
+/// Keep defaults in the settings file, so later settings changes still apply.
+pub fn print_start_options(loc: &Locations) -> Result<()> {
+    let home = loc.open()?;
+    let info = read_info(&home.root).context("cannot read the running server's address")?;
+    let bind = info
+        .bind
+        .parse::<std::net::IpAddr>()
+        .context("invalid bind address")?;
+    if info.port == 0 {
+        bail!("cannot determine the running server's port");
+    }
+    if info.bind != home.settings.bind {
+        println!("--bind={bind}");
+    }
+    if info.port != home.port() {
+        println!("--port={}", info.port);
+    }
+    if !info.tls && home.settings.tls {
+        println!("--no-tls");
+    }
+    Ok(())
 }
 
 /// Stop the running instance (if any) and start again, after saying what

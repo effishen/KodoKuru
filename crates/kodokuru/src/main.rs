@@ -81,7 +81,11 @@ enum Cmd {
     Restart(StartOpts),
     /// Internal: exit 0 if KodoKuru is running, 1 if not (for kodokuru.sh)
     #[command(hide = true)]
-    Running,
+    Running {
+        /// Preserve a manual instance's listener when switching to systemd.
+        #[arg(long)]
+        start_options: bool,
+    },
     /// Show whether KodoKuru is running and where
     Status,
     /// Show the log
@@ -166,7 +170,15 @@ fn main() -> Result<()> {
     match cli.cmd.unwrap_or(Cmd::Start(StartOpts::default())) {
         Cmd::Start(o) => daemon::start(&loc, o),
         Cmd::Restart(o) => daemon::restart(&loc, o),
-        Cmd::Running => std::process::exit(if daemon::is_running(&loc)? { 0 } else { 1 }),
+        Cmd::Running { start_options } => {
+            if !daemon::is_running(&loc)? {
+                std::process::exit(1);
+            }
+            if start_options {
+                daemon::print_start_options(&loc)?;
+            }
+            Ok(())
+        }
         Cmd::Stop => daemon::stop(&loc),
         Cmd::Status => daemon::status(&loc),
         Cmd::Logs { follow, lines } => daemon::logs(&loc, follow, lines),
