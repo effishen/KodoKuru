@@ -28,19 +28,15 @@ fn name_param() -> Value {
 }
 
 /// Events that the conversation is made of, without undone (rewound) ones.
-fn conversation(a: &Workspace, events: Vec<Event>) -> Vec<Event> {
-    let rewound = a.store().rewound_ranges().unwrap_or_default();
-    events
-        .into_iter()
-        .filter(|e| {
-            matches!(
-                e.kind,
-                EventKind::Message { .. }
-                    | EventKind::Assistant { .. }
-                    | EventKind::ToolResult { .. }
-            ) && !rewound.iter().any(|(a, b)| e.seq >= *a && e.seq <= *b)
-        })
-        .collect()
+fn conversation(a: &Workspace, events: Vec<Event>) -> Result<Vec<Event>> {
+    let mut events = a.store().visible_events(events)?;
+    events.retain(|e| {
+        matches!(
+            e.kind,
+            EventKind::Message { .. } | EventKind::Assistant { .. } | EventKind::ToolResult { .. }
+        )
+    });
+    Ok(events)
 }
 
 fn status(a: &Workspace) -> String {
@@ -97,7 +93,7 @@ impl Tool for RefInfo {
             l.r.seen
         ));
         let main = w.main_agent()?;
-        let events = store.agent_events(&main.id, 0)?;
+        let events = store.visible_agent_events(&main.id, 0)?;
         if let Some((seq, text)) = events.iter().rev().find_map(|e| match &e.kind {
             EventKind::Assistant {
                 content,
@@ -222,7 +218,11 @@ impl Tool for RefConversation {
             let Some(e) = store.event(seq as i64)? else {
                 bail!("no event #{seq} in `{name}`");
             };
-            let text = crate::context::render_plain(&[e], &agents, 50_000);
+            let events = conversation(&w, vec![e])?;
+            if events.is_empty() {
+                bail!("no such conversation event #{seq}");
+            }
+            let text = crate::context::render_plain(&events, &agents, 50_000);
             return Ok(format!("{head}\n{}", w.scrub(&text).await));
         }
         let last = store.last_seq()?;
@@ -235,7 +235,7 @@ impl Tool for RefConversation {
                     let Some(end) = batch.last().map(|e| e.seq) else {
                         break;
                     };
-                    out.extend(conversation(&w, batch));
+                    out.extend(conversation(&w, batch)?);
                     from = end;
                 }
                 out.truncate(limit);
@@ -247,7 +247,7 @@ impl Tool for RefConversation {
                 let mut to = before;
                 while out.len() < limit && to > 1 {
                     let from = (to - 500).max(0);
-                    let mut batch = conversation(&w, store.events_after(from, 500)?);
+                    let mut batch = conversation(&w, store.events_after(from, 500)?)?;
                     batch.retain(|e| e.seq < to);
                     batch.extend(out);
                     out = batch;
@@ -325,7 +325,7 @@ impl Tool for RefSearch {
                 .unwrap_or_default()
         };
         let mut hits = Vec::new();
-        for e in conversation(&w, w.store().events_after(0, 1_000_000)?)
+        for e in conversation(&w, w.store().events_after(0, 1_000_000)?)?
             .iter()
             .rev()
         {

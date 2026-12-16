@@ -22,19 +22,12 @@ pub struct History {
 
 /// Tool results larger than this are elided by a context trim.
 pub const ELIDE_OVER: usize = 1200;
-/// Most characters of verbatim user requests carried past a compaction;
-/// beyond that the oldest are shortened (and stay readable with `recall`).
-const REQUESTS_CHARS: usize = 24_000;
+/// Byte budget for the user requests carried past a compaction.
+/// Older entries can be shortened or omitted. Originals stay in the log.
+const REQUESTS_BYTES: usize = 24_000;
 
 pub fn load(store: &Store, agent_id: &str) -> Result<History> {
-    let all = store.agent_events(agent_id, 0)?;
-    // Conversation rewinds hide (to_seq, rewind] from the agent; the events
-    // stay in the log.
-    let hidden = store.rewound_ranges()?;
-    let all: Vec<Event> = all
-        .into_iter()
-        .filter(|e| !hidden.iter().any(|(a, b)| e.seq > *a && e.seq < *b))
-        .collect();
+    let all = store.visible_agent_events(agent_id, 0)?;
     let mut summary = None;
     let mut cut = 0i64;
     let mut elide_upto = 0i64;
@@ -97,18 +90,22 @@ pub fn elided(seq: i64, name: &str, output: &str) -> String {
 fn render_requests(requests: &[(i64, String)]) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut used = 0usize;
-    for (seq, text) in requests.iter().rev() {
-        if used + text.len() <= REQUESTS_CHARS {
-            used += text.len();
-            out.push(format!("[#{seq}] {}", text.trim()));
+    for (i, (seq, text)) in requests.iter().enumerate().rev() {
+        let entry = if used + text.len() + 160 <= REQUESTS_BYTES {
+            format!("[#{seq}] {}", text.trim())
         } else {
             let short: String = text.chars().take(400).collect();
-            used += short.len();
+            format!("[#{seq}] {}… (shortened here; recall(ref={seq}) for the full text)", short.trim())
+        };
+        if used + entry.len() + 128 > REQUESTS_BYTES {
             out.push(format!(
-                "[#{seq}] {}… (shortened here; recall(ref={seq}) for the full text)",
-                short.trim()
+                "{} earlier requests omitted (first #{} to last #{seq}). Use recall(ref=number) to read an original.",
+                i + 1, requests[0].0
             ));
+            break;
         }
+        used += entry.len() + 2;
+        out.push(entry);
     }
     out.reverse();
     out.join("\n\n")
@@ -167,7 +164,7 @@ pub fn to_messages(
              read any of them with recall(ref=<number>).\n\n",
         );
         if !h.requests.is_empty() {
-            t.push_str("## Everything the user asked so far (verbatim)\n");
+            t.push_str("## Earlier user requests (long histories include excerpts)\n");
             t.push_str(&render_requests(&h.requests));
             t.push_str("\n\n");
         }
@@ -185,6 +182,9 @@ pub fn to_messages(
         .unwrap_or(0);
     let mut open_calls: Vec<ToolCall> = Vec::new();
     let mut answered: HashSet<String> = HashSet::new();
+    // A user can type while a tool is running. Preserve the log order on
+    // disk, but send the whole tool exchange before those messages.
+    let mut queued = Vec::new();
 
     fn close_calls(
         out: &mut Vec<ChatMessage>,
@@ -205,8 +205,12 @@ pub fn to_messages(
             EventKind::Message {
                 from, text, kind, ..
             } => {
-                close_calls(&mut out, &mut open_calls, &mut answered, text_mode);
-                push_user(&mut out, render_message(agents, from, text, kind));
+                let message = render_message(agents, from, text, kind);
+                if open_calls.is_empty() {
+                    push_user(&mut out, message);
+                } else {
+                    queued.push(message);
+                }
             }
             EventKind::Assistant {
                 content,
@@ -215,6 +219,9 @@ pub fn to_messages(
                 ..
             } => {
                 close_calls(&mut out, &mut open_calls, &mut answered, text_mode);
+                for message in queued.drain(..) {
+                    push_user(&mut out, message);
+                }
                 let keep_reasoning = match reasoning {
                     ReasoningHistory::None => false,
                     ReasoningHistory::ToolLoop => idx > loop_start,
@@ -264,6 +271,9 @@ pub fn to_messages(
         }
     }
     close_calls(&mut out, &mut open_calls, &mut answered, text_mode);
+    for message in queued {
+        push_user(&mut out, message);
+    }
     if out.first().map(|m| m.role != "user").unwrap_or(false) {
         out.insert(0, ChatMessage::user("[KodoKuru] (continuing earlier work)"));
     }
@@ -342,9 +352,15 @@ pub fn choose_cut(events: &[Event], keep_chars: usize) -> Option<usize> {
     };
     let mut tail = 0usize;
     let mut best = None;
+    let mut inside_tools = false;
     for i in (1..events.len()).rev() {
         tail += size(&events[i]);
-        if matches!(
+        match &events[i].kind {
+            EventKind::ToolResult { .. } => inside_tools = true,
+            EventKind::Assistant { .. } => inside_tools = false,
+            _ => {}
+        }
+        if !inside_tools && matches!(
             events[i].kind,
             EventKind::Message { .. } | EventKind::Assistant { .. }
         ) {

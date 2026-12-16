@@ -187,7 +187,7 @@ impl Store {
     pub fn ledger(&self) -> Result<Vec<LedgerItem>> {
         let conn = self.conn();
         let mut st = conn.prepare(
-            "SELECT seq, ts, agent_id, visibility, data FROM events WHERE data LIKE '%\"type\":\"ledger_entry\"%' ORDER BY seq",
+            "SELECT seq, ts, agent_id, visibility, data FROM events WHERE type = 'ledger_entry' ORDER BY seq",
         )?;
         let rows = st.query_map([], row_to_event)?;
         let mut by_id: std::collections::BTreeMap<String, LedgerItem> = Default::default();
@@ -209,7 +209,7 @@ impl Store {
     /// Ranges (exclusive) hidden from agents by conversation rewinds.
     pub fn rewound_ranges(&self) -> Result<Vec<(i64, i64)>> {
         let conn = self.conn();
-        let mut st = conn.prepare("SELECT seq, ts, agent_id, visibility, data FROM events WHERE data LIKE '%\"type\":\"rewind\"%' ORDER BY seq")?;
+        let mut st = conn.prepare("SELECT seq, ts, agent_id, visibility, data FROM events WHERE type = 'rewind' ORDER BY seq")?;
         let rows = st.query_map([], row_to_event)?;
         let mut out = Vec::new();
         for r in rows {
@@ -224,6 +224,45 @@ impl Store {
             }
         }
         Ok(out)
+    }
+
+    /// Filter conversation reads without losing events in the audit log.
+    /// Both endpoints of a rewind range are outside the removed interval.
+    pub fn visible_events(&self, mut events: Vec<Event>) -> Result<Vec<Event>> {
+        let hidden = self.rewound_ranges()?;
+        if !hidden.is_empty() {
+            events.retain(|e| !hidden.iter().any(|(a, b)| *a < e.seq && e.seq < *b));
+        }
+        Ok(events)
+    }
+
+    pub fn visible_agent_events(&self, agent_id: &str, after: i64) -> Result<Vec<Event>> {
+        self.visible_events(self.agent_events(agent_id, after)?)
+    }
+
+    /// Only the automatic checkpoint at the start of this run belongs to
+    /// the message. Do not substitute a manual snapshot or a later run.
+    pub fn message_checkpoint(&self, agent_id: &str, seq: i64) -> Result<Option<String>> {
+        let conn = self.conn();
+        let mut st = conn.prepare(
+            "SELECT seq, ts, agent_id, visibility, data FROM events
+             WHERE seq > ?1 AND (type IN ('checkpoint', 'rewind')
+                OR (agent_id = ?2 AND type IN ('assistant', 'run_state')))
+             ORDER BY seq",
+        )?;
+        for row in st.query_map(params![seq, agent_id], row_to_event)? {
+            match decode(row?)?.kind {
+                EventKind::Checkpoint { id, auto: true, .. } => return Ok(Some(id)),
+                EventKind::Rewind { .. }
+                | EventKind::Assistant { .. }
+                | EventKind::RunState {
+                    state: RunState::Idle | RunState::Stopped | RunState::Paused { .. }
+                        | RunState::Error { .. },
+                } => break,
+                _ => {}
+            }
+        }
+        Ok(None)
     }
 
     /// One event by its sequence number.
@@ -299,6 +338,25 @@ impl Store {
     }
 
     pub fn checklist(&self, agent_id: &str) -> Result<Vec<ChecklistItem>> {
+        // A rewind keeps the original log and its latest projection. In
+        // that case return the last checklist still in the conversation.
+        let hidden = self.rewound_ranges()?;
+        if !hidden.is_empty() {
+            let conn = self.conn();
+            let mut st = conn.prepare(
+                "SELECT seq, ts, agent_id, visibility, data FROM events
+                 WHERE agent_id=?1 AND type='checklist' ORDER BY seq DESC",
+            )?;
+            for row in st.query_map(params![agent_id], row_to_event)? {
+                let event = decode(row?)?;
+                if !hidden.iter().any(|(a, b)| *a < event.seq && event.seq < *b) {
+                    if let EventKind::Checklist { items } = event.kind {
+                        return Ok(items);
+                    }
+                }
+            }
+            return Ok(Vec::new());
+        }
         let s: Option<String> = self
             .conn()
             .query_row(

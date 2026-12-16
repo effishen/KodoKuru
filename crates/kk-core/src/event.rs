@@ -366,7 +366,7 @@ pub enum EventKind {
         entry: LedgerItem,
     },
     /// The user approved the agent's plan (plan-first workspaces): changes
-    /// are allowed until the agent's next final reply.
+    /// are allowed for this request, including verification and corrections.
     PlanApproved {
         plan: String,
     },

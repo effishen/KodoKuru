@@ -1581,26 +1581,68 @@ pub(crate) fn llm_calls(w: &kk_agent::Workspace, limit: usize) -> anyhow::Result
     Ok(calls)
 }
 
-/// Diagnostics to share when reporting a problem: versions, settings,
-/// effective limits and the record of model calls. Never prompts, file
-/// contents, conversation text, secrets or saved request bodies.
-pub async fn diagnostics(State(st): State<AppState>, a: Authed, Path(id): Path<String>) -> R {
-    let w = ws(&st, &a, &id).await?;
-    let mut calls = llm_calls(&w, 1000)?;
-    for c in &mut calls {
-        if let Some(o) = c.as_object_mut() {
-            o.remove("request_file");
-            o.remove("error"); // can quote server responses
+/// The inspector can display raw errors locally. A shared report gets
+/// only known measurement fields. Server errors can quote the full prompt.
+pub(crate) fn diagnostic_calls(w: &Workspace, limit: usize) -> anyhow::Result<Vec<Value>> {
+    let mut calls = llm_calls(w, limit)?;
+    for call in &mut calls {
+        if let Some(fields) = call.as_object_mut() {
+            fields.retain(|name, _| {
+                matches!(
+                    name.as_str(),
+                    "type" | "seq" | "ts" | "purpose" | "engine" | "model" | "max_tokens"
+                        | "temperature" | "messages" | "tools" | "prompt_chars" | "est_prompt_tokens"
+                        | "context_window" | "prompt_tokens" | "completion_tokens" | "outcome"
+                        | "first_token_ms" | "elapsed_ms"
+                )
+            });
         }
     }
+    Ok(calls)
+}
+
+pub(crate) async fn diagnostic_health(st: &AppState) -> Vec<Value> {
+    st.rt
+        .health()
+        .await
+        .into_iter()
+        .map(|h| {
+            json!({
+                "id": h.id, "kind": h.kind, "status": h.status, "checked_at": h.checked_at,
+                "transport": h.transport, "limits": h.limits, "busy": h.busy,
+                "capacity": h.capacity, "backend_context": h.backend_context
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn diagnostic_settings(w: &Workspace) -> Value {
+    let s = w.settings();
+    json!({
+        "default_engine": s.default_engine, "verification": s.verification,
+        "approval_mode": s.approval_mode, "command_policy": s.command_policy,
+        "vm_only": s.vm_only, "max_steps_per_run": s.max_steps_per_run,
+        "max_parallel_helpers": s.max_parallel_helpers, "max_continuations": s.max_continuations,
+        "max_self_checks": s.max_self_checks, "max_reviews": s.max_reviews,
+        "require_checklist": s.require_checklist, "control_max_tokens": s.control_max_tokens,
+        "engine_wait_minutes": s.engine_wait_minutes, "tool_output_limit": s.tool_output_limit,
+        "compaction": s.compaction, "auto_checkpoints": s.auto_checkpoints,
+        "keep_checkpoints": s.keep_checkpoints, "capture_requests": s.capture_requests
+    })
+}
+
+/// Use the same limited fields as the diagnostics ZIP.
+pub async fn diagnostics(State(st): State<AppState>, a: Authed, Path(id): Path<String>) -> R {
+    let w = ws(&st, &a, &id).await?;
+    let calls = diagnostic_calls(&w, 1000)?;
     let engines = engines_info(&st).await;
     Ok(Json(json!({
         "kodokuru": env!("CARGO_PKG_VERSION"),
         "exported_at": kk_core::now(),
         "note": "No prompts, file contents, conversation text or secrets are included.",
         "engines": engines,
-        "health": st.rt.health().await,
-        "workspace_settings": w.settings(),
+        "health": diagnostic_health(&st).await,
+        "workspace_settings": diagnostic_settings(&w),
         "llm_calls": calls,
     })))
 }

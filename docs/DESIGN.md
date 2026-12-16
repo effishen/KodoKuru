@@ -151,7 +151,7 @@ A background loop sends `GET /models` to each engine every 20 s. The UI shows on
 Robustness for local models:
 - KodoKuru reads reasoning from the `reasoning_content`/`reasoning` fields and from inline `<think>` tags (also when the tags are divided across stream chunks);
 - if the server did not parse tool calls written as `<tool_call>{…}</tool_call>` text, KodoKuru parses them;
-- KodoKuru repairs broken JSON arguments (code fences, trailing commas, brackets that are not closed). If it cannot repair them, it sends a clear error to the model;
+- KodoKuru checks each set of tool calls before it runs the first one. If a call has invalid JSON arguments or a duplicate ID, KodoKuru discards the set and asks the model to try again.
 - `tool_call_mode = "text"` describes the tools in the prompt, for servers without native tool calls;
 - KodoKuru can use servers that ignore `stream: true`.
 
@@ -388,11 +388,11 @@ KodoKuru builds the system prompt again for each turn. But the prompt changes on
 3. If the compaction does not make the prompt smaller, the run pauses and gives this reason. It does not loop.
 
 These items stay after compaction:
-- **KodoKuru always keeps the user requests word for word**, outside the summary.
-- The **ledger** (below) is in the system prompt.
+- KodoKuru keeps the full user requests in the event log. The prompt contains up to 24,000 bytes of earlier requests and references to the originals.
+- The main agent gets a summary of the active **ledger**. Requirements and constraints come first. If some entries do not fit, the summary gives the count and tells the agent how to get the details.
 - **The original events stay in the log.** `recall(#seq)` gives each of them in full.
 
-If the server reports an overflow after this, KodoKuru compacts and tries again one time.
+If the server reports an overflow, KodoKuru can try a trim and then a summary before it stops.
 
 **Continue after a stop.** The run state is an event. At start or unlock, KodoKuru starts the main agent again if it was running or waiting, or if it has input with no answer. KodoKuru marks helpers that did not complete their task as stopped. The interrupted `delegate` call of the main agent gets an "interrupted" result, and the main agent decides if it gives the work again. A tool call with no recorded result (KodoKuru stopped during the call) gets a synthetic result. This result tells that the call was interrupted and that its result is not known. Thus the agent checks the state before it tries again.
 
@@ -493,13 +493,13 @@ A workspace (B) can read other workspaces (A). For example, a developer workspac
 ## Checkpoints and rewind
 
 Before each agent run, KodoKuru makes a checkpoint of the `files/` folder of the workspace (`auto_checkpoints`).
-- Checkpoints are content-addressed. Files that did not change use no additional space. KodoKuru lists files larger than 256 MiB as skipped.
+- Checkpoints are content-addressed. Files that did not change use no additional space. KodoKuru skips files larger than 256 MiB. If a rewind would overwrite or remove such a file, KodoKuru stops before it changes the workspace. Move that file to a safe location and try again. Skipped paths retain their current contents.
 - Each checkpoint records the event sequence number at that time.
 - KodoKuru keeps the newest `keep_checkpoints` (30) automatic checkpoints.
 
 **Edit or remove a message.** Each of your messages to the agent has a menu (move the pointer over the message to see ⋯, or right-click it): *Edit* or *Remove*. The two actions show a warning first. They put the workspace back to the state just before that message, and you cannot undo this. The API is `POST /workspaces/{id}/messages/{seq}/rewind` with `action` `edit` or `remove`. KodoKuru does these steps:
 1. It stops the agent if the agent is running.
-2. It restores the files from the first checkpoint after the message (the checkpoint from when the agent started on it). This removes files that the agent made after that time. If there is no checkpoint, the files do not change.
+2. It uses the automatic checkpoint recorded at the start of the run for that message. This removes files that the agent made later. If the checkpoint expired or the message arrived during a run with no separate checkpoint, only the conversation changes.
 3. It makes a `Rewind` event that takes the message and all items after it out of the conversation. The agent does not see them in its context, and the chat does not show them. The events stay in the event log.
 4. For *Edit*, it sends the edited text as a new message.
 
@@ -548,14 +548,11 @@ Below that, a table shows the previous model calls (`LlmCall` events) with:
 
 **Capture requests** (you enable it for each workspace) saves the exact request bodies to the `debug/requests/` folder of the workspace. API keys are never in a body (they go in headers that KodoKuru adds), and the folder never leaves the workspace.
 
-**Export** (Settings → Export). The old "Download diagnostics" for each workspace is now its *Diagnostics only* preset. The export is one .zip file with the parts that you select:
-- always: the versions, the engines (without keys), the engine health, and a `README.md` that tells what the file contains;
-- *Model-call record* (times, engines, tokens, errors; no text);
-- *Conversations*: for each workspace, a readable `transcript.md` (all agents, with the rewound parts marked) and the raw `events.jsonl`. Optionally, it includes the *thinking* of the models and the *tool results* (cut at 20 kB each; they can contain parts of files);
-- *Prompts* (the profiles and the extra instructions of each workspace), *Skills* (library and workspace), *Ledger, tasks and checklists*, *Evals*;
-- *Saved request bodies* (off by default).
+**Export** (Settings → Export). The default *Diagnostics only* ZIP contains versions, engine and workspace settings, and model call statistics. It omits prompt text, agent tasks, conversation content, raw server errors and saved requests.
 
-Workspaces: all the workspaces that you can see, or the ones that you select. Members export only their own workspaces, and never the profiles, the library or the evals. The export never contains workspace files, attachments (`inputs/`), command outputs, checkpoints, VM disks, the vault or API keys. KodoKuru replaces each secret value from the vault with `«secret:NAME»` everywhere in the text. `GET /export?ws=…&inc=…` builds the file in a temporary location and streams it. KodoKuru sends no telemetry.
+For a review, you can also select conversations, model reasoning, tool results, prompts, skills, ledger entries, tasks, checklists and evals. A conversation includes rewound events. Review data can include private text, file contents and command output. Check the ZIP before you share it. Saved model requests stay on this machine.
+
+Members can export only their workspaces. Only admins can export global profiles, the skill library and evals. KodoKuru sends no telemetry.
 
 **Prompt profiles.** The part of the system prompt that sets the working style is a profile:
 - `engineering` (the default for software work);

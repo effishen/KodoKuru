@@ -130,12 +130,12 @@ const PARTS: Part[] = [
   {
     id: "calls",
     label: "Model-call record",
-    what: "The time, engine, token counts, speed and errors of each model call. No text.",
+    what: "The time, engine, token counts and outcome of each call. Error messages stay local.",
   },
   {
     id: "conversation",
     label: "Conversations",
-    what: "Your messages, the replies of the agents, their tool calls, the notices and the checks. As a transcript and as raw events.",
+    what: "Messages, replies, tool calls and checks, including rewound events. These can contain file contents.",
     sensitive: true,
   },
   {
@@ -172,12 +172,6 @@ const PARTS: Part[] = [
     what: "The eval cases and their results.",
     admin: true,
   },
-  {
-    id: "requests",
-    label: "Saved requests",
-    what: 'All that was sent to the model, also file contents. Only workspaces with the debugging setting "Save the full requests" have them.',
-    sensitive: true,
-  },
 ];
 const PRESETS: Record<string, string[]> = {
   review: [
@@ -201,7 +195,7 @@ function Export({ isAdmin, only }: { isAdmin: boolean; only?: string }) {
     new Set(only ? [only] : []),
   );
   const [inc, setInc] = useState<Set<string>>(
-    new Set(only ? PRESETS.diagnostics : PRESETS.review),
+    new Set(PRESETS.diagnostics),
   );
   useEffect(() => {
     api
@@ -234,10 +228,8 @@ function Export({ isAdmin, only }: { isAdmin: boolean; only?: string }) {
   return (
     <div className="form export">
       <p className="muted">
-        Download one .zip file to share: for a review of how KodoKuru and its
-        agents work, or with a problem report. You choose the contents. The file
-        always contains the settings, the engines (without keys) and the
-        versions.
+        Diagnostics include versions, engine and workspace settings, and model
+        call statistics. For a review, select the other data to include.
       </p>
       <div className="seg export-presets" role="group" aria-label="Presets">
         <button
@@ -309,9 +301,9 @@ function Export({ isAdmin, only }: { isAdmin: boolean; only?: string }) {
         ))}
       </fieldset>
       <p className="muted small">
-        The file never contains the workspace files, attachments, command
-        outputs, checkpoints, VM disks, the vault or API keys. KodoKuru replaces
-        each secret value in the text with «secret:NAME».
+        Saved model requests stay on this machine. Review exports can contain
+        file contents, command output and private messages. Check the ZIP before
+        you share it. KodoKuru can only hide secrets that it knows.
         {!isAdmin && " As a member, you can export only your own workspaces."}
       </p>
       <div className="row-actions">

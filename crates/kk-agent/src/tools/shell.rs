@@ -93,7 +93,10 @@ impl Tool for RunCommand {
     }
     async fn approval(&self, ctx: &ToolCtx, a: &Value) -> Option<String> {
         let env = pick_env(ctx, opt_s(a, "environment")).unwrap_or_else(|_| "?".into());
-        if ctx.ws.settings().command_policy == Policy::Ask {
+        let host = ctx.ws.env_recipes().ok().is_some_and(|recipes| {
+            recipes.iter().any(|r| r.name == env && r.kind == EnvKind::Host)
+        });
+        if host || ctx.ws.settings().command_policy == Policy::Ask {
             return Some(format!(
                 "Run in `{env}`: {}",
                 a.get("command").and_then(|c| c.as_str()).unwrap_or("")
@@ -106,6 +109,9 @@ impl Tool for RunCommand {
         let name = pick_env(ctx, opt_s(&a, "environment"))?;
         let env = ctx.ws.env(&name).await?;
         match env.status().await {
+            EnvStatus::Absent if ctx.read_only => {
+                bail!("Creating a VM requires permission to make changes.")
+            }
             EnvStatus::Absent | EnvStatus::Stopped => {
                 ctx.ws.notice(
                     Some(&ctx.agent.id),

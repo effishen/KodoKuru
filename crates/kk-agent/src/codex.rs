@@ -680,6 +680,7 @@ fn instructions(
 }
 
 struct Invocation {
+    seen_through: i64,
     end: claude::End,
     used_tools: bool,
 }
@@ -761,7 +762,13 @@ async fn invoke(
             }
         }
     }
-    let new_upto = pending.last().map(|e| e.seq).unwrap_or(upto);
+    // A self-check sends only the control prompt. Do not mark new user
+    // messages as seen until a normal turn actually sends them.
+    let new_upto = if record {
+        pending.last().map(|e| e.seq).unwrap_or(upto)
+    } else {
+        upto
+    };
 
     let program = program(engine, &rt.home.root).map_err(Abort::Fail)?;
     if claude::which("bwrap").is_none() {
@@ -1004,6 +1011,7 @@ async fn invoke(
         tracing::warn!("codex stderr: {}", kk_llm::truncate(stderr.trim(), 2000));
     }
     Ok(Invocation {
+        seen_through: new_upto,
         end,
         used_tools: stream.used_tools,
     })
@@ -1108,6 +1116,7 @@ pub(crate) async fn run_turns(
             return agent::exit_cancelled();
         }
         let inv = invoke(ws, agent, engine, ctl, only, None, "turn").await?;
+        gate.seen_through = inv.seen_through;
         did_work |= inv.used_tools;
         match inv.end {
             End::Done(text) => {

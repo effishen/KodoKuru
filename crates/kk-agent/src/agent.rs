@@ -108,7 +108,7 @@ pub(crate) fn exit_cancelled<T>() -> Result<T, Abort> {
 
 /// Seq of the agent's last final reply (assistant turn without tool calls).
 fn last_final_seq(ws: &Workspace, agent_id: &str) -> Result<i64> {
-    let events = ws.store().agent_events(agent_id, 0)?;
+    let events = ws.store().visible_agent_events(agent_id, 0)?;
     Ok(events
         .iter()
         .rev()
@@ -155,7 +155,7 @@ async fn run_inner(ws: &Arc<Workspace>, agent_id: &str, ctl: &RunCtl) -> Result<
         if ws.settings().auto_checkpoints {
             let label = ws
                 .store()
-                .agent_events(agent_id, inputs_after)?
+                .visible_agent_events(agent_id, inputs_after)?
                 .iter()
                 .rev()
                 .find_map(|e| match &e.kind {
@@ -274,7 +274,7 @@ fn unlocked_groups(
     }
     let loaded: BTreeSet<String> = ws
         .store()
-        .agent_events(&agent.id, 0)?
+        .visible_agent_events(&agent.id, 0)?
         .into_iter()
         .filter_map(|e| match e.kind {
             EventKind::SkillLoaded { skill } => Some(skill),
@@ -495,6 +495,12 @@ async fn run_turns(
     // Effective limits: the engine's settings, narrowed only by what the
     // server itself reports (shown in Settings → Engines and the inspector).
     let limits = rt.engine_limits(&engine).await;
+    if limits.max_output_tokens < 256 || limits.prompt_budget < 512 {
+        return exit_paused(format!(
+            "The context window of {} tokens is too small for the prompt and reply. Check the engine limits.",
+            limits.context_window
+        ));
+    }
     let max_out = limits.max_output_tokens as usize;
     let budget =
         (limits.prompt_budget as f32 * settings.compaction.trigger.clamp(0.3, 1.0)) as usize;
@@ -526,6 +532,7 @@ async fn run_turns(
 
         let agents = ws.agents()?;
         let hist = context::load(store, &agent.id)?;
+        gate.seen_through = hist.events.last().map_or(0, |e| e.seq);
         let msgs = context::to_messages(&hist, &agents, text_mode, engine.reasoning_history);
         let size = context::approx_tokens(&msgs, &system, tools_chars);
         if size > budget {
@@ -538,8 +545,10 @@ async fn run_turns(
                     )));
                 }
             }
-            last_compaction = Some(size);
-            compact(ws, agent, &engine, key.as_deref(), ctl, budget).await?;
+            // A small trim must still get a chance to progress to a summary.
+            last_compaction = compact(ws, agent, &engine, key.as_deref(), ctl, budget)
+                .await?
+                .then_some(size);
             continue;
         }
         last_compaction = None;
@@ -554,7 +563,7 @@ async fn run_turns(
             reasoning_effort: None,
             json_mode: false,
         };
-        let resp = match call_llm(
+        let mut resp = match call_llm(
             ws,
             &agent.id,
             &engine,
@@ -570,18 +579,39 @@ async fn run_turns(
             Err(Abort::Fail(e))
                 if e.downcast_ref::<Overflow>().is_some() && !compacted_for_overflow =>
             {
-                compacted_for_overflow = true;
                 ws.notice(
                     Some(&agent.id),
                     "info",
                     "The engine reported the context is too long; compacting.",
                 );
-                compact(ws, agent, &engine, key.as_deref(), ctl, budget * 3 / 4).await?;
+                compacted_for_overflow =
+                    compact(ws, agent, &engine, key.as_deref(), ctl, budget * 3 / 4).await?;
                 continue;
             }
             Err(e) => return Err(e),
         };
         compacted_for_overflow = false;
+
+        // Do not act on a stale local response. The next request includes
+        // the follow-up in its original position, before any tool is run.
+        if matches!(mode, Mode::Main { .. }) && gate.newer_input(ws, agent)? {
+            continue;
+        }
+
+        // Validate the entire batch before running its first operation. A
+        // retry must not repeat a successful write from a damaged batch.
+        if resp.termination == Termination::Complete {
+            let mut ids = BTreeSet::new();
+            if resp
+                .tool_calls
+                .iter()
+                .any(|c| !ids.insert(c.id.as_str()) || tools::parse_args(c).is_err())
+            {
+                resp.termination = Termination::Incomplete(
+                    "invalid tool arguments or duplicate call IDs".into(),
+                );
+            }
+        }
 
         // How did the generation end? A cut-off reply is never accepted as
         // final, and its tool calls are never run: their arguments may be
@@ -755,11 +785,23 @@ pub(crate) fn engine_choice(agent: &AgentInfo, settings: &WorkspaceSettings) -> 
 /// Counters of the checks a run has made on its final replies.
 #[derive(Default)]
 pub(crate) struct Gate {
+    /// Last event included in this invocation, before waiting for the model.
+    pub(crate) seen_through: i64,
     nudges: u32,
     checks: u32,
     reviews: u32,
     last_problems: Option<String>,
     last_reviewer: Option<String>,
+}
+
+impl Gate {
+    fn newer_input(&self, ws: &Workspace, agent: &AgentInfo) -> Result<bool> {
+        Ok(ws
+            .store()
+            .agent_events(&agent.id, self.seen_through)?
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::Message { .. })))
+    }
 }
 
 pub(crate) enum Gated {
@@ -800,9 +842,9 @@ pub(crate) async fn gate_final(
 ) -> Result<Gated, Abort> {
     let store = ws.store();
     let settings = ws.settings();
-    if matches!(mode, Mode::Main { .. }) && context::has_unprocessed_input(store, &agent.id)? {
-        // Messages arrived while we were working: answer them too.
-        ctl.again.store(false, std::sync::atomic::Ordering::SeqCst);
+    // A follow-up can precede the assistant event in the log even though
+    // the model never saw it. Compare against the actual input snapshot.
+    if matches!(mode, Mode::Main { .. }) && g.newer_input(ws, agent)? {
         return Ok(Gated::Again);
     }
     let open: Vec<ChecklistItem> = open_items(&store.checklist(&agent.id)?)
@@ -965,6 +1007,9 @@ pub(crate) async fn gate_final(
             g.last_reviewer.clone(),
         ),
     };
+    if g.newer_input(ws, agent)? {
+        return Ok(Gated::Again);
+    }
     let label = match status {
         VerificationStatus::Pass => "PASS",
         VerificationStatus::Fail => "FAIL",
@@ -1422,6 +1467,15 @@ pub(crate) async fn execute_tool(
             }
             Err(_) => return exit(Exit::Cancelled),
         }
+        // Permission may have changed while an approval card was open.
+        if !ctx.read_only && tool.changes_things() {
+            if let Some(why) = ws.restriction(&ctx.agent)? {
+                return Ok((format!("{} is no longer allowed {why}.", call.name), true));
+            }
+        }
+    }
+    if ctx.cancel.is_cancelled() {
+        return exit(Exit::Cancelled);
     }
     let source = crate::refs::source_of(ws, &call.name, &args);
     let fut = tool.run(ctx, args);
@@ -1545,27 +1599,26 @@ fn parse_verdict(resp: &ChatResponse) -> Verdict {
         };
     }
     let text = resp.content.trim();
-    let json = text
-        .find('{')
-        .and_then(|a| text.rfind('}').map(|b| &text[a..=b]));
-    if let Some(v) = json
-        .and_then(kk_llm::repair_json)
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-    {
+    // A pass must be an explicit, complete JSON verdict. A quoted example
+    // or a reconstructed fragment is not evidence of completion.
+    let body = text.strip_prefix("```json")
+        .or_else(|| text.strip_prefix("```"))
+        .and_then(|s| s.strip_suffix("```"))
+        .unwrap_or(text)
+        .trim();
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
         let status = v["status"].as_str().unwrap_or("").to_ascii_uppercase();
-        let field = |k: &str| v[k].as_str().unwrap_or("").trim().to_string();
+        let field = |key: &str, fallback: &str| {
+            v[key].as_str().map(str::trim).filter(|s| !s.is_empty())
+                .unwrap_or(fallback).to_owned()
+        };
         return match status.as_str() {
             "COMPLETE" => Verdict::Complete,
             "NEEDS_INPUT" => Verdict::NeedsInput,
-            "CONTINUE" => {
-                let unmet = field("unmet_requirement");
-                let next = field("next_action");
-                if unmet.is_empty() && next.is_empty() {
-                    Verdict::Complete
-                } else {
-                    Verdict::Continue { unmet, next }
-                }
-            }
+            "CONTINUE" => Verdict::Continue {
+                unmet: field("unmet_requirement", "The check asked for more work."),
+                next: field("next_action", "Check the request and finish any missing work."),
+            },
             _ => Verdict::Unknown,
         };
     }
@@ -1588,7 +1641,7 @@ fn parse_verdict(resp: &ChatResponse) -> Verdict {
 /// 1. **Trim** (lossless): large tool outputs older than the recent window
 ///    become references the agent can read back with `recall`.
 /// 2. **Summarise** the older part, chunk by chunk so nothing is skipped
-///    unread. The user's own messages are carried verbatim next to the
+///    unread. User requests or excerpts are carried next to the
 ///    summary, and every original stays in the event log (`recall`).
 ///
 /// A summary cut off by the output limit is retried once more compactly,
@@ -1600,7 +1653,7 @@ async fn compact(
     key: Option<&str>,
     ctl: &RunCtl,
     budget: usize,
-) -> Result<(), Abort> {
+) -> Result<bool, Abort> {
     let settings = ws.settings();
     let limits = ws.rt.engine_limits(engine).await;
     let hist = context::load(ws.store(), &agent.id)?;
@@ -1631,7 +1684,7 @@ async fn compact(
             "info",
             "Context is full: older tool outputs were moved out of the prompt. Nothing was deleted; the agent can read them back with recall.",
         );
-        return Ok(());
+        return Ok(false);
     }
 
     // Stage 2: summarise the older part, in chunks that fit the engine.
@@ -1687,7 +1740,7 @@ async fn compact(
             upto_seq: cut_seq,
         },
     )?;
-    Ok(())
+    Ok(true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1778,7 +1831,7 @@ async fn review(
     };
     let requests: Vec<String> = ws
         .store()
-        .agent_events(&agent.id, inputs_after)?
+        .visible_agent_events(&agent.id, inputs_after)?
         .into_iter()
         .filter_map(|e| match e.kind {
             EventKind::Message {
@@ -1882,29 +1935,49 @@ enum ReviewVerdict {
     Fail(String),
 }
 
-/// The reviewer's last `VERDICT:` line: PASS, or FAIL with the problems
+/// The reviewer's single `VERDICT:` line: PASS, or FAIL with the problems
 /// after it. None when there is no clear verdict.
 fn parse_review(text: &str) -> Option<ReviewVerdict> {
-    let up = text.to_uppercase();
-    let i = up.rfind("VERDICT:")?;
-    let rest = &text[i + "VERDICT:".len()..];
-    let rest_up = rest
-        .trim_start()
-        .trim_start_matches(['*', '`'])
-        .to_uppercase();
-    if rest_up.starts_with("PASS") {
-        return Some(ReviewVerdict::Pass);
+    let mut verdict = None;
+    let mut problems = Vec::new();
+    for line in text.lines() {
+        let line = line.trim().trim_matches(['*', '`']).trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((_, rest)) = line.split_once(':')
+            .filter(|(key, _)| key.eq_ignore_ascii_case("VERDICT"))
+        else {
+            match verdict {
+                Some(true) => return None, // PASS must end the report.
+                Some(false) => problems.push(line),
+                None => {}
+            }
+            continue;
+        };
+        if verdict.is_some() {
+            return None;
+        }
+        let value = rest.trim().trim_matches(['*', '`']).trim();
+        if value.eq_ignore_ascii_case("PASS") {
+            verdict = Some(true);
+        } else if value.split_whitespace().next()?.eq_ignore_ascii_case("FAIL") {
+            verdict = Some(false);
+            let details = value[4..].trim();
+            if !details.is_empty() {
+                problems.push(details);
+            }
+        } else {
+            return None;
+        }
     }
-    if !rest_up.starts_with("FAIL") {
-        return None;
+    match verdict? {
+        true => Some(ReviewVerdict::Pass),
+        false if problems.is_empty() => Some(ReviewVerdict::Fail(
+            "(the reviewer gave no details)".into(),
+        )),
+        false => Some(ReviewVerdict::Fail(problems.join("\n"))),
     }
-    let r = rest.trim_start().trim_start_matches(['*', '`']);
-    let after = r[4..].trim().trim_matches(['`', '*']).trim();
-    Some(ReviewVerdict::Fail(if after.is_empty() {
-        "(the reviewer gave no details)".to_string()
-    } else {
-        after.to_string()
-    }))
 }
 
 /// Why a request is queued, for the run state the UI shows.
@@ -1940,7 +2013,7 @@ mod tests {
         ));
         assert!(matches!(
             parse_verdict(&resp(r#"{"status":"CONTINUE"}"#)),
-            Verdict::Complete
+            Verdict::Continue { .. }
         ));
         assert!(matches!(
             parse_verdict(&resp("NEEDS_INPUT")),

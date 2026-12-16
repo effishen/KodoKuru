@@ -11,6 +11,9 @@
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// Files larger than this are left out (and listed as skipped).
@@ -26,6 +29,9 @@ pub struct FileEntry {
     pub size: u64,
     pub mode: u32,
     pub mtime: i64,
+    // Older indexes have only whole seconds. Rehash those files on first use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<(i64, i64, i64, u64)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,15 +74,20 @@ impl Checkpoints {
 
     pub fn list(&self) -> Result<Vec<Checkpoint>> {
         let mut out = Vec::new();
-        let Ok(rd) = std::fs::read_dir(self.index_dir()) else {
-            return Ok(out);
+        let rd = match std::fs::read_dir(self.index_dir()) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+            Err(e) => return Err(e.into()),
         };
-        for e in rd.flatten() {
-            if let Ok(t) = std::fs::read_to_string(e.path()) {
-                if let Ok(c) = serde_json::from_str::<Checkpoint>(&t) {
-                    out.push(c);
-                }
+        // Pruning must not discard objects referenced by an index it
+        // could not read. Ignore only non-index files such as a pending write.
+        for entry in rd {
+            let path = entry?.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
             }
+            let id = path.file_stem().and_then(|s| s.to_str()).context("bad checkpoint name")?;
+            out.push(self.get(id)?);
         }
         out.sort_by_key(|c| c.created);
         Ok(out)
@@ -89,7 +100,10 @@ impl Checkpoints {
         );
         let t = std::fs::read_to_string(self.index_dir().join(format!("{id}.json")))
             .with_context(|| format!("no checkpoint {id}"))?;
-        Ok(serde_json::from_str(&t)?)
+        let c: Checkpoint = serde_json::from_str(&t)
+            .with_context(|| format!("cannot read checkpoint {id}"))?;
+        anyhow::ensure!(c.id == id, "checkpoint ID does not match its file");
+        Ok(c)
     }
 
     /// Snapshot `files_dir` now.
@@ -100,6 +114,7 @@ impl Checkpoints {
         seq: i64,
         auto: bool,
     ) -> Result<Checkpoint> {
+        anyhow::ensure!(files_dir.symlink_metadata()?.is_dir(), "invalid workspace directory");
         let prev: std::collections::HashMap<String, FileEntry> = self
             .list()?
             .into_iter()
@@ -119,12 +134,15 @@ impl Checkpoints {
             let rel = e
                 .path()
                 .strip_prefix(files_dir)?
-                .to_string_lossy()
-                .into_owned();
+                .to_str()
+                .context("cannot checkpoint a non-UTF-8 path")?
+                .to_owned();
             let meta = e.path().symlink_metadata()?;
-            use std::os::unix::fs::MetadataExt;
             if meta.file_type().is_symlink() {
-                let target = std::fs::read_link(e.path())?.to_string_lossy().into_owned();
+                let target = std::fs::read_link(e.path())?
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("invalid symlink target for {rel}"))?;
                 files.push(FileEntry {
                     path: rel,
                     sha256: None,
@@ -132,6 +150,7 @@ impl Checkpoints {
                     size: 0,
                     mode: 0o777,
                     mtime: meta.mtime(),
+                    stamp: None,
                 });
                 continue;
             }
@@ -143,12 +162,19 @@ impl Checkpoints {
                 continue;
             }
             let (size, mtime, mode) = (meta.len(), meta.mtime(), meta.mode() & 0o7777);
-            // Unchanged since the previous checkpoint: reuse its hash.
+            let stamp = Some((meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec(), meta.ino()));
+            // Recheck files with coarse timestamps or changes in the current second.
+            // Two same-length edits can have the same timestamp on a busy disk.
             let sha = match prev.get(&rel) {
                 Some(p)
                     if p.size == size
                         && p.mtime == mtime
-                        && p.sha256.as_ref().is_some_and(|s| self.object(s).exists()) =>
+                        && p.stamp == stamp
+                        && meta.ctime_nsec() != 0
+                        && meta.ctime() < kk_core::now().timestamp()
+                        && p.sha256.as_ref().is_some_and(|s| {
+                            valid_hash(s) && self.object(s).is_file()
+                        }) =>
                 {
                     p.sha256.clone().unwrap()
                 }
@@ -172,11 +198,11 @@ impl Checkpoints {
                 size,
                 mode,
                 mtime,
+                stamp,
             });
         }
-        let n = self.list()?.len() + 1;
         let c = Checkpoint {
-            id: format!("cp-{n}-{}", kk_core::now().format("%Y%m%d%H%M%S")),
+            id: format!("cp-{}", uuid::Uuid::new_v4()),
             label: label.chars().take(120).collect(),
             created: kk_core::now(),
             seq,
@@ -185,10 +211,10 @@ impl Checkpoints {
             skipped,
         };
         std::fs::create_dir_all(self.index_dir())?;
-        std::fs::write(
-            self.index_dir().join(format!("{}.json", c.id)),
-            serde_json::to_vec_pretty(&c)?,
-        )?;
+        let index = self.index_dir().join(format!("{}.json", c.id));
+        let tmp = index.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&c)?)?;
+        std::fs::rename(tmp, index)?;
         Ok(c)
     }
 
@@ -196,33 +222,76 @@ impl Checkpoints {
     /// checkpoint the current state first, so this can be undone.
     pub fn restore(&self, id: &str, files_dir: &Path) -> Result<()> {
         let c = self.get(id)?;
-        let wanted: std::collections::HashSet<&str> =
-            c.files.iter().map(|f| f.path.as_str()).collect();
-        let skipped: std::collections::HashSet<&str> =
-            c.skipped.iter().map(String::as_str).collect();
-        // Remove what the checkpoint doesn't have (deepest first).
-        let mut present: Vec<PathBuf> = walkdir::WalkDir::new(files_dir)
+        anyhow::ensure!(files_dir.symlink_metadata()?.is_dir(), "invalid workspace directory");
+        // Validate the entire target before touching the live files. The undo
+        // checkpoint cannot recover a large file that it had to skip.
+        let mut wanted = HashSet::new();
+        let mut parents = HashSet::new();
+        let mut verified = HashSet::new();
+        for rel in c.files.iter().map(|f| &f.path).chain(&c.skipped) {
+            kk_core_safe_join(files_dir, rel)?;
+            anyhow::ensure!(wanted.insert(rel.as_str()), "duplicate checkpoint path: {rel}");
+            parents.extend(Path::new(rel).ancestors().skip(1));
+        }
+        for rel in &wanted {
+            anyhow::ensure!(!parents.contains(Path::new(rel)), "conflicting checkpoint path: {rel}");
+        }
+        for f in &c.files {
+            match (&f.symlink, &f.sha256) {
+                (Some(target), None) if !target.is_empty() && !target.contains('\0') => {}
+                (None, Some(sha)) if valid_hash(sha) => {
+                    if verified.insert(sha) {
+                        let obj = self.object(sha);
+                        anyhow::ensure!(
+                            obj.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE)
+                                && file_hash(&obj)? == *sha,
+                            "Checkpoint {id} has missing or damaged data for {}. No files changed.",
+                            f.path
+                        );
+                    }
+                }
+                _ => bail!("invalid checkpoint entry for {}", f.path),
+            }
+        }
+        let skipped: HashSet<&str> = c.skipped.iter().map(String::as_str).collect();
+        let mut remove = Vec::new();
+        for e in walkdir::WalkDir::new(files_dir)
             .follow_links(false)
             .contents_first(true)
-            .into_iter()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.depth() > 0)
-            .map(|e| e.into_path())
-            .collect();
-        present.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
-        for p in present {
-            let rel = p.strip_prefix(files_dir)?.to_string_lossy().into_owned();
-            let meta = p.symlink_metadata()?;
-            if meta.is_dir() && !meta.file_type().is_symlink() {
-                if !c
-                    .files
-                    .iter()
-                    .any(|f| f.path.starts_with(&format!("{rel}/")))
-                {
-                    let _ = std::fs::remove_dir(&p);
+            .min_depth(1)
+        {
+            let e = e?;
+            let path = e.path();
+            let relative = path.strip_prefix(files_dir)?;
+            let rel = relative.to_str().context("cannot rewind a non-UTF-8 path")?;
+            let meta = path.symlink_metadata()?;
+            if skipped.contains(rel) {
+                anyhow::ensure!(meta.is_file(), "A skipped file changed type: {rel}");
+                continue;
+            }
+            if meta.is_dir() {
+                if !parents.contains(relative) {
+                    remove.push((path.to_owned(), true));
                 }
-            } else if !wanted.contains(rel.as_str()) && !skipped.contains(rel.as_str()) {
-                std::fs::remove_file(&p)?;
+            } else {
+                anyhow::ensure!(
+                    !meta.is_file() || meta.len() <= MAX_FILE,
+                    "Rewind would change {rel}, which exceeds the 256 MiB checkpoint limit. Move it to a safe location first."
+                );
+                anyhow::ensure!(
+                    meta.is_file() || meta.is_symlink(),
+                    "Rewind cannot restore a special file: {rel}"
+                );
+                if !wanted.contains(rel) || meta.is_symlink() || meta.nlink() > 1 {
+                    remove.push((path.to_owned(), false));
+                }
+            }
+        }
+        for (path, directory) in remove {
+            if directory {
+                std::fs::remove_dir(path)?;
+            } else {
+                std::fs::remove_file(path)?;
             }
         }
         for f in &c.files {
@@ -238,24 +307,8 @@ impl Checkpoints {
                 continue;
             }
             let sha = f.sha256.as_deref().context("entry without content")?;
-            let same = std::fs::read(&dest)
-                .map(|b| hex::encode(Sha256::digest(&b)) == sha)
-                .unwrap_or(false);
-            if !same {
-                if dest
-                    .symlink_metadata()
-                    .is_ok_and(|m| m.file_type().is_symlink())
-                {
-                    std::fs::remove_file(&dest)?;
-                }
-                let obj = self.object(sha);
-                if !obj.exists() {
-                    bail!(
-                        "checkpoint {id} is damaged: content of {} is missing",
-                        f.path
-                    );
-                }
-                std::fs::copy(&obj, &dest)?;
+            if !dest.is_file() || file_hash(&dest)? != sha {
+                std::fs::copy(self.object(sha), &dest)?;
             }
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(f.mode))?;
@@ -308,9 +361,26 @@ impl Checkpoints {
     }
 }
 
+fn valid_hash(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn file_hash(path: &Path) -> Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buf = [0; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            return Ok(hex::encode(hash.finalize()));
+        }
+        hash.update(&buf[..n]);
+    }
+}
+
 fn kk_core_safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
     anyhow::ensure!(
-        !rel.starts_with('/') && !rel.split('/').any(|c| c == ".."),
+        !rel.contains('\0') && !rel.split('/').any(|c| matches!(c, "" | "." | "..")),
         "bad path in checkpoint: {rel}"
     );
     Ok(root.join(rel))

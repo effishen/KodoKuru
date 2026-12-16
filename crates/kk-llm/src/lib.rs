@@ -330,13 +330,20 @@ impl StreamState {
         for p in self.splitter.finish() {
             self.piece(p, on_event);
         }
+        let streamed = self.t0.is_some();
+        let missing_name = self.calls.iter().any(|c| c.name.trim().is_empty());
         let termination = match (&self.broken, self.finish_reason.as_deref()) {
             (Some(why), _) => Termination::Incomplete(why.clone()),
             (None, Some("length")) => Termination::Length,
             (None, Some("stop" | "tool_calls" | "function_call" | "eos" | "end_turn")) => {
                 Termination::Complete
             }
-            (None, Some(other)) => Termination::Filtered(other.to_string()),
+            (None, Some("content_filter" | "refusal" | "safety")) => {
+                Termination::Filtered(self.finish_reason.clone().unwrap_or_default())
+            }
+            (None, Some(other)) => {
+                Termination::Incomplete(format!("unrecognised finish reason {other:?}"))
+            }
             (None, None) if self.done => Termination::Complete,
             (None, None) => {
                 Termination::Incomplete("the stream ended without a finish reason".into())
@@ -365,10 +372,26 @@ impl StreamState {
                 arguments: c.args,
             })
             .collect();
+        let mut invalid_text = false;
         if out.tool_calls.is_empty() && out.content.contains("<tool_call>") {
             let (rest, calls) = extract_text_tool_calls(&out.content);
+            invalid_text = calls.is_empty() && out.content.split("<tool_call>").skip(1)
+                .any(|part| part.trim_start().starts_with('{'));
             out.content = rest;
             out.tool_calls = calls;
+        }
+        if out.termination == Termination::Complete {
+            if missing_name || invalid_text {
+                out.termination = Termination::Incomplete("invalid tool call".into());
+            } else if streamed && !out.tool_calls.is_empty() && out.finish_reason.is_none() {
+                out.termination = Termination::Incomplete(
+                    "streamed tool call without a finish reason".into(),
+                );
+            } else if out.tool_calls.is_empty()
+                && matches!(out.finish_reason.as_deref(), Some("tool_calls" | "function_call"))
+            {
+                out.termination = Termination::Incomplete("missing tool call".into());
+            }
         }
         if !self.reasoning.trim().is_empty() {
             out.reasoning = Some(self.reasoning.trim().to_string());
@@ -743,7 +766,10 @@ impl Client {
                 buf.extend_from_slice(&chunk);
                 while let Some(pos) = buf.iter().position(|b| *b == b'\n') {
                     let raw: Vec<u8> = buf.drain(..=pos).collect();
-                    let line = String::from_utf8_lossy(&raw);
+                    let Ok(line) = std::str::from_utf8(&raw) else {
+                        st.broken = Some("invalid UTF-8 in the response stream".into());
+                        break 'outer;
+                    };
                     let line = line.trim_end_matches(['\n', '\r']);
                     let Some(data) = line.strip_prefix("data:") else {
                         continue;
@@ -753,8 +779,12 @@ impl Client {
                         st.done = true;
                         break 'outer;
                     }
-                    let Ok(v) = serde_json::from_str::<Value>(data) else {
+                    if data.is_empty() {
                         continue;
+                    }
+                    let Ok(v) = serde_json::from_str::<Value>(data) else {
+                        st.broken = Some("invalid JSON in the response stream".into());
+                        break 'outer;
                     };
                     if let Some(err) = v.get("error") {
                         if st.first_token_ms.is_none() {
@@ -771,10 +801,12 @@ impl Client {
                     }
                     let choice = &v["choices"][0];
                     let delta = &choice["delta"];
-                    let has_output = !delta["content"].is_null()
-                        || !delta["reasoning_content"].is_null()
-                        || !delta["reasoning"].is_null()
-                        || !delta["tool_calls"].is_null();
+                    // A role, an empty delta or an empty tool list is a prefill
+                    // heartbeat. Keep the first-token deadline in force.
+                    let has_output = ["content", "reasoning_content", "reasoning"]
+                        .iter()
+                        .any(|key| delta[*key].as_str().is_some_and(|s| !s.is_empty()))
+                        || delta["tool_calls"].as_array().is_some_and(|calls| !calls.is_empty());
                     if has_output && st.first_token_ms.is_none() {
                         st.first_token_ms = Some(started.elapsed().as_millis() as u64);
                         on_event(StreamEvent::Generating);
@@ -794,7 +826,11 @@ impl Client {
                                 .as_u64()
                                 .unwrap_or(st.calls.len().saturating_sub(1) as u64)
                                 as usize;
-                            while st.calls.len() <= idx {
+                            if idx > st.calls.len() {
+                                st.broken = Some("missing tool call in the response stream".into());
+                                break 'outer;
+                            }
+                            if idx == st.calls.len() {
                                 st.calls.push(PartialCall::default());
                             }
                             let pc = &mut st.calls[idx];
