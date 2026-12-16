@@ -608,7 +608,7 @@ The base image stays in the cache for the first real VM. KodoKuru stores the res
 
 ## Process model and updates
 
-- `kodokuru.sh` (in the root of the repository) is the launcher for source checkouts. If KodoKuru does not run, the launcher does these steps:
+- `kodokuru.sh` (in the root of the repository) is the launcher for source checkouts. A manual start shows the service install command. At a terminal, it waits three seconds without reading input. For a new manual instance, it then does the following.
   1. It looks for an update with `git fetch`, shows the new commits and asks before it gets them. If there is no terminal, or if you answer "no", it starts the current version and tells you how to update. An update is always deliberate: `--update`, or "yes" here. After a pull, if the launcher changed, it starts itself again.
   2. It installs system packages through sudo/apt (build tools, QEMU, ssh, SFTP server, bubblewrap).
   3. It sets the `kvm` group and runs again with `sg kvm`.
@@ -616,11 +616,15 @@ The base image stays in the cache for the first real VM. KodoKuru stores the res
   5. If the source code changed, it builds the web UI and the binary again.
   6. It starts KodoKuru.
 
-  **If KodoKuru already runs, a run without flags asks before it changes anything.** It shows `kodokuru status`: the instance, the work in progress, and if a newer build is available. Then it asks "restart now?". Only if `git fetch` finds new commits, it also asks "update?" (as "update first?" if you answered yes to the restart). The default answer to the two questions is no. The answers become the flags below and use the same code. If the update replaces the launcher and the launcher starts again, the answers go to the new launcher. If you answer no to the two questions, nothing changes. If there is no terminal on stdin and stderr, the launcher asks nothing and changes nothing. The `start` command of the binary then shows the report and the flags. The flags:
-  - `--update`: get and build only. The instance that runs keeps the old program.
-  - `--force-restart`: `kodokuru restart`, optionally together with `--update`.
+  **If KodoKuru is running**, the launcher shows the current work and asks if you want to restart. If the upstream branch has new commits, it also asks if you want to update. Press Enter to decline each action. Without a terminal it keeps the current instance running. The launcher keeps your answers if it has to run again after an update.
 
-  These two flags belong to the script, and the script uses them. All other options go to the binary with no change. `--no-update` and `--no-doctor` are global flags of the binary, and the script also uses them.
+  - `--update` gets and builds changes. A running instance keeps the old program until restart.
+  - `--force-restart` restarts the current instance. Use both flags to build first. If the update fails, the launcher stops before the restart.
+  - `--no-update` skips update checks. `--no-doctor` skips system package installation and prerequisite checks.
+
+- **Linux service.** Run `./kodokuru.sh --install-service` as a regular user with sudo access. The launcher builds the program and checks prerequisites. It asks before it stops a manual instance, unless you also specify `--force-restart`. It keeps the current listener overrides unless you supply new ones. It writes `/etc/systemd/system/kodokuru.service` and enables the boot link in `multi-user.target.wants`. It checks the account and the checkout before it manages the unit.
+- **Service startup.** The unit runs the binary as the same user with the selected home and cache. It uses `--no-update --no-doctor start --foreground`. The server signals readiness to systemd after it binds the web address. The launcher checks the service state, main PID and home lock. Use `./kodokuru.sh status` in a terminal to get the first setup code. Service startup keeps it out of the journal. The vault stays locked until an admin logs in.
+- **Service shutdown.** The launcher uses systemd for start, stop and restart. With `KillMode=mixed`, the server gets SIGTERM first and can stop its VMs. The service restarts on failure. `./kodokuru.sh --uninstall-service` stops and disables the service and removes the unit. It keeps the home and cache.
 - **Activity report.** The server writes `run/activity.json` (0600). It writes the file again at each change and every 30 s. The file contains:
   - the agents that work, or wait for an engine, an approval or a login, or are paused, with the engine of each;
   - if the vault is locked;

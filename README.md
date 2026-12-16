@@ -34,37 +34,59 @@ cd KodoKuru
 ./kodokuru.sh            # same as ./kodokuru.sh start
 ```
 
-`kodokuru.sh` is the only command that you run, the first time and each time after. If KodoKuru does not run yet, the script prepares all things and starts KodoKuru. Before it starts the `kodokuru` binary, it does these steps:
+A manual start leaves service installation off. The launcher shows the install command. In a terminal, it waits three seconds and continues automatically. You do not need to press a key. Automated runs, status checks and service starts skip the delay.
 
-1. It looks for an update (`git fetch`). If an update is available, it shows the new commits and asks **Update now? [y/N]**. It does not update if you do not ask for it. If there is no terminal for the question, or if you answer no, it starts the version that you have. It then tells you to run `./kodokuru.sh --update`.
+If KodoKuru is stopped, the launcher prepares the first manual start as follows.
+
+1. It checks for updates with `git fetch`. If an update is available, it shows the new commits and asks if you want to update. Press Enter to keep the current version. Without a terminal it keeps your version.
 2. It installs the system packages that are missing, with `sudo apt-get`: build tools, git, curl, bubblewrap (the sandbox for Claude engines), QEMU, `qemu-utils`, ssh and the SFTP server for VMs.
 3. If necessary, it adds you to the `kvm` group. It then runs again in that group, so you do not have to log out.
 4. If Rust or Node 22 is missing or too old, it installs it. Rust comes from rustup, for your user only. Node comes from a verified download into the cache.
-5. If the source code changed, it builds the web UI and the binary again. The first build takes some minutes. Later starts take approximately one second.
+5. If the source code changed, it builds the web UI and the binary again. The first build can take several minutes.
 
 The binary then installs Lima into the cache, does the prerequisite check, and starts in the background.
 
-**If KodoKuru already runs**, `./kodokuru.sh` first tells you:
-- what is in progress: the agents that work, and their engines; the items that wait for your approval, for an engine or for your login; and if an eval run, the VM check or a Claude Code installation is in progress;
-- if a newer build is available.
+### Run as a service
 
-Then it asks two questions and does what you select:
-1. **Restart KodoKuru now?**
-2. **Update?** It asks this only if an update is available. If you also restart, the script gets and builds the update first. Thus the restart runs the new version. If you do not restart, the script builds the update, and the running KodoKuru continues until the next restart.
-
-The default answer to the two questions is no. If you answer no to the two questions, nothing changes. If there is no terminal for the questions (for example, in a script), nothing changes and the script shows the flags. These flags make the same selections without questions:
+On a Linux host with systemd, run the installer from the checkout you want to keep. Use your usual account. The launcher calls `sudo` when necessary.
 
 ```sh
-./kodokuru.sh --update          # get and build the newest version; the running KodoKuru continues
+./kodokuru.sh --install-service
+```
+
+This starts KodoKuru now and at boot. If a manual instance is running, you can review its work before you agree to stop it. Press Enter to cancel the change. The service uses your account and keeps your data. If you use custom folders, specify the same `--home` and `--cache` when you install. You can also specify `--bind` and `--port`.
+
+Use the same launcher to manage the service. At boot, systemd runs the built program directly. It skips update checks and installation prompts. After a restart, log in as an admin to unlock the vault and resume queued work.
+
+```sh
+./kodokuru.sh status                # Show the service, web address and current work
+./kodokuru.sh logs -f               # Follow the application log
+./kodokuru.sh stop                  # Stop now and keep startup at boot
+./kodokuru.sh                       # Start again or review current work
+./kodokuru.sh --uninstall-service   # Stop and remove the service. Keep your data and cache.
+```
+
+Remove the service before you move the checkout or change its start options. Then run the installer again. If startup fails, check `journalctl -u kodokuru.service`.
+
+### Restart and update
+
+If KodoKuru is running, `./kodokuru.sh` shows the active agents, queued work and pending approvals. It asks if you want to restart. If it finds new commits, it asks separately if you want to update. Press Enter for no. With no terminal, a running instance stays as it is.
+
+If you select both, the launcher builds the update before it restarts KodoKuru. If you only update, the running instance keeps its current version until you restart it.
+
+```sh
+./kodokuru.sh --update          # get and build the newest version without a restart
 ./kodokuru.sh --force-restart   # stop all work cleanly (agent work, VMs) and start again
 ./kodokuru.sh --update --force-restart   # do the two steps together
 ```
 
 Before a restart, the script shows the work that the restart stops. KodoKuru then starts again on the same address. When you log in again, the agents continue from where they stopped. `./kodokuru.sh status` shows the same report without the hints.
 
-The script sends all other arguments to `kodokuru` with no change. Thus `./kodokuru.sh stop`, `./kodokuru.sh logs -f` and `./kodokuru.sh start --foreground --port 8443` all work. The script itself also uses two options: `--no-update` (no git pull and no release check) and `--no-doctor` (no package installation and no prerequisite check). To put the script on your PATH, use `ln -s "$PWD/kodokuru.sh" ~/.local/bin/kodokuru`.
+For a manual foreground run, use `./kodokuru.sh start --foreground --port 8443`. Use `--no-update` to skip update checks. Use `--no-doctor` to skip system package installation and prerequisite checks. To put the launcher on your PATH, use `ln -s "$PWD/kodokuru.sh" ~/.local/bin/kodokuru`.
 
-`start` shows the address (HTTPS with a self-signed certificate, port 7443). The first time, it also shows a **setup code**. Open the address, enter the code and make the first admin account. Keep the recovery key that KodoKuru shows. The next page checks that VMs can run on this machine. It starts a small temporary VM. The first time, this downloads Ubuntu (approximately 600 MB). If the VM cannot start, the page tells you what to repair.
+### First login
+
+The launcher shows the address (HTTPS with a self-signed certificate, port 7443). To see the first **setup code** again, run `./kodokuru.sh status` in a terminal. Open the address, enter the code and make the first admin account. Keep the recovery key that KodoKuru shows. The next page checks that VMs can run on this machine. It starts a small temporary VM. The first time, this downloads Ubuntu (approximately 600 MB). If the VM cannot start, the page tells you what to repair.
 
 After that, you do all other steps in the web interface, in **Settings → Engines → Add engine**. Select the type of engine:
 

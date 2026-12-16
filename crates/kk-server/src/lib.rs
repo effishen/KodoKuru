@@ -294,6 +294,33 @@ async fn live(mut socket: WebSocket, st: AppState, token: String, uid: String) {
     }
 }
 
+/// Report readiness from the server process itself, after the listener
+/// has bound its address. Both named and abstract sockets are used on Linux.
+#[cfg(target_os = "linux")]
+fn notify_systemd(handle: axum_server::Handle) {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::net::{SocketAddr as LocalAddr, UnixDatagram};
+
+    let Some(path) = std::env::var_os("NOTIFY_SOCKET") else {
+        return;
+    };
+    tokio::spawn(async move {
+        if handle.listening().await.is_none() {
+            return;
+        }
+        let address = match path.as_bytes().strip_prefix(b"@") {
+            Some(name) => LocalAddr::from_abstract_name(name),
+            None => LocalAddr::from_pathname(&path),
+        };
+        let sent = address
+            .and_then(|addr| UnixDatagram::unbound()?.send_to_addr(b"READY=1", &addr));
+        if let Err(e) = sent {
+            tracing::error!("Could not signal readiness to systemd: {e}");
+        }
+    });
+}
+
 /// Serve until SIGINT/SIGTERM, then stop agent runs so they resume next time.
 pub async fn serve(rt: Arc<Runtime>, opts: ServeOpts) -> Result<()> {
     let sessions = Arc::new(Sessions::new(opts.setup_code));
@@ -306,6 +333,8 @@ pub async fn serve(rt: Arc<Runtime>, opts: ServeOpts) -> Result<()> {
     activity::spawn_writer(rt.clone(), state.evals.clone());
     let app = router(state).into_make_service();
     let handle = axum_server::Handle::new();
+    #[cfg(target_os = "linux")]
+    notify_systemd(handle.clone());
     let h2 = handle.clone();
     let rt2 = rt.clone();
     tokio::spawn(async move {
