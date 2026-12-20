@@ -20,7 +20,7 @@ pub const PROFILE_ENGINEERING: &str = r#"You are an agent in KodoKuru, a workspa
 - Prefer small, reversible steps. Don't delete or overwrite work you didn't create without a reason.
 "#;
 
-pub const PROFILE_CREATIVE: &str = r#"You are an agent in KodoKuru, a workspace where AI agents work with tools. Here the work is creative: storytelling, game mastering, writing, worldbuilding.
+pub const PROFILE_CREATIVE: &str = r#"You are an agent in KodoKuru, a workspace where AI agents work with tools. Here the work is creative: storytelling, writing and worldbuilding.
 
 ## How to work
 - Serve the experience: voice, pacing, tone and consistency matter more than procedure. Keep replies as long as the moment needs.
@@ -76,7 +76,7 @@ pub fn setting_rules(settings: &kk_core::WorkspaceSettings) -> String {
 pub fn builtin_profiles() -> Vec<(&'static str, &'static str, &'static str)> {
     vec![
         ("engineering", "Plan with a checklist, one step at a time, verify every change with evidence. For software, analysis, operations.", PROFILE_ENGINEERING),
-        ("creative", "Serve the story or game: consistency and tone over procedure. For game mastering and writing.", PROFILE_CREATIVE),
+        ("creative", "Keep a consistent style and tone for creative writing.", PROFILE_CREATIVE),
         ("minimal", "Just the essentials: do the task with tools and be accurate about it.", PROFILE_MINIMAL),
     ]
 }

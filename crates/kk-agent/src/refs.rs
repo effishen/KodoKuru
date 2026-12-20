@@ -72,7 +72,10 @@ pub fn source_of(ws: &Workspace, tool: &str, args: &serde_json::Value) -> Option
 impl Workspace {
     /// Whether this workspace may read `other`.
     pub fn may_read(&self, other: &Workspace) -> bool {
-        other.id() != self.id() && (!self.owned_by_member() || other.owner() == self.owner())
+        !self.is_standing()
+            && !other.is_standing()
+            && other.id() != self.id()
+            && (!self.owned_by_member() || other.owner() == self.owner())
     }
 
     /// Find the referenced workspaces again (after a change of the list,

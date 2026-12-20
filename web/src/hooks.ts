@@ -33,23 +33,32 @@ export function useWorkspace(id: string | null) {
   const [error, setError] = useState<string | null>(null);
   const lastSeq = useRef(0);
   const timer = useRef<number | null>(null);
+  // Late responses from a different workspace must never enter this chat.
+  const generation = useRef(0);
 
   const refresh = useCallback(() => {
     if (!id) return;
     if (timer.current) window.clearTimeout(timer.current);
+    const request = generation.current;
     timer.current = window.setTimeout(() => {
       api
         .get<WorkspaceDetail>(`/workspaces/${id}`)
-        .then(setDetail)
-        .catch((e) => setError(String(e.message ?? e)));
+        .then((value) => {
+          if (request === generation.current) setDetail(value);
+        })
+        .catch((e) => {
+          if (request === generation.current) setError(String(e.message ?? e));
+        });
     }, 120);
   }, [id]);
 
   const catchUp = useCallback(async () => {
     if (!id) return;
+    const request = generation.current;
     const r = await api.get<{ events: KEvent[] }>(`/workspaces/${id}/events?after=${lastSeq.current}&limit=20000`);
+    if (request !== generation.current) return;
     if (r.events.length) {
-      lastSeq.current = r.events[r.events.length - 1].seq;
+      lastSeq.current = Math.max(lastSeq.current, r.events[r.events.length - 1].seq);
       setEvents((prev) => {
         const known = new Set(prev.map((e) => e.seq));
         return [...prev, ...r.events.filter((e) => !known.has(e.seq))];
@@ -62,12 +71,16 @@ export function useWorkspace(id: string | null) {
     setEvents([]);
     setStreams({});
     setEnvLogs({});
+    setPhases({});
     setError(null);
     lastSeq.current = 0;
     if (!id) return;
     refresh();
-    catchUp().catch((e) => setError(String(e.message ?? e)));
-    return live.subscribe((m) => {
+    const request = generation.current;
+    catchUp().catch((e) => {
+      if (request === generation.current) setError(String(e.message ?? e));
+    });
+    const unsubscribe = live.subscribe((m) => {
       if (m.live === "connected" || m.live === "resync") {
         catchUp().catch(() => {});
         refresh();
@@ -102,9 +115,14 @@ export function useWorkspace(id: string | null) {
         setEnvLogs((l) => ({ ...l, [m.name]: [...(l[m.name] ?? []), m.line].slice(-300) }));
       }
     });
+    return () => {
+      generation.current++;
+      if (timer.current) window.clearTimeout(timer.current);
+      unsubscribe();
+    };
   }, [id, refresh, catchUp]);
 
-  return { detail, events, streams, envLogs, phases, error, refresh };
+  return { detail: detail?.manifest.id === id ? detail : null, events, streams, envLogs, phases, error, refresh };
 }
 
 /** Engine health and lock state from the live socket. */

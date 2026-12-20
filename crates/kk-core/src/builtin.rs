@@ -28,8 +28,6 @@ const SKILLS: &[(&str, &str)] = &[
     skill!("review"),
     skill!("reverse-engineering"),
     skill!("report-writing"),
-    skill!("game-master"),
-    skill!("continuity-check"),
     skill!("media-production"),
     skill!("environments"),
     skill!("skill-authoring"),
@@ -40,7 +38,6 @@ const TEMPLATES: &[(&str, &str)] = &[
     asset!("templates", "general"),
     asset!("templates", "software-dev"),
     asset!("templates", "reverse-engineering"),
-    asset!("templates", "game-master"),
 ];
 
 const EVALS: &[(&str, &str)] = &[
@@ -49,7 +46,6 @@ const EVALS: &[(&str, &str)] = &[
     asset!("evals", "rename-everywhere"),
     asset!("evals", "answer-without-changes"),
     asset!("evals", "design-doc"),
-    asset!("evals", "game-state"),
     asset!("evals", "vm-python-fix-tests"),
     asset!("evals", "vm-c-build"),
 ];

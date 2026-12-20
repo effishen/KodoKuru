@@ -1,3 +1,10 @@
+import {
+  AgentList,
+  AgentEditor,
+  AgentBar,
+  AgentPanel,
+  useMonitoring,
+} from "./components/Agents";
 import { Inspector, Ledger } from "./components/Panels";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, live } from "./api";
@@ -260,7 +267,13 @@ function WsGroup({
 }
 
 type PanelTab =
-  "checklist" | "tasks" | "ledger" | "skills" | "envs" | "files" | "inference";
+  | "checklist"
+  | "tasks"
+  | "ledger"
+  | "skills"
+  | "envs"
+  | "files"
+  | "inference";
 const PANEL_TABS: PanelTab[] = [
   "checklist",
   "tasks",
@@ -322,6 +335,8 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
     "kk.internal",
     true,
   );
+  const [editor, setEditor] = useState<WorkspaceSummary | "new" | null>(null);
+  const [expanded, expand] = useState(false);
   const [creating, setCreating] = useState(false);
   // The large file window; `initial` when opened from an attachment card.
   const [explorer, setExplorer] = useState<
@@ -367,20 +382,43 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const vmChecked = vmLive === undefined ? app.vm_checked : vmLive;
   const me = app.user ?? null;
   const isAdmin = me?.role === "admin";
+  const feed = useMonitoring(isAdmin);
+  const agents = workspaces.filter((w) => w.standing);
+  const ordinary = useMemo(
+    () => workspaces.filter((w) => !w.standing),
+    [workspaces],
+  );
+  const openAgent = (w: WorkspaceSummary) => {
+    setWsId(w.id);
+    setSettings(false);
+    setNav(false);
+    if (w.standing?.plan.duty === "monitoring") {
+      if (narrow) setPanelOverlay(true);
+      else setPanel(true);
+    }
+  };
+  useEffect(() => {
+    if (!expanded) return;
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") expand(false);
+    };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [expanded]);
   // Admins see everyone's workspaces, grouped by owner (their own first).
   const groups = useMemo(() => {
-    const mine = workspaces.filter((w) => w.owner === me?.id);
+    const mine = ordinary.filter((w) => w.owner === me?.id);
     const others = new Map<string, WorkspaceSummary[]>();
-    for (const w of workspaces) {
+    for (const w of ordinary) {
       if (w.owner === me?.id) continue;
       // An owner this KodoKuru doesn't know counts as "no owner".
       const k = w.owner_name ? w.owner : "";
       others.set(k, [...(others.get(k) ?? []), w]);
     }
     if (!others.size)
-      return [{ key: "mine", label: "Workspaces", items: workspaces }];
+      return [{ key: "mine", label: "Workspaces", items: ordinary }];
     const nameOf = (k: string) =>
-      workspaces.find((w) => w.owner === k)?.owner_name ?? "";
+      ordinary.find((w) => w.owner === k)?.owner_name ?? "";
     return [
       ...(mine.length
         ? [{ key: "mine", label: "Your workspaces", items: mine }]
@@ -395,7 +433,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           items,
         })),
     ];
-  }, [workspaces, me?.id]);
+  }, [ordinary, me?.id]);
   // The user's own layout of the sidebar (saved on the server).
   const [ui, setUi] = useState<UiPrefs>({});
   useEffect(() => {
@@ -539,9 +577,34 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
     }
   };
 
-  const { detail, events, streams, envLogs, phases } = useWorkspace(wsId);
+  const { detail, events, streams, envLogs, phases, refresh } =
+    useWorkspace(wsId);
   const current = detail?.agents.find((a) => a.agent.kind === "main");
   const summary = workspaces.find((w) => w.id === detail?.manifest.id);
+  const monitor =
+    isAdmin && summary?.standing?.plan.duty === "monitoring" ? summary : null;
+  const monitorPanel = (wide: boolean) =>
+    monitor && (
+      <AgentPanel
+        key={monitor.id}
+        item={monitor}
+        feed={feed}
+        edit={() => {
+          setPanelOverlay(false);
+          expand(false);
+          setEditor(monitor);
+        }}
+        wide={wide}
+        expand={() => {
+          expand(!wide);
+          if (wide) setPanelOverlay(false);
+        }}
+        afterRun={() => {
+          expand(false);
+          setPanelOverlay(false);
+        }}
+      />
+    );
   const refTabs = useMemo(
     () =>
       (summary?.references ?? [])
@@ -650,8 +713,24 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
               )}
             </>
           )}
-          {!workspaces.length && (
+          {!ordinary.length && (
             <p className="muted small pad">No workspaces yet.</p>
+          )}
+          {isAdmin && (
+            <AgentList
+              items={agents}
+              feed={feed}
+              active={wsId}
+              choose={openAgent}
+              add={() => {
+                setNav(false);
+                setEditor("new");
+              }}
+              edit={(w) => {
+                setNav(false);
+                setEditor(w);
+              }}
+            />
           )}
         </div>
         <div className="side-foot">
@@ -735,7 +814,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           wsId={wsSettings}
           name={workspaces.find((w) => w.id === wsSettings)?.name ?? ""}
           isAdmin={isAdmin}
-          workspaces={workspaces}
+          workspaces={ordinary}
           onChanged={loadWs}
           onClose={() => (setWsSettings(null), loadWs())}
         />
@@ -854,8 +933,20 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
                 automatically.
               </div>
             )}
+            {summary?.standing && (
+              <AgentBar
+                key={"bar-" + summary.id}
+                item={summary}
+                feed={feed}
+                edit={() => setEditor(summary)}
+              />
+            )}
             <Chat
+              key={"chat-" + detail.manifest.id}
               ws={detail}
+              suspended={
+                !!summary?.standing && !feed.data?.ready.includes(summary.id)
+              }
               events={events}
               streams={streams}
               showInternal={showInternal}
@@ -865,7 +956,22 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
         )}
       </main>
 
-      {panelOpen && detail && !settings && (
+      {panelOpen && detail && !settings && monitor && (
+        <aside className="panel">{monitorPanel(false)}</aside>
+      )}
+      {expanded && monitor && (
+        <div className="modal-bg agent-modal">
+          <div
+            role="dialog"
+            aria-label="Monitoring"
+            aria-modal="true"
+            className="ag-expanded"
+          >
+            {monitorPanel(true)}
+          </div>
+        </div>
+      )}
+      {panelOpen && detail && !settings && !monitor && (
         <aside className="panel">
           <div className="tabs">
             {PANEL_TABS.map((t) => (
@@ -919,9 +1025,31 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           refs={refTabs}
         />
       )}
+      {isAdmin && editor && (
+        <AgentEditor
+          item={editor === "new" ? undefined : editor}
+          feed={feed}
+          close={() => setEditor(null)}
+          saved={async (id) => {
+            setEditor(null);
+            await loadWs();
+            await feed.reload();
+            setSettings(false);
+            setWsId(id);
+            if (id === wsId) refresh();
+            if (!narrow) setPanel(true);
+          }}
+          remove={() => {
+            if (editor !== "new") {
+              setEditor(null);
+              deleteWorkspace(editor.id);
+            }
+          }}
+        />
+      )}
       {creating && (
         <NewWorkspace
-          workspaces={workspaces}
+          workspaces={ordinary}
           me={me}
           onClose={() => setCreating(false)}
           onCreated={(id) => {

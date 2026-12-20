@@ -7,7 +7,7 @@ KodoKuru is a local LLM harness. It is a server that you run on a Linux machine.
 1. **Work like a strong, careful agent**, also with smaller local models. The agent makes a plan, keeps a checklist, does one thing at a time, verifies with evidence and reports honestly. The harness enforces what it can. The capability of the model is still the upper limit.
 2. **Never limit the model or change its configuration without telling the user.** The engine settings of the user go to the server with no change. The user can see and adjust each limit that KodoKuru applies. If KodoKuru cannot do something, it refuses and gives the reason. It does not find a different method without telling the user.
 3. **One agent, not an organization chart.** The user talks to one agent in each workspace. The agent loads skills when a task needs them. It gives work to short-lived helpers only for independent checks, exploration that needs a large context, or work that can really occur in parallel. The UI shows all of it.
-4. **Independent of the domain.** The same core does software development, reverse engineering and a game that an LLM runs. Templates, skills and tools change. The core does not change.
+4. **Independent of the domain.** The same core does software development, reverse engineering and system monitoring. Templates, skills and tools change. The core does not change.
 5. **Isolated, portable workspaces.** Each workspace is one folder. To move a workspace, copy its folder.
 6. **Robust.** KodoKuru continues after restarts, engine outages, cut generations and context limits. It does not lose work. It does not report success that nobody verified.
 
@@ -34,7 +34,7 @@ The "Workspace → Project/Chat" structure of HarnessyXO became "Workspace/Proje
 | | Contents | Lifecycle |
 |---|---|---|
 | **App** | `kodokuru` binary: server, web UI (embedded), built-in skills, templates and evals | You can replace it at any time. It never writes to its own folder. |
-| **Home** | `kodokuru.toml`, `engines.toml`, `vault.json`, `skills/`, `templates/`, `evals/` (+ `evals/results/`), `machines/<id>.toml`, `workspaces/`, `logs/`, `run/` | Portable: copy it to move KodoKuru. |
+| **Home** | `kodokuru.toml`, `engines.toml`, `vault.json`, `skills/`, `templates/`, `evals/` (+ `evals/results/`), `machines/<id>.toml`, optional `machines/monitoring.sqlite3`, `workspaces/`, `logs/`, `run/` | Portable: copy it to move KodoKuru. |
 | **Cache** | Lima installation, Ubuntu base images (the Lima download cache), short `LIMA_HOME` folders with links to the VM data, temporary files of the VM check | Disposable: KodoKuru downloads or makes again all of its contents. |
 
 Settings for each machine (VM CPU limits, port overrides, TLS certificate) are in the home folder, in `machines/<machine-id>`. KodoKuru gets the machine id from `/etc/machine-id`. Thus a copied home folder uses the correct settings on each machine, and it starts with the default settings on a new machine.
@@ -336,9 +336,9 @@ A **run** builds the history of the agent again from the event log and calls the
 
 1. **New input first.** Before the agent stops, it always does the work for the user messages that arrived during the run.
 2. **Checklist reminder.** If the checklist still has open items, the harness asks the agent to complete or update them (one time for each run).
-   Before this, the checklist is also a gate: with `require_checklist` (on by default, off in the game-master template), an agent can change things only when its checklist for the current request has a step `in_progress`. Until then it can only investigate.
+   Before this, the checklist is also a gate: with `require_checklist` (on by default, off for System Monitoring), an agent can change things only when its checklist for the current request has a step `in_progress`. Until then it can only investigate.
 3. **Verification**, set for each workspace (`verification`):
-   - `off`: no check (the game-master template uses this). KodoKuru records the result as *not reviewed*, never as verified.
+   - `off`: no check (System Monitoring uses this). KodoKuru records the result as *not reviewed*, never as verified.
    - `self_check`: after a run that used tools, the model judges its own reply as COMPLETE, CONTINUE or NEEDS_INPUT (at most `max_self_checks` times, default 2). A CONTINUE comes back as a harness message with the requirement that is not met and the next action. A COMPLETE gets the label *self-assessed*.
    - `reviewer`: a **reviewer helper** with a new context, optionally on a different engine (`reviewer_engine`), gets:
      - the requests of the user, the final reply and the checklist (but not the transcript);
@@ -416,9 +416,9 @@ This replaced an earlier design that had a lead agent, agents with roles, a task
 
 **Skills (progressive disclosure).** A skill is a folder with a `SKILL.md`. The file starts with front matter: `name`, `description` and optional `tools` (the tool groups that it enables). The instructions follow. The system prompt lists only the names and one-line descriptions. The agent calls `use_skill` to load the instructions when the task matches. This makes a `SkillLoaded` event, which also enables the tool groups of the skill for the remaining conversation. Templates select the skills that a workspace starts with, and the skills that are *preloaded* (always in the prompt). If a skill is not in the workspace, KodoKuru copies it from the library at the first use. Thus the folder stays self-contained.
 
-Built-in skills: `implementation`, `debugging`, `software-design`, `review`, `reverse-engineering`, `environments`, `game-master`, `continuity-check`, `media-production`, `report-writing`, `skill-authoring`. Tests make sure that each built-in skill is smaller than approximately 1,200 tokens, and that their descriptions do not overlap.
+Built-in skills: `implementation`, `debugging`, `software-design`, `review`, `reverse-engineering`, `environments`, `media-production`, `report-writing`, `skill-authoring`. Tests make sure that each built-in skill is smaller than approximately 1,200 tokens, and that their descriptions do not overlap.
 
-**Tool groups.** The main agent always has `fs`, `shell`, `checklist`, `tasks` (a simple task list), `core` (`use_skill`, `list_engines`…) and `delegate`. Helpers get `fs`, `shell`, `checklist` and `core`. Skills enable `env`, `state` (world state + dice), `media` and `skills` (`save_skill`).
+**Tool groups.** An ordinary workspace agent has `fs`, `shell`, `checklist`, `tasks` (a simple task list), `core` (`use_skill`, `list_engines`…) and `delegate`. Helpers get `fs`, `shell`, `checklist` and `core`. Skills enable `env`, `state` (structured records), `media` and `skills` (`save_skill`).
 
 **Helpers (`delegate`).** The main agent gives a title, a self-contained task, context, and optionally a skill and an engine. The helper starts with an empty context and works with its own checklist. Its final reply is the tool result. Many `delegate` calls in one reply run in parallel. Helpers cannot give work to more helpers. Use helpers for:
 1. **independent verification** (a reviewer that did not see how the work was done);
@@ -552,15 +552,25 @@ Below that, a table shows the previous model calls (`LlmCall` events) with:
 
 For a review, you can also select conversations, model reasoning, tool results, prompts, skills, ledger entries, tasks, checklists and evals. A conversation includes rewound events. Review data can include private text, file contents and command output. Check the ZIP before you share it. Saved model requests stay on this machine.
 
-Members can export only their workspaces. Only admins can export global profiles, the skill library and evals. KodoKuru sends no telemetry.
+Members can export only their workspaces. Only admins can export global profiles, the skill library and evals. KodoKuru sends no usage data to the developers.
 
 **Prompt profiles.** The part of the system prompt that sets the working style is a profile:
 - `engineering` (the default for software work);
-- `creative` (the game-master template uses it);
+- `creative` for writing
 - `minimal`;
 - user profiles in `home/prompts/*.md`, which can also override the built-in profiles.
 
 A workspace selects one profile and can add `prompt_extra`. An engine can add `prompt_append` for the needs of a specific model. The code enforces the rules that are important for safety (tool permissions, plan-first, read-only helpers, VM-only, approvals). Thus a prompt edit can never make them weaker.
+
+## Agents and monitoring
+
+An administrator creates each agent explicitly. Its normal workspace holds the conversation and reports. The `standing` section of `workspace.toml` records its role, instructions, schedule, machine assignments and the ID of the machine where the administrator approved it. Renaming changes its display name. The agent manifest uses version 3 so an older app skips it. Other workspaces and their databases keep their existing format. Agents cannot receive access to other workspaces or give them access. The Agent settings page controls the chat engine. System Monitoring has a restricted set of read-only KodoKuru tools. Existing Game Master workspaces keep their saved skills and dice tool. The template is no longer in the built-in list.
+
+The first enabled monitoring option creates `machines/monitoring.sqlite3` inside the data home. This database stores switches by machine ID, enrolled machines, baseline readings, samples, warnings and check requests. It is outside individual workspaces so agents can share readings. The UI shows up to 60 samples and 25 actions per machine. When a new reading arrives, KodoKuru removes samples and actions for that machine that are older than seven days. Turning checks off preserves stored history. Use an encrypted disk to protect the data home.
+
+The Linux sampler reads CPU, memory, root disk use, uptime, network totals, listening TCP socket counts, APT cache information, restart requests, service status and failed SSH login counts. It checks up to 500 recent entries in the SSH service journal. Missing tools or access can leave readings unknown. The baseline can detect changes in account and group files, the main SSH server configuration, the TCP listener set, the package database and selected services. These checks do not verify the integrity of the operating system.
+
+The separate receiver uses TLS 1.3 and the KodoKuru provider that prefers hybrid X25519MLKEM768 key exchange. Certificate authentication uses the supplied CA and endpoint certificates. The receiver also checks the enrolled client certificate fingerprint and the monitoring switches. The sender initiates the connection and checks for a fresh reading request about every 15 seconds. The receiver can request only the fixed checks. It cannot send commands or file paths. The sender returns bounded structured data. Raw logs, account names, file contents and commands stay off this link. The model tool excludes the configuration digests and returns only enabled machines assigned to the agent. A sender with a valid identity can still misreport its own state.
 
 ## Environments
 
@@ -750,6 +760,5 @@ Also not built yet: macOS hosts.
 2. Start Lima VMs on the Proxmox guest, and run the VM evals there.
 3. Diff views for edits.
 4. An MCP client, so that agents can use current tool servers.
-5. Channels and visibility rules for games (table visible to players and private notes of the game master).
-6. Automatic skill suggestions from eval failures and repeated corrections.
-7. Optional encryption at rest for each workspace; signed git tags for source updates.
+5. Automatic skill suggestions from eval failures and repeated corrections.
+6. Optional encryption at rest for each workspace and signed git tags for source updates.

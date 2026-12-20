@@ -1,5 +1,4 @@
-//! Structured world state (for games, simulations, long investigations)
-//! and dice.
+//! Structured workspace records. Old game workspaces retain their dice tool.
 
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
@@ -27,7 +26,7 @@ impl Tool for StateGet {
         "state"
     }
     fn description(&self) -> String {
-        "Read the world state: one key, all keys with a prefix (e.g. `npc.`), or everything. Values are JSON.".into()
+        "Read one workspace key, all keys with a prefix (e.g. `project.`), or all keys. Values are JSON.".into()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {
@@ -67,7 +66,7 @@ impl Tool for StateSet {
         "state"
     }
     fn description(&self) -> String {
-        "Set a world-state key to a JSON value (null deletes it). Use dotted keys like `player.hp`, `location.cave.explored`, `secret.killer`.".into()
+        "Set a workspace key to a JSON value (null deletes it). Use dotted keys such as `project.version`.".into()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "required": ["key", "value"], "properties": {
@@ -126,6 +125,9 @@ pub fn roll(expr: &str, rng: &mut impl Rng) -> Result<(Vec<u32>, i64)> {
 struct RollDice;
 #[async_trait]
 impl Tool for RollDice {
+    async fn available(&self, ctx: &ToolCtx) -> bool {
+        ctx.ws.manifest().template == "game-master"
+    }
     fn name(&self) -> &'static str {
         "roll_dice"
     }

@@ -75,6 +75,27 @@ pub struct StartOpts {
 enum Cmd {
     /// Start KodoKuru (in the background unless --foreground)
     Start(StartOpts),
+    /// Send or receive monitoring data over a private, mutually authenticated link.
+    Monitor {
+        /// Connect to the receiver. Does not start the server or create a home.
+        #[arg(long, conflicts_with = "listen", required_unless_present = "listen")]
+        send: Option<std::net::SocketAddr>,
+        /// Receive device reports for this installation on a private IP.
+        #[arg(long, conflicts_with = "send", required_unless_present = "send")]
+        listen: Option<std::net::SocketAddr>,
+        /// Send a single reading and exit.
+        #[arg(long, requires = "send")]
+        once: bool,
+        /// PEM certificate chain for this endpoint.
+        #[arg(long)]
+        cert: PathBuf,
+        /// PEM private key for this endpoint.
+        #[arg(long)]
+        key: PathBuf,
+        /// PEM CA used to authenticate the other endpoint.
+        #[arg(long)]
+        ca: PathBuf,
+    },
     /// Stop the running KodoKuru (agent runs resume on next start)
     Stop,
     /// Stop, then start (says what it interrupts first)
@@ -167,6 +188,35 @@ fn main() -> Result<()> {
         Cmd::Start(o) => daemon::start(&loc, o),
         Cmd::Restart(o) => daemon::restart(&loc, o),
         Cmd::Running => std::process::exit(if daemon::is_running(&loc)? { 0 } else { 1 }),
+        Cmd::Monitor {
+            send,
+            listen,
+            once,
+            cert,
+            key,
+            ca,
+        } => {
+            use kk_server::monitor_link;
+            let identity = monitor_link::identity(
+                &cert.canonicalize()?,
+                &key.canonicalize()?,
+                &ca.canonicalize()?,
+            )?;
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            if let Some(addr) = send {
+                rt.block_on(monitor_link::send(addr, identity, once))
+            } else {
+                let root = loc.home_root().canonicalize()?;
+                rt.block_on(monitor_link::receive(
+                    root,
+                    kk_home::machine_id(&loc.cache_root()),
+                    listen.context("Missing listener")?,
+                    identity,
+                ))
+            }
+        }
         Cmd::Stop => daemon::stop(&loc),
         Cmd::Status => daemon::status(&loc),
         Cmd::Logs { follow, lines } => daemon::logs(&loc, follow, lines),

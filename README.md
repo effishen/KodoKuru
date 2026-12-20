@@ -2,7 +2,7 @@
 
 KodoKuru is a local LLM harness. It is written in Rust. You talk to **one agent in each workspace**. The agent loads skills when a task needs them. It can give a self-contained job to a helper with a new, empty context. An independent reviewer can check its work before it tells you that the work is done. A web UI shows the conversation, the tool calls, the helper transcripts and the checklist. The UI is similar to the Claude interface.
 
-Each **workspace** is an isolated folder that you can move to a different machine. It has its own agent, skills, files, VM environments and history. You can use a workspace for software projects, reverse engineering, a game that an LLM runs, or other work. A template sets the skills, the verification mode and the environments.
+Each **workspace** is an isolated folder that you can move to a different machine. It has its own agent, skills, files, VM environments and history. You can use a workspace for software projects, reverse engineering, research or other work. A template sets the skills, the verification mode and the environments.
 
 - **It works like a careful engineer.** The agent makes a plan as a checklist. It does one step at a time and uses tools to verify each step. KodoKuru checks the final reply before the work counts as done. The check is a self-check or an independent reviewer. The reviewer did not see how the agent did the work, and it can use a different model. Only a pass from a reviewer shows as *Verified*. If a review fails, is not clear or is not possible, the UI tells you.
 - **It uses your model as you configure it.** KodoKuru sends the temperature, the reasoning settings and extra parameters to the server with no change. KodoKuru reads the context limit and the output limit from the server, if the server gives them. The UI shows these limits, and you can change them. If the output limit cuts a reply, KodoKuru does not accept the reply as done. It does not run the unfinished tool calls in that reply. Slow prompt processing has its own timeout.
@@ -24,7 +24,8 @@ Each **workspace** is an isolated folder that you can move to a different machin
 - **It has a file explorer.** Each workspace has a file explorer. You can upload files and folders (also with drag and drop), download them (folders as .zip), and edit, rename, move and delete them. To give files to the agent, drop or paste them into the chat box.
 - **It has users and roles.** Admins see and manage all things, which include the workspaces and chats of all users. Members see only their own workspaces. They can use only the engines that an admin shares with them. Their workspaces run commands only in their own VMs. The password of an admin unlocks KodoKuru and decrypts your secrets, as in Proton. A recovery key is also available. The password of a member cannot decrypt anything.
 - **It uses post-quantum cryptography where possible.** The web UI and all outbound HTTPS use TLS 1.3 with the hybrid ML-KEM key exchange (X25519MLKEM768). The vault uses 256-bit symmetric keys. A release update must have an Ed25519 signature and an ML-DSA-65 signature. Settings → Security shows what your connection uses. KodoKuru does not encrypt the workspace data. Put the home folder on an encrypted disk (see [the assessment](docs/DESIGN.md#at-rest-protection-assessment)).
-- **You can move it.** All data, which includes the VM disks, is in the home folder. Stop KodoKuru (this shuts down the VMs). Then copy the folder to a different Ubuntu machine.
+- **Agents** keep their own instructions, model, schedule and conversation. Use System Monitoring to check this machine or remote Linux machines. You can leave monitoring off.
+- **You can move it.** Copy the [data home](#where-kodokuru-keeps-data) to take the workspaces, agents, monitoring history and VM disks with you.
 
 ## Quick start (Linux)
 
@@ -103,13 +104,50 @@ Make a workspace from a template and start to talk to its agent.
 
 Global options: `--home DIR` (default `$KODOKURU_HOME` or `~/.local/share/kodokuru`) and `--cache DIR` (default `~/.cache/kodokuru`).
 
+## Agents
+
+As an administrator, select **+** beside **Agents**. Give the agent a name, choose a chat model and set its instructions. Open the agent from the sidebar. You can rename or pause it in **Agent settings**. A pause stops agent runs. Machine checks have separate switches.
+
+- **General**, **Research**, **Automation** and **Integration** start with different instructions and use your configured tools. You can change the instructions.
+- **System Monitoring** adds a machine panel with readings, alerts and history. You can create an agent without assigning a machine. Later, select any combination of the host and remote machines. Several agents can follow the same machine.
+- Set the interval to `0` for manual runs or use 5 to 43,200 minutes. The server must be running and unlocked for automatic model calls. After downtime, the agent runs once for missed intervals.
+
+### Monitoring
+
+Both options in **Settings → Monitoring** start off. Turn on only the checks you want. You then choose which agents can read those machines. Routine checks run about once a minute without a model. A report is overdue after three minutes.
+
+**Allow fresh checks** lets you request a new reading and approve a machine baseline. A baseline applies to all agents that follow that machine. Review unexpected changes before you replace it. Checks cannot change the machine or install updates.
+
+Select **Ask agent for a report** for an explanation. You can also enable automatic reviews of new alerts. Each agent can start one alert review every five minutes. Model runs send conversation context and any requested readings to the selected model and can incur charges. Earlier replies stay in the chat if you later remove a machine.
+
+### Remote machines
+
+Use a private network. The remote machine connects to a separate receiver. You do not need an SSH login or an open web UI on the remote machine. Enabling remote monitoring alone opens no port.
+
+1. Prepare a trusted CA certificate and a separate certificate and private key for each endpoint. Use PEM files. The receiver needs a server certificate with its private IP in the subject alternative name. Each sender needs a client certificate. Keep each private key on its own machine.
+2. Enable remote monitoring and add the machine name and the SHA-256 fingerprint of its client certificate. On the sender, use `openssl x509 -in sender.pem -noout -fingerprint -sha256` and copy the value after `=`.
+3. On the KodoKuru machine, use the same data home as the server. Substitute your private IP and file paths. Allow only the senders through your firewall.
+
+   ```sh
+   kodokuru monitor --listen 10.0.0.2:9443 --ca ca.pem --cert receiver.pem --key receiver.key
+   ```
+
+4. On each remote Linux machine, run the sender as an unprivileged user. Add `--once` for a single report.
+
+   ```sh
+   kodokuru monitor --send 10.0.0.2:9443 --ca ca.pem --cert sender.pem --key sender.key
+   ```
+
+Keep both processes running for continuous checks. Disabling a machine blocks its reports. Turning off remote monitoring stops the receiver. Start it again if you turn the option back on. A compromised machine can send false readings. [See what the checks cover](docs/DESIGN.md#agents-and-monitoring).
+
 ## Where KodoKuru keeps data
 
 - **App:** the `kodokuru` binary. It contains the web UI and the built-in skills, templates and evals. You can replace it at any time.
 - **Home:** the settings, the engines, the encrypted vault, the skill library, the evals and the workspaces. Each workspace folder contains its files, its read-only `inputs/` (Attachments in the UI), its history and the disks of its VMs. To move KodoKuru to a different machine, do these steps:
-  1. Run `kodokuru stop`. This shuts down the VMs cleanly.
-  2. Copy the home folder to the new machine.
-  3. Start KodoKuru on the new machine.
+  1. Stop the optional `monitor --listen` process. Run `kodokuru stop` to shut down KodoKuru and its VMs.
+  2. Copy the entire data home, including hidden files, permissions and symbolic links. The default is `~/.local/share/kodokuru`. The source checkout and the cache are separate.
+  3. Use a compatible KodoKuru installation and VM host on the new machine. Set up any OS services and certificates kept outside the home. Start KodoKuru with the copied home.
+  4. For a new machine ID, enable the monitoring options you need. Review the assigned machines and save each agent in **Agent settings**. The previous host keeps its own history. Check the receiver address and certificate before you restart it.
 - **Cache:** the managed Lima, the Ubuntu base images and other downloads. You can safely delete it. KodoKuru fills it again when necessary.
 
 ## VMs on Proxmox
