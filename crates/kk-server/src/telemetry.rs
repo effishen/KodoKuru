@@ -18,6 +18,8 @@ pub struct Reading {
     pub reboot: bool,
     pub failed_units: Option<u32>,
     pub failed_logins: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_sudo: Option<u32>,
     pub services: [Option<bool>; 4],
     pub tcp_listeners: Option<usize>,
     // SHA-256 digests only. The receiver supplies every human-readable label.
@@ -68,6 +70,9 @@ impl Reading {
         }
         if self.failed_logins.unwrap_or(0) >= 5 {
             out.push("Repeated SSH login failures in the last 5 minutes")
+        }
+        if self.failed_sudo.unwrap_or(0) >= 5 {
+            out.push("Repeated sudo failures in the last 5 minutes")
         }
         if self.reboot {
             out.push("Ubuntu requests a restart")
@@ -306,6 +311,7 @@ pub async fn sample() -> Result<Reading> {
         }),
         reboot: std::path::Path::new("/run/reboot-required").exists(),
         failed_units: failed.map(|f| f.lines().filter(|l| !l.trim().is_empty()).count() as u32),
+        failed_sudo: None,
         failed_logins: logins.filter(|s| !s.is_empty()).map(|s| {
             s.lines()
                 .filter(|l| l.contains("Failed password") || l.contains("Failed publickey"))

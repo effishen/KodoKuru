@@ -29,13 +29,15 @@ Each **workspace** is an isolated folder that you can move to a different machin
 
 ## Quick start (Linux)
 
+Use a regular account. In an interactive terminal, press Enter to continue or **H** to check host management. If you have only a root console, see [Optional host service on Ubuntu](#optional-host-service-on-ubuntu). Root opens the administrator menu.
+
 ```sh
 git clone https://github.com/effishen/KodoKuru.git
 cd KodoKuru
-./kodokuru.sh            # same as ./kodokuru.sh start
+./kodokuru.sh            # press Enter to start KodoKuru
 ```
 
-`kodokuru.sh` is the only command that you run, the first time and each time after. If KodoKuru does not run yet, the script prepares all things and starts KodoKuru. Before it starts the `kodokuru` binary, it does these steps:
+On a regular user account, the launcher prepares the application before starting it.
 
 1. It looks for an update (`git fetch`). If an update is available, it shows the new commits and asks **Update now? [y/N]**. It does not update if you do not ask for it. If there is no terminal for the question, or if you answer no, it starts the version that you have. It then tells you to run `./kodokuru.sh --update`.
 2. It installs the system packages that are missing, with `sudo apt-get`: build tools, git, curl, bubblewrap (the sandbox for Claude engines), QEMU, `qemu-utils`, ssh and the SFTP server for VMs.
@@ -63,7 +65,7 @@ The default answer to the two questions is no. If you answer no to the two quest
 
 Before a restart, the script shows the work that the restart stops. KodoKuru then starts again on the same address. When you log in again, the agents continue from where they stopped. `./kodokuru.sh status` shows the same report without the hints.
 
-The script sends all other arguments to `kodokuru` with no change. Thus `./kodokuru.sh stop`, `./kodokuru.sh logs -f` and `./kodokuru.sh start --foreground --port 8443` all work. The script itself also uses two options: `--no-update` (no git pull and no release check) and `--no-doctor` (no package installation and no prerequisite check). To put the script on your PATH, use `ln -s "$PWD/kodokuru.sh" ~/.local/bin/kodokuru`.
+The launcher handles the `host` menu and commands. It sends the remaining arguments to `kodokuru`. Thus `./kodokuru.sh stop`, `./kodokuru.sh logs -f` and `./kodokuru.sh start --foreground --port 8443` all work. The script itself also uses two options: `--no-update` (no git pull and no release check) and `--no-doctor` (no package installation and no prerequisite check). To put the script on your PATH, use `ln -s "$PWD/kodokuru.sh" ~/.local/bin/kodokuru`.
 
 `start` shows the address (HTTPS with a self-signed certificate, port 7443). The first time, it also shows a **setup code**. Open the address, enter the code and make the first admin account. Keep the recovery key that KodoKuru shows. The next page checks that VMs can run on this machine. It starts a small temporary VM. The first time, this downloads Ubuntu (approximately 600 MB). If the VM cannot start, the page tells you what to repair.
 
@@ -119,6 +121,22 @@ Both options in **Settings → Monitoring** start off. Turn on only the checks y
 **Allow fresh checks** lets you request a new reading and approve a machine baseline. A baseline applies to all agents that follow that machine. Review unexpected changes before you replace it. Checks cannot change the machine or install updates.
 
 Select **Ask agent for a report** for an explanation. You can also enable automatic reviews of new alerts. Each agent can start one alert review every five minutes. Model runs send conversation context and any requested readings to the selected model and can incur charges. Earlier replies stay in the chat if you later remove a machine.
+
+### Optional host service on Ubuntu
+
+Use this service if you want the host to check for a missed KodoKuru heartbeat, count SSH and sudo failures, or accept maintenance requests. It opens a local Unix socket. It needs no public port. Basic monitoring works without the service.
+
+1. In the **root console**, open a reviewed, root-owned checkout that only the administrator can change. Never run a script from the app account’s checkout as root. Run `./kodokuru.sh` and choose **Set up or update**. Check the description and confirm. Enter cancels the confirmation.
+2. Setup creates the `kodokuru` user and its home if absent. The account has a locked password. Keep it out of sudo and do not add SSH keys. Setup checks the password and groups on an existing account. Review custom access rules separately.
+3. Setup installs missing build packages. A temporary systemd user builds the helper in its private temporary directory. Setup installs the helper, starts it and enables it at boot. Setup leaves the web app stopped on a new host.
+4. Switch to the app account with `su - kodokuru` from the root console. Use a separate checkout of the same version in this account. Run `./kodokuru.sh` and press Enter. The dedicated account defaults to loopback. For access from another machine, use a private tunnel or an explicit private address with `./kodokuru.sh start --bind PRIVATE_IP`. Protect the web administrator account with its own strong password.
+5. In **Settings → Monitoring**, enable **Allow monitoring of this host**. Select a maintenance action and request approval. Return to the root console and run `./kodokuru.sh`. Choose **Review a request**. Check the action and ID. Approve, reject or press Enter to leave it pending. A request expires after ten minutes.
+
+A regular user can press **H** at startup to check host service status. The administrator menu also has **Start**, **Stop**, **Remove**, and an option to install a reviewed prebuilt helper from `target/release/kodokuru-host`. Stop disables startup at boot. Remove keeps the account, packages, app, builds and workspaces. Finish any approved action before stopping, updating or removing the service. Changing the service clears pending requests and does not interrupt an approval that is already running.
+
+The same commands are available as `./kodokuru.sh host` followed by `setup`, `install` (prebuilt), `status`, `review`, `start`, `stop` or `remove`. These explicit commands skip the menu. Review always needs a terminal.
+
+**Moving to another machine.** The data home contains the monitoring history. The host service belongs to the OS. Run setup on the new host and enable the checks there. The helper and its two units are outside the data home. [See the service paths and limits](docs/DESIGN.md#host-service).
 
 ### Remote machines
 

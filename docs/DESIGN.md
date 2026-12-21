@@ -572,6 +572,15 @@ The Linux sampler reads CPU, memory, root disk use, uptime, network totals, list
 
 The separate receiver uses TLS 1.3 and the KodoKuru provider that prefers hybrid X25519MLKEM768 key exchange. Certificate authentication uses the supplied CA and endpoint certificates. The receiver also checks the enrolled client certificate fingerprint and the monitoring switches. The sender initiates the connection and checks for a fresh reading request about every 15 seconds. The receiver can request only the fixed checks. It cannot send commands or file paths. The sender returns bounded structured data. Raw logs, account names, file contents and commands stay off this link. The model tool excludes the configuration digests and returns only enabled machines assigned to the agent. A sender with a valid identity can still misreport its own state.
 
+### Host service
+
+- The launcher installs `/usr/local/sbin/kodokuru-host`, `/etc/systemd/system/kodokuru-host.service` and `/etc/systemd/system/kodokuru-host.socket`. Enabling the service adds its link in `/etc/systemd/system/multi-user.target.wants/`. The socket is `/run/kodokuru-host.sock`, owned by `root:kodokuru`, mode `0660`. The optional foreground command `kodokuru-host serve` uses a Linux abstract socket and needs no unit files. Use one mode at a time.
+- The launcher builds from the administrator’s checkout with the locked dependency versions. A temporary systemd account downloads Rust, compiles in a private `/tmp` and returns the helper to the administrator's `target/release/` directory. Only build trusted source and dependencies. The app’s own updates cannot update the installed helper.
+- Both endpoints check Linux peer credentials. Only root and the dedicated local UID can submit requests or query status. The service has a read-only system view and no Linux capabilities. It holds one request and its result in memory. Only the separate root approval process can claim and run the exact pending ID and action. A web administrator can request an action while host monitoring is on. Agents have no approval tool. Treat requests from any process with the app UID as untrusted, even if the UI is off. The launcher can request dependencies before the web app starts.
+- Each action has fixed commands. The choices cover missing build or VM packages, upgrading an existing Tailscale APT package, Ubuntu security updates with the supported default security origins, and restarting an active `nginx.service` or `tailscaled.service`. Updates can interrupt access. The security action requires `unattended-upgrades`. It refuses broader origins and explicit automatic restart or removal settings. Check the terminal and package manager logs for held packages, failures and restart requirements. Keep a separate administrator console available.
+- The service logs a warning after 90 seconds without a heartbeat once the first heartbeat arrives. It does not restart KodoKuru. It counts matching SSH and sudo journal messages from the last five minutes, up to 500 lines per check, and returns numbers only. These counts can miss events. The system journal holds service events. The job ID and action identify a request. No raw journal lines go into the app.
+- Turning off host checks stops the heartbeat and sends a cancellation for a pending request. If the helper is unavailable, check local status directly. Loss of the helper does not stop basic sampling. A user with control of the app account can imitate a heartbeat. A compromised host can give false readings. Use an independent external check to detect outages of the entire host.
+
 ## Environments
 
 Commands run in **VMs that belong to the workspace**. By default, a workspace is *VM-only* (`vm_only = true`), so nothing runs on the KodoKuru machine itself. The KodoKuru machine is already a VM on Proxmox. Thus the workspace VMs are one level of nested virtualization (Proxmox → KodoKuru VM → workspace VMs). There is no additional "generic VM" layer. This is a decision, because a third level is not supported and is slow.
@@ -618,7 +627,8 @@ The base image stays in the cache for the first real VM. KodoKuru stores the res
 
 ## Process model and updates
 
-- `kodokuru.sh` (in the root of the repository) is the launcher for source checkouts. If KodoKuru does not run, the launcher does these steps:
+- In a terminal, `./kodokuru.sh` displays the host administration menu for root. Other users can press Enter to continue to the app. The dedicated `kodokuru` account skips sudo and uses loopback by default. With no arguments and no `/dev/kvm`, it also skips VM setup. The host commands run before the app creates its cache or checks for updates.
+- On a regular account, the source launcher prepares KodoKuru before it starts.
   1. It looks for an update with `git fetch`, shows the new commits and asks before it gets them. If there is no terminal, or if you answer "no", it starts the current version and tells you how to update. An update is always deliberate: `--update`, or "yes" here. After a pull, if the launcher changed, it starts itself again.
   2. It installs system packages through sudo/apt (build tools, QEMU, ssh, SFTP server, bubblewrap).
   3. It sets the `kvm` group and runs again with `sg kvm`.
@@ -630,7 +640,7 @@ The base image stays in the cache for the first real VM. KodoKuru stores the res
   - `--update`: get and build only. The instance that runs keeps the old program.
   - `--force-restart`: `kodokuru restart`, optionally together with `--update`.
 
-  These two flags belong to the script, and the script uses them. All other options go to the binary with no change. `--no-update` and `--no-doctor` are global flags of the binary, and the script also uses them.
+  The script handles these two flags and the `host` commands. It passes other options to the binary. `--no-update` and `--no-doctor` are global flags of the binary, and the script also uses them.
 - **Activity report.** The server writes `run/activity.json` (0600). It writes the file again at each change and every 30 s. The file contains:
   - the agents that work, or wait for an engine, an approval or a login, or are paused, with the engine of each;
   - if the vault is locked;

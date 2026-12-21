@@ -403,7 +403,17 @@ pub fn model_view(w: &Workspace) -> Result<Value> {
     )
 }
 
+pub fn host_enabled(rt: &Runtime) -> Result<bool> {
+    Ok(match db(rt, false)? {
+        Some(store) => store.switches()?.host,
+        None => false,
+    })
+}
+
 pub async fn collect(rt: &Runtime) -> Result<()> {
+    // Serialize this pulse with Disable so a late heartbeat cannot re-arm
+    // the host service after the administrator turns monitoring off.
+    let guard = rt.agent_guard.lock().await;
     let Some(store) = db(rt, false)? else {
         return Ok(());
     };
@@ -418,11 +428,20 @@ pub async fn collect(rt: &Runtime) -> Result<()> {
             .query_row("SELECT max(ts) FROM samples WHERE id=?1", [&id], |r| {
                 r.get(0)
             })?;
+    drop(store);
+    // Losing the optional companion must not stop ordinary host checks.
+    let _ = crate::host_link::exchange(kk_core::host::Request::Pulse {}).await;
+    drop(guard);
     if request == 0 && last.is_some_and(|v| now() - v < 60) {
         return Ok(());
     }
-    drop(store);
-    let reading = crate::telemetry::sample().await?;
+    let mut reading = crate::telemetry::sample().await?;
+    if let Ok(kk_core::host::Reply::Counts(c)) =
+        crate::host_link::exchange(kk_core::host::Request::Counts {}).await
+    {
+        reading.failed_logins = c.failed_ssh.or(reading.failed_logins);
+        reading.failed_sudo = c.failed_sudo;
+    }
     if let Some(mut store) = db(rt, false)? {
         store.record(&id, &reading, request)?
     }

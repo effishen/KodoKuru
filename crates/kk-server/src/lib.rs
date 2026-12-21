@@ -3,6 +3,7 @@
 
 pub mod activity;
 mod agents;
+pub mod host_link;
 mod monitor;
 pub mod monitor_link;
 mod telemetry;

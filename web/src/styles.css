@@ -3896,3 +3896,29 @@ textarea.code-edit {
     padding: 10px;
   }
 }
+.host-management {
+  margin-top: 12px;
+}
+.host-management .host-request {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.host-management .host-request label {
+  flex: 1 1 230px;
+  min-width: 0;
+}
+.host-request select {
+  max-width: 100%;
+  width: 100%;
+  text-overflow: ellipsis;
+}
+.host-ticket {
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  overflow-wrap: anywhere;
+}
+.host-ticket code {
+  font-size: 0.88em;
+}

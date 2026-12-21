@@ -60,7 +60,7 @@ pub struct StartOpts {
     /// Port to listen on (overrides settings)
     #[arg(long)]
     port: Option<u16>,
-    /// Address to bind (default from settings: 0.0.0.0)
+    /// Address to bind (the dedicated kodokuru user defaults to loopback)
     #[arg(long)]
     bind: Option<String>,
     /// Serve plain HTTP (only behind a TLS reverse proxy or on localhost)

@@ -1,0 +1,31 @@
+# Managed by KodoKuru
+[Unit]
+Description=KodoKuru local host monitoring and maintenance requests
+Requires=kodokuru-host.socket
+After=kodokuru-host.socket
+
+[Service]
+Type=exec
+ExecStart=/usr/local/sbin/kodokuru-host serve
+Restart=on-failure
+RestartSec=5s
+User=root
+SupplementaryGroups=systemd-journal
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

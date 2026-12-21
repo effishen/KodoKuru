@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { HostManagement } from "./HostManagement";
 import { api } from "../api";
 import type { WorkspaceSummary } from "../types";
 import { engineList, type EnginesInfo } from "./Engines";
@@ -59,6 +60,7 @@ type Report = {
     reboot: boolean;
     failed_units: number | null;
     failed_logins: number | null;
+    failed_sudo?: number | null;
     tcp_listeners: number | null;
     uptime: number | null;
   };
@@ -304,6 +306,7 @@ export function MonitoringSettings() {
               compare configuration fingerprints. They do not change the host.
             </p>
           )}
+          {data.switches.host && <HostManagement />}
           {data.switches.remote && (
             <>
               <h3>Remote machines</h3>
@@ -789,6 +792,11 @@ function DeviceCard({
             <div className="ag-row">
               Failed SSH logins · 5m <b>{r.failed_logins ?? "Unknown"}</b>
             </div>
+            {s.machine.local && (
+              <div className="ag-row">
+                Failed sudo attempts · 5m <b>{r.failed_sudo ?? "Unknown"}</b>
+              </div>
+            )}
             <div className="ag-row">
               Uptime <b>{r.uptime == null ? "Unknown" : age(r.uptime)}</b>
             </div>

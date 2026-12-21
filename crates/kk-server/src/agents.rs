@@ -27,6 +27,7 @@ pub fn routes() -> Router<AppState> {
         .route("/agents/{id}/check", post(check))
         .route("/monitoring", get(status).put(switches))
         .route("/monitoring/enrol", post(enrol))
+        .route("/monitoring/host", get(host_status).post(host_request))
         .layer(axum::extract::DefaultBodyLimit::max(32768))
 }
 
@@ -192,8 +193,16 @@ async fn check(
 }
 async fn switches(State(st): State<AppState>, _: Admin, Json(s): Json<Switches>) -> R {
     let _g = st.rt.agent_guard.lock().await;
-    if let Some(mut store) = monitor::db(&st.rt, s.host || s.remote)? {
+    let enabled = s.host;
+    let was_enabled = if let Some(mut store) = monitor::db(&st.rt, s.host || s.remote)? {
+        let old = store.switches()?.host;
         store.configure(s, &st.rt.home.machine.hostname)?;
+        old
+    } else {
+        false
+    };
+    if was_enabled && !enabled {
+        let _ = crate::host_link::exchange(kk_core::host::Request::Disable {}).await;
     }
     Ok(Json(json!({"ok":true})))
 }
@@ -310,4 +319,50 @@ pub fn start(rt: Arc<Runtime>) {
             tokio::time::sleep(Duration::from_secs(10)).await;
         }
     });
+}
+
+// Neither the HTTP interface nor an LLM can claim, approve or complete a request.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostRequest {
+    action: kk_core::host::Action,
+}
+
+async fn host_status(State(st): State<AppState>, _: Admin) -> R {
+    use kk_core::host::{Action, Reply, Request};
+    if !monitor::host_enabled(&st.rt)? {
+        return Err(err(StatusCode::FORBIDDEN, "Enable host monitoring first"));
+    }
+    let actions = Action::ALL
+        .into_iter()
+        .map(|a| json!({"key":a.key(),"label":a.label()}))
+        .collect::<Vec<_>>();
+    let status = match crate::host_link::exchange(Request::Status {}).await {
+        Ok(Reply::Status(s)) => Some(s),
+        _ => None,
+    };
+    Ok(Json(json!({"status":status,"actions":actions})))
+}
+
+async fn host_request(State(st): State<AppState>, _: Admin, Json(body): Json<HostRequest>) -> R {
+    use kk_core::host::{Reply, Request};
+    let _guard = st.rt.agent_guard.lock().await;
+    if !monitor::host_enabled(&st.rt)? {
+        return Err(err(StatusCode::FORBIDDEN, "Enable host monitoring first"));
+    }
+    match crate::host_link::exchange(Request::Request {
+        action: body.action,
+    })
+    .await
+    {
+        Ok(Reply::Status(s)) => Ok(Json(json!({"status":s}))),
+        Ok(Reply::Busy) => Err(err(
+            StatusCode::CONFLICT,
+            "Another request is waiting or running",
+        )),
+        _ => Err(err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The local host service did not confirm the request. Check status before retrying.",
+        )),
+    }
 }

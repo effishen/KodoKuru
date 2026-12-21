@@ -67,6 +67,10 @@ fn passwordless_sudo() -> bool {
 
 /// Decide whether to do a sudo step in this mode.
 fn may_sudo(mode: Mode, question: &str) -> bool {
+    // Never ask the dedicated service account for a sudo password.
+    if kk_server::host_link::is_service_account() {
+        return false;
+    }
     match mode {
         Mode::Report => false,
         Mode::Fix => true,
@@ -111,7 +115,34 @@ pub async fn doctor(home: &kk_home::Home, mode: Mode) -> Result<()> {
 
     let apt = report.missing_apt();
     if !apt.is_empty() {
-        if which("apt-get") {
+        if kk_server::host_link::is_service_account() {
+            let now = chrono::Utc::now().timestamp();
+            println!(
+                "[{now}] ACTION REQUIRED Missing packages: {}",
+                apt.join(" ")
+            );
+            if mode == Mode::Fix {
+                use kk_core::host::{Action, Reply, Request};
+                // Only the two fixed dependency groups can be requested here.
+                let action = if apt.iter().any(|p| p == "bubblewrap") {
+                    Action::Dependencies
+                } else {
+                    Action::VmDependencies
+                };
+                println!(
+                    "[{now}] REQUEST {} from the local host service",
+                    action.key()
+                );
+                match kk_server::host_link::exchange(Request::Request { action }).await {
+                    Ok(Reply::Status(s)) if s.ticket.is_some() => {
+                        println!("[{now}] WAITING FOR YOU Review the request in the host terminal. Run doctor again after installation.");
+                    }
+                    _ => {
+                        println!("[{now}] ACTION REQUIRED No request confirmed. Ask an administrator to check the host service and install missing packages.");
+                    }
+                }
+            }
+        } else if which("apt-get") {
             let cmd = format!("sudo apt-get install -y {}", apt.join(" "));
             if may_sudo(mode, &format!("Install missing packages with `{cmd}`?")) {
                 println!("Installing: {}", apt.join(" "));
