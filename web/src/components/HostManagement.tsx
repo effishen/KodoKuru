@@ -131,9 +131,9 @@ export function HostManagement() {
                 <code>{t.id}</code>
                 {t.state === "pending" && (
                   <p className="small">
-                    In the administrator console, run <code>./kodokuru.sh</code>{" "}
-                    from the trusted checkout. Choose <b>Review a request</b>{" "}
-                    and check the action and ID.
+                    In the root console, run{" "}
+                    <code>/usr/local/sbin/kodokuru-host review</code>. Check the
+                    action and ID before you approve.
                   </p>
                 )}
               </div>

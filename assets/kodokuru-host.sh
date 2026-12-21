@@ -13,7 +13,7 @@ say() { printf '[%s] %s\n' "$(date +%s)" "$*" >&2; }
 die() { say "FAILED $*"; exit 1; }
 usage() {
   say "Run ./kodokuru.sh for the menu or ./kodokuru.sh host COMMAND"
-  say "Commands: setup, install, status, review, start, stop, remove"
+  say "Commands: setup, install, status, start, stop, remove"
   say "Setup builds and installs. Install uses a trusted, prebuilt helper."
 }
 
@@ -125,11 +125,17 @@ summary() {
   fi
 }
 
+check_reply() {
+  # The helper's detailed status includes pending maintenance requests.
+  # The installer only needs to know whether the service responds.
+  "$bin" status >/dev/null 2>&1 || die "No reply from the host service. Check journalctl -u $service."
+}
+
 status() {
   summary
   if [[ -f "$units/$service" ]]; then
     systemctl show "$service" -p ActiveState -p UnitFileState -p Result
-    if systemctl is-active --quiet "$service"; then "$bin" status; fi
+    if systemctl is-active --quiet "$service"; then check_reply; fi
   fi
 }
 
@@ -146,13 +152,13 @@ start_units() {
   say "ENABLE $service with its local socket"
   systemctl enable --now "$service"
   systemctl is-active --quiet "$socket"
-  "$bin" status || die "No reply from the host service. Check journalctl -u $service."
+  check_reply
 }
 
 manage() {
   case "$1" in
     help|-h|--help) usage; return ;;
-    setup|install|start|stop|remove|review|status) ;;
+    setup|install|start|stop|remove|status) ;;
     *) usage; die "Unknown host command" ;;
   esac
   if [[ "$1" != status ]]; then
@@ -173,7 +179,7 @@ manage() {
       check_account
       if [[ "$1" == setup ]]; then build_helper; fi
       grep -aqF 'Usage: kodokuru-host actions' "$output" || die "Invalid host helper."
-      "$output" actions >/dev/null
+      "$output" actions >/dev/null 2>&1 || die "The host helper failed its startup check."
       say "INSTALL $bin and the two systemd units. Pending requests will clear."
       stop_units
       install -o root -g root -m 0755 "$output" "$bin"
@@ -183,10 +189,6 @@ manage() {
       say "COMPLETE Host service installed. Enable host monitoring in KodoKuru when ready."
       ;;
     status) status ;;
-    review)
-      systemctl is-active --quiet "$service" || die "Start the host service first."
-      "$bin" review
-      ;;
     start) start_units ;;
     stop) stop_units; say "STOP Host service and socket disabled. Pending requests cleared." ;;
     remove)
@@ -205,23 +207,22 @@ menu() {
   while true; do
     summary
     if (( EUID == 0 )); then
-      say "[1] Set up or update   [2] Status   [3] Review a request"
-      say "[4] Start at boot and now   [5] Stop and disable   [6] Remove"
-      say "[7] Install a trusted prebuilt helper   [Enter] Exit"
+      say "[1] Set up or update   [2] Status   [3] Start at boot and now"
+      say "[4] Stop and disable   [5] Remove   [6] Install a trusted prebuilt helper"
+      say "[Enter] Exit"
     else
       say "[2] Status   [Enter] Exit"
-      say "Use the root console and its own trusted checkout for setup, approval or removal."
+      say "Use the root console and its own trusted checkout to manage the service."
     fi
     read -rp "Choose an option > " choice || return 0
     case "$choice" in
       ""|q|Q) return 0 ;;
       1) cmd=setup ;;
       2) cmd=status ;;
-      3) cmd=review ;;
-      4) cmd=start ;;
-      5) cmd=stop ;;
-      6) cmd=remove ;;
-      7) cmd=install ;;
+      3) cmd=start ;;
+      4) cmd=stop ;;
+      5) cmd=remove ;;
+      6) cmd=install ;;
       *) say "Choose one of the listed options."; continue ;;
     esac
     if [[ "$cmd" != status ]] && (( EUID != 0 )); then continue; fi
