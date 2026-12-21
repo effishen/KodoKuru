@@ -1,5 +1,6 @@
 //! Read-only Linux checks. No workspace paths, environment strings, IPs,
 //! log text or file contents cross the sampling boundary.
+use crate::services::Inventory;
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -20,7 +21,10 @@ pub struct Reading {
     pub failed_logins: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed_sudo: Option<u32>,
+    // Retained for existing samples and peers without inventory negotiation.
     pub services: [Option<bool>; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory: Option<Inventory>,
     pub tcp_listeners: Option<usize>,
     // SHA-256 digests only. The receiver supplies every human-readable label.
     pub accounts: Option<String>,
@@ -29,7 +33,15 @@ pub struct Reading {
     pub packages: Option<String>,
 }
 impl Reading {
+    pub fn discovered(&self) -> Inventory {
+        self.inventory
+            .clone()
+            .unwrap_or_else(|| Inventory::legacy(self.services))
+    }
     pub fn validate(&self) -> Result<()> {
+        if let Some(inv) = &self.inventory {
+            inv.validate()?;
+        }
         ensure!(self.cpu.unwrap_or(0) <= 100, "invalid CPU reading");
         for [used, total] in [self.memory_mib, self.disk_mib].into_iter().flatten() {
             ensure!(
@@ -65,7 +77,14 @@ impl Reading {
         {
             out.push("Disk use is at least 90%")
         }
-        if self.failed_units.unwrap_or(0) > 0 {
+        if self.failed_units.unwrap_or(0) as usize
+            > self.inventory.as_ref().map_or(0, |inv| {
+                inv.units
+                    .values()
+                    .filter(|&&v| v == crate::services::State::Failed)
+                    .count()
+            })
+        {
             out.push("A system service failed")
         }
         if self.failed_logins.unwrap_or(0) >= 5 {
@@ -94,9 +113,6 @@ impl Reading {
                 if was != is {
                     out.push(message);
                 }
-            }
-            if old.services != self.services {
-                out.push("Service status changed")
             }
         }
         out
@@ -218,7 +234,7 @@ fn digest(paths: &[&str]) -> Option<String> {
     Some(hex::encode(hash.finalize()))
 }
 
-async fn query(path: &str, args: &[&str]) -> Option<String> {
+pub(super) async fn query(path: &str, args: &[&str]) -> Option<String> {
     let res = tokio::time::timeout(
         Duration::from_secs(6),
         Command::new(path)
@@ -237,18 +253,6 @@ async fn query(path: &str, args: &[&str]) -> Option<String> {
         .success()
         .then(|| String::from_utf8_lossy(&res.stdout).into_owned())
 }
-async fn service(name: &str) -> Option<bool> {
-    let s = query(
-        "/usr/bin/systemctl",
-        &["show", "-p", "LoadState", "-p", "ActiveState", name],
-    )
-    .await?;
-    if !s.lines().any(|l| l == "LoadState=loaded") {
-        return None;
-    }
-    Some(s.lines().any(|l| l == "ActiveState=active"))
-}
-
 /// Sample on the machine being observed. Every external command and argument
 /// comes from this binary. The model and remote peer cannot provide commands.
 pub async fn sample() -> Result<Reading> {
@@ -264,7 +268,7 @@ pub async fn sample() -> Result<Reading> {
             digest(&["/var/lib/dpkg/status"]),
         )
     });
-    let (failed, logins, packages, ssh, tail, web, update, _) = tokio::join!(
+    let (failed, logins, (inventory, updates), _) = tokio::join!(
         query(
             "/usr/bin/systemctl",
             &["--failed", "--no-legend", "--plain", "--no-pager"]
@@ -282,11 +286,7 @@ pub async fn sample() -> Result<Reading> {
                 "-q"
             ]
         ),
-        query("/usr/bin/apt", &["list", "--upgradable"]),
-        service("ssh.service"),
-        service("tailscaled.service"),
-        service("nginx.service"),
-        service("unattended-upgrades.service"),
+        crate::services::scan(),
         tokio::time::sleep(Duration::from_millis(300))
     );
     let cpu = first.zip(cpu()).and_then(|((a, b), (c, d))| {
@@ -304,11 +304,7 @@ pub async fn sample() -> Result<Reading> {
         uptime: fs::read_to_string("/proc/uptime")
             .ok()
             .and_then(|s| s.split('.').next()?.parse().ok()),
-        updates: packages.map(|p| {
-            p.lines()
-                .filter(|l| l.contains("[upgradable from:"))
-                .count() as u32
-        }),
+        updates,
         reboot: std::path::Path::new("/run/reboot-required").exists(),
         failed_units: failed.map(|f| f.lines().filter(|l| !l.trim().is_empty()).count() as u32),
         failed_sudo: None,
@@ -317,7 +313,8 @@ pub async fn sample() -> Result<Reading> {
                 .filter(|l| l.contains("Failed password") || l.contains("Failed publickey"))
                 .count() as u32
         }),
-        services: [ssh, tail, web, update],
+        services: inventory.legacy_values(),
+        inventory: Some(inventory),
         tcp_listeners: tcp.as_ref().map(|p| p.0),
         accounts,
         ssh: ssh_digest,

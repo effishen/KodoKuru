@@ -27,6 +27,7 @@ pub fn routes() -> Router<AppState> {
         .route("/agents/{id}/check", post(check))
         .route("/monitoring", get(status).put(switches))
         .route("/monitoring/enrol", post(enrol))
+        .route("/monitoring/services", put(choose_service))
         .route("/monitoring/host", get(host_status).post(host_request))
         .layer(axum::extract::DefaultBodyLimit::max(32768))
 }
@@ -221,6 +222,27 @@ async fn enrol(State(st): State<AppState>, _: Admin, Json(p): Json<Enrol>) -> R 
     Ok(Json(json!({"id":id})))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServiceChoice {
+    machine: String,
+    service: String,
+    watch: bool,
+}
+
+async fn choose_service(
+    State(st): State<AppState>,
+    _: Admin,
+    Json(choice): Json<ServiceChoice>,
+) -> R {
+    let _guard = st.rt.agent_guard.lock().await;
+    let mut store = monitor::db(&st.rt, false)?.context("Enable monitoring first")?;
+    store
+        .set_watch(&choice.machine, &choice.service, choice.watch)
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({"ok":true})))
+}
+
 async fn status(State(st): State<AppState>, _: Admin) -> R {
     let rt = &st.rt;
     let agents = rt.workspaces().await;
@@ -333,19 +355,43 @@ async fn host_status(State(st): State<AppState>, _: Admin) -> R {
     if !monitor::host_enabled(&st.rt)? {
         return Err(err(StatusCode::FORBIDDEN, "Enable host monitoring first"));
     }
+    let inventory = monitor::db(&st.rt, false)?
+        .context("Enable host monitoring first")?
+        .host_inventory()?;
     let actions = Action::ALL
         .into_iter()
+        .filter(|a| inventory.allows(*a))
         .map(|a| json!({"key":a.key(),"label":a.label()}))
         .collect::<Vec<_>>();
     let status = match crate::host_link::exchange(Request::Status {}).await {
         Ok(Reply::Status(s)) => Some(s),
         _ => None,
     };
-    Ok(Json(json!({"status":status,"actions":actions})))
+    let ticket_label = status
+        .as_ref()
+        .and_then(|s| s.ticket.as_ref())
+        .map(|t| t.action.label());
+    Ok(Json(
+        json!({"status":status,"actions":actions,"ticket_label":ticket_label}),
+    ))
 }
 
 async fn host_request(State(st): State<AppState>, _: Admin, Json(body): Json<HostRequest>) -> R {
     use kk_core::host::{Reply, Request};
+    if !monitor::host_enabled(&st.rt)? {
+        return Err(err(StatusCode::FORBIDDEN, "Enable host monitoring first"));
+    }
+    // Never rely on a dropdown or a stale sample to authorize a request.
+    // This reads only the local host, even when a remote machine is selected.
+    if !matches!(
+        body.action,
+        kk_core::host::Action::Dependencies | kk_core::host::Action::VmDependencies
+    ) {
+        let (current, _) = crate::services::scan().await;
+        if !current.allows(body.action) {
+            return Err(err(StatusCode::CONFLICT,"This action is unavailable on this host. Check the latest service state and available updates."));
+        }
+    }
     let _guard = st.rt.agent_guard.lock().await;
     if !monitor::host_enabled(&st.rt)? {
         return Err(err(StatusCode::FORBIDDEN, "Enable host monitoring first"));

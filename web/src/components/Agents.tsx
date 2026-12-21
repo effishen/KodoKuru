@@ -43,6 +43,8 @@ export type Standing = { plan: Plan; approved_on: string; next_run: number };
 type Device = { id: string; name: string; enabled: boolean; local: boolean };
 type Capacity = [number, number] | null;
 type Report = {
+  discovery: "complete" | "partial" | "legacy" | "waiting";
+  services: Service[];
   machine: Device;
   last: number | null;
   warnings: string[];
@@ -55,7 +57,6 @@ type Report = {
     memory_mib: Capacity;
     disk_mib: Capacity;
     net_bytes: Capacity;
-    services: (boolean | null)[];
     updates: number | null;
     reboot: boolean;
     failed_units: number | null;
@@ -95,7 +96,7 @@ const titles = {
   warning: "Review",
 };
 
-export function useMonitoring(admin: boolean) {
+export function useMonitoring(admin: boolean, interval = 15000) {
   const [data, set] = useState<Snapshot | null>(null);
   const [error, fail] = useState("");
   const seq = useRef(0);
@@ -115,7 +116,7 @@ export function useMonitoring(admin: boolean) {
   useEffect(() => {
     if (!admin) return;
     reload();
-    const tid = window.setInterval(reload, 15000);
+    const tid = window.setInterval(reload, interval);
     const onChange = () => reload();
     window.addEventListener("kk-monitor", onChange);
     return () => {
@@ -123,7 +124,7 @@ export function useMonitoring(admin: boolean) {
       window.clearInterval(tid);
       window.removeEventListener("kk-monitor", onChange);
     };
-  }, [admin, reload]);
+  }, [admin, reload, interval]);
   return { data, error, reload };
 }
 export type MonitorFeed = ReturnType<typeof useMonitoring>;
@@ -239,16 +240,129 @@ export function AgentList({
   );
 }
 
+type Service = {
+  key: string;
+  name: string;
+  known: boolean;
+  watched: boolean;
+  update: boolean;
+  alert: string | null;
+  state:
+    | "active"
+    | "disabled"
+    | "inactive"
+    | "stopped"
+    | "failed"
+    | "missing"
+    | "unknown";
+};
+
+function ServiceState({ item }: { item: Service }) {
+  const tone = item.alert ? "warning" : item.state === "active" ? "online" : "";
+  return (
+    <span className="ag-service-state">
+      {item.update && <span className="ag-update">Update available</span>}
+      <span className={"ag-tag " + tone}>
+        {item.state[0].toUpperCase() + item.state.slice(1)}
+      </span>
+    </span>
+  );
+}
+
+function ServiceList({
+  report,
+  busy,
+  change,
+}: {
+  report: Report;
+  busy: boolean;
+  change: (key: string, enabled: boolean) => void;
+}) {
+  const [filter, search] = useState("");
+  const { services, discovery, machine } = report;
+  const count = services.filter((v) => v.watched).length;
+  const display = services.filter((v) => v.known || v.watched);
+  const other = services.filter((v) => !v.known && !v.watched);
+  const matches = other.filter((v) =>
+    v.name.toLowerCase().includes(filter.trim().toLowerCase()),
+  );
+  const row = (s: Service) => (
+    <label key={s.key} className="ag-service-item">
+      <input
+        type="checkbox"
+        checked={s.watched}
+        disabled={busy}
+        aria-label={"Monitor " + s.name + " on " + machine.name}
+        onChange={() => change(s.key, !s.watched)}
+      />
+      <span>{s.name}</span>
+      <ServiceState item={s} />
+    </label>
+  );
+  return (
+    <section aria-label={"Services on " + machine.name} className="ag-services">
+      <div className="ag-row">
+        <strong>{machine.local ? "Services on this host" : "Services"}</strong>
+        {report.last != null && (
+          <span className="small muted">{count} monitored</span>
+        )}
+      </div>
+      {discovery === "waiting" ? (
+        <p className="muted small">Waiting for the first service scan…</p>
+      ) : (
+        <>
+          <p className="muted small">
+            Select services for alerts and agent reports. These choices apply to
+            this machine only.
+          </p>
+          {report.state === "stale" && (
+            <p className="ag-alarm">Report overdue. Showing the last scan.</p>
+          )}
+          {discovery === "legacy" && (
+            <p className="muted small">
+              This report contains basic service checks. Update the sender for
+              full discovery.
+            </p>
+          )}
+          {discovery === "partial" && (
+            <p className="muted small">
+              The inventory is incomplete. Unconfirmed services stay unknown.
+            </p>
+          )}
+          {display.map(row)}
+          {other.length > 0 && (
+            <details className="ag-other-services">
+              <summary>Other system services ({other.length})</summary>
+              <input
+                type="search"
+                aria-label={"Find services on " + machine.name}
+                placeholder="Find a service"
+                value={filter}
+                onChange={(e) => search(e.target.value)}
+              />
+              <div>
+                {matches.map(row)}
+                {!matches.length && (
+                  <p className="muted small">No matching services</p>
+                )}
+              </div>
+            </details>
+          )}
+          {services.length === 0 && discovery === "complete" && (
+            <p className="muted small">No services found.</p>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 export function MonitoringSettings() {
-  const [data, set] = useState<Snapshot | null>(null);
+  const { data, reload, error } = useMonitoring(true, 5000);
   const [err, fail] = useState(""),
     [busy, wait] = useState(false);
   const [name, label] = useState(""),
     [fp, fingerprint] = useState("");
-  const reload = () => api.get<Snapshot>("/monitoring").then(set);
-  useEffect(() => {
-    reload().catch((e) => fail(e.message));
-  }, []);
   async function action(f: () => Promise<unknown>) {
     wait(true);
     fail("");
@@ -262,6 +376,22 @@ export function MonitoringSettings() {
       wait(false);
     }
   }
+  const choices = (s: Report) => (
+    <ServiceList
+      key={s.machine.id}
+      report={s}
+      busy={busy}
+      change={(service, watch) =>
+        action(() =>
+          api.put("/monitoring/services", {
+            machine: s.machine.id,
+            service,
+            watch,
+          }),
+        )
+      }
+    />
+  );
   function enrol(name: string, fingerprint: string, enabled: boolean) {
     return api.post("/monitoring/enrol", { name, fingerprint, enabled });
   }
@@ -273,9 +403,9 @@ export function MonitoringSettings() {
         agent can see in Agent settings. Enabling checks does not start an AI
         conversation.
       </p>
-      {err && (
+      {(err || error) && (
         <p role="alert" className="error">
-          {err}
+          {err || error}
         </p>
       )}
       {data && (
@@ -306,6 +436,13 @@ export function MonitoringSettings() {
               compare configuration fingerprints. They do not change the host.
             </p>
           )}
+          {data.states
+            .filter((s) => s.machine.local && s.machine.enabled)
+            .map((s) => (
+              <div key={s.machine.id} className="ag-box">
+                {choices(s)}
+              </div>
+            ))}
           {data.switches.host && <HostManagement />}
           {data.switches.remote && (
             <>
@@ -318,23 +455,29 @@ export function MonitoringSettings() {
               {data.machines
                 .filter((m) => !m.local)
                 .map((m) => (
-                  <div className="ag-row ag-box" key={m.id}>
-                    <div className="ag-clip">
-                      <b>{m.name}</b>
-                      <small title={m.id}>
-                        {m.id.slice(0, 16)}… ·{" "}
-                        {m.enabled ? "Allowed" : "Disabled"}
-                      </small>
+                  <div className="ag-box" key={m.id}>
+                    <div className="ag-row">
+                      <div className="ag-clip">
+                        <b>{m.name}</b>
+                        <small title={m.id}>
+                          {m.id.slice(0, 16)}… ·{" "}
+                          {m.enabled ? "Allowed" : "Disabled"}
+                        </small>
+                      </div>
+                      <button
+                        disabled={busy}
+                        className="btn small"
+                        onClick={() =>
+                          action(() => enrol(m.name, m.id, !m.enabled))
+                        }
+                      >
+                        {m.enabled ? "Disable" : "Allow"}
+                      </button>
                     </div>
-                    <button
-                      disabled={busy}
-                      className="btn small"
-                      onClick={() =>
-                        action(() => enrol(m.name, m.id, !m.enabled))
-                      }
-                    >
-                      {m.enabled ? "Disable" : "Allow"}
-                    </button>
+                    {m.enabled &&
+                      data.states
+                        .filter((s) => s.machine.id === m.id)
+                        .map(choices)}
                   </div>
                 ))}
               <form
@@ -763,20 +906,14 @@ function DeviceCard({
           <CapacityBar name="Disk" data={r.disk_mib} />
           <details className="ag-facts">
             <summary>Services and checks</summary>
-            {["SSH", "Tailscale", "Nginx", "Ubuntu auto-updates"].map(
-              (name, i) => (
-                <div className="ag-row" key={name}>
-                  <span>{name}</span>
-                  <b>
-                    {r.services[i] == null
-                      ? "Unknown"
-                      : r.services[i]
-                        ? "Active"
-                        : "Inactive"}
-                  </b>
+            {s.services
+              .filter((v) => v.watched)
+              .map((item) => (
+                <div className="ag-row" key={item.key}>
+                  <span>{item.name}</span>
+                  <ServiceState item={item} />
                 </div>
-              ),
-            )}
+              ))}
             <div className="ag-row">
               Failed units <b>{r.failed_units ?? "Unknown"}</b>
             </div>

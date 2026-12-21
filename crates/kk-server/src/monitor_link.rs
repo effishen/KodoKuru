@@ -24,6 +24,17 @@ use tokio::{
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
+// Both sides opt in through TLS. An older peer still gets the original
+// fixed-size reading, including its four service flags.
+const INVENTORY: &[u8] = b"kodokuru-monitor/2";
+fn max_packet(inventory: bool) -> usize {
+    if inventory {
+        16 * 1024
+    } else {
+        4096
+    }
+}
+
 pub struct Identity {
     chain: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
@@ -80,12 +91,17 @@ async fn receive_one(stream: TcpStream, tls: TlsAcceptor, home: &Path, mid: &str
     );
     let requested = db.requested(&id)?;
     sock.write_u8(u8::from(requested > 0)).await?;
+    let extended = sock.get_ref().1.alpn_protocol() == Some(INVENTORY);
     let size = sock.read_u16().await? as usize;
-    ensure!(size <= 4096, "Reading too large");
+    ensure!(size <= max_packet(extended), "Reading too large");
     if size > 0 {
         let mut bytes = vec![0; size];
         sock.read_exact(&mut bytes).await?;
         let reading: Reading = serde_json::from_slice(&bytes).context("Invalid telemetry")?;
+        ensure!(
+            extended || reading.inventory.is_none(),
+            "Service inventory was not negotiated"
+        );
         db.record(&id, &reading, requested)?;
         eprintln!(
             "[{}] STORE samples for {} in {}",
@@ -118,6 +134,7 @@ pub async fn receive(
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_client_cert_verifier(verify)
         .with_single_cert(identity.chain, identity.key)?;
+    cfg.alpn_protocols = vec![INVENTORY.to_vec()];
     cfg.send_tls13_tickets = 0;
     let tls = TlsAcceptor::from(Arc::new(cfg));
     let listener = TcpListener::bind(addr).await?;
@@ -170,8 +187,13 @@ async fn send_one(tls: &TlsConnector, addr: SocketAddr, due: bool) -> Result<boo
     ensure!(request <= 1, "Invalid monitoring request");
     let send = due || request == 1;
     if send {
-        let bytes = serde_json::to_vec(&telemetry::sample().await?)?;
-        ensure!(bytes.len() <= 4096, "Reading too large");
+        let extended = sock.get_ref().1.alpn_protocol() == Some(INVENTORY);
+        let mut reading = telemetry::sample().await?;
+        if !extended {
+            reading.inventory = None;
+        }
+        let bytes = serde_json::to_vec(&reading)?;
+        ensure!(bytes.len() <= max_packet(extended), "Reading too large");
         sock.write_u16(bytes.len() as u16).await?;
         sock.write_all(&bytes).await?;
     } else {
@@ -185,10 +207,11 @@ pub async fn send(addr: SocketAddr, identity: Identity, once: bool) -> Result<()
         private(addr.ip()) && addr.port() > 0,
         "Use a private or loopback IP and port"
     );
-    let cfg = ClientConfig::builder_with_provider(kk_core::crypto::provider())
+    let mut cfg = ClientConfig::builder_with_provider(kk_core::crypto::provider())
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_root_certificates(identity.roots)
         .with_client_auth_cert(identity.chain, identity.key)?;
+    cfg.alpn_protocols = vec![INVENTORY.to_vec()];
     let tls = TlsConnector::from(Arc::new(cfg));
     let mut last = None;
     loop {

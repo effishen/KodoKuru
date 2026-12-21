@@ -3922,3 +3922,70 @@ textarea.code-edit {
 .host-ticket code {
   font-size: 0.88em;
 }
+
+.ag-row + .ag-services {
+  margin-top: 14px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.ag-services .small {
+  margin: 5px 0 10px;
+}
+.ag-services .ag-row .small {
+  margin: 0;
+}
+.ag-services label.ag-service-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  margin: 0;
+  min-height: 36px;
+  line-height: 1.4;
+  cursor: pointer;
+  border-top: 1px solid var(--border);
+  padding: 6px 0;
+}
+.ag-service-item input[type="checkbox"] {
+  margin: 0;
+  width: 15px;
+  height: 15px;
+}
+.ag-service-state {
+  display: flex;
+  gap: 4px 6px;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  max-width: 190px;
+  text-align: right;
+}
+.ag-service-state .ag-tag {
+  margin: 0;
+}
+.ag-update {
+  color: var(--warn);
+  font-size: 11px;
+}
+.ag-other-services {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.ag-other-services summary {
+  font-size: 13px;
+  cursor: pointer;
+}
+.ag-other-services input[type="search"] {
+  margin: 10px 0;
+  width: 100%;
+}
+.ag-other-services > div {
+  overflow-y: auto;
+  max-height: 240px;
+}
+@media (max-width: 520px) {
+  .ag-service-state {
+    max-width: 105px;
+  }
+}

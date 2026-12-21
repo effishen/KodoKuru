@@ -118,6 +118,10 @@ As an administrator, select **+** beside **Agents**. Give the agent a name, choo
 
 Both options in **Settings → Monitoring** start off. Turn on only the checks you want. You then choose which agents can read those machines. Routine checks run about once a minute without a model. A report is overdue after three minutes.
 
+**Services on each machine.** After the first check, review the service list in **Settings → Monitoring**. KodoKuru selects common services that it finds, such as SSH, Tailscale, Nginx, Docker and PostgreSQL. Open **Other system services** to find more. Select or clear a service to change alerts and agent reports for that machine. This does not start or stop the service.
+
+A failed service, an unexpected stop or a confirmed removal can cause an alert. A disabled service shows **Disabled**. If the scan is incomplete, a service that it could not find shows **Unknown**. Clear a removed service to stop its alerts. KodoKuru keeps your choice if you install it again.
+
 **Allow fresh checks** lets you request a new reading and approve a machine baseline. A baseline applies to all agents that follow that machine. Review unexpected changes before you replace it. Checks cannot change the machine or install updates.
 
 Select **Ask agent for a report** for an explanation. You can also enable automatic reviews of new alerts. Each agent can start one alert review every five minutes. Model runs send conversation context and any requested readings to the selected model and can incur charges. Earlier replies stay in the chat if you later remove a machine.
@@ -131,6 +135,8 @@ Use this service if you want the host to check for a missed KodoKuru heartbeat, 
 3. Setup installs missing build packages. A temporary systemd user builds the helper in its private temporary directory. Setup installs the helper, starts it and enables it at boot. Setup leaves the web app stopped on a new host.
 4. Switch to the app account with `su - kodokuru` from the root console. Use a separate checkout of the same version in this account. Run `./kodokuru.sh` and press Enter. The dedicated account defaults to loopback. For access from another machine, use a private tunnel or an explicit private address with `./kodokuru.sh start --bind PRIVATE_IP`. Protect the web administrator account with its own strong password.
 5. In **Settings → Monitoring**, enable **Allow monitoring of this host**. Select a maintenance action and request approval. In a separate root console, run `/usr/local/sbin/kodokuru-host review`. Check the action and ID. Approve, reject or press Enter to leave it pending. A request expires after ten minutes.
+
+**Tailscale is optional.** KodoKuru never installs it. The maintenance menu offers a restart only when the local service is active. It offers an upgrade only if the Tailscale package is installed and the local APT cache shows a newer version. Monitoring does not refresh the cache. Remote machines only send readings.
 
 A regular user can press **H** at startup to check host service status. The administrator menu also has **Start**, **Stop**, **Remove**, and an option to install a reviewed prebuilt helper from `target/release/kodokuru-host`. Stop disables startup at boot. Remove keeps the account, packages, app, builds and workspaces. Finish any approved action before stopping, updating or removing the service. Changing the service clears pending requests and does not interrupt an approval that is already running.
 

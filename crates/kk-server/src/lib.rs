@@ -6,6 +6,7 @@ mod agents;
 pub mod host_link;
 mod monitor;
 pub mod monitor_link;
+mod services;
 mod telemetry;
 
 mod api;

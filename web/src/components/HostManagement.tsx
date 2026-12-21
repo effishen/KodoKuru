@@ -12,6 +12,7 @@ const phases = {
   unknown: "Result unknown. Check the host before you retry.",
 };
 type Service = {
+  ticket_label?: string | null;
   actions: { key: string; label: string }[];
   status: null | {
     last_heartbeat_seconds: number | null;
@@ -120,7 +121,9 @@ export function HostManagement() {
             {t && (
               <div role="status" className="host-ticket">
                 <strong>
-                  {service.actions.find((a) => a.key === t.action)?.label}
+                  {service.ticket_label ??
+                    service.actions.find((a) => a.key === t.action)?.label ??
+                    t.action}
                 </strong>
                 <div>
                   {phases[t.state]}
@@ -138,12 +141,12 @@ export function HostManagement() {
                 )}
               </div>
             )}
-            {!active && (
+            {!active && service.actions.length > 0 && (
               <div className="host-request">
                 <label>
                   Maintenance action
                   <select
-                    value={choice}
+                    value={selected ? choice : ""}
                     onChange={(e) => {
                       choose(e.target.value);
                       fail("");

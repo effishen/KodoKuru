@@ -1,6 +1,9 @@
 //! Monitoring is opt-in per installation. All agents read the same samples,
 //! but each agent can see only its assigned machines.
-use crate::telemetry::Reading;
+use crate::{
+    services::{self, Inventory, Service},
+    telemetry::Reading,
+};
 use anyhow::{bail, ensure, Context, Result};
 use kk_agent::{Runtime, Workspace};
 use kk_core::AgentPlan;
@@ -32,6 +35,8 @@ pub struct Status {
     pub machine: Machine,
     pub last: Option<i64>,
     pub reading: Option<Reading>,
+    pub services: Vec<Service>,
+    pub discovery: &'static str,
     pub warnings: Vec<String>,
     pub alert_since: i64,
     pub state: &'static str,
@@ -64,7 +69,7 @@ impl Db {
             }
             tracing::info!("create monitoring database {}", path.display());
         }
-        let c = Connection::open_with_flags(
+        let mut c = Connection::open_with_flags(
             &path,
             OpenFlags::SQLITE_OPEN_READ_WRITE
                 | OpenFlags::SQLITE_OPEN_NO_MUTEX
@@ -84,6 +89,30 @@ impl Db {
             CREATE TABLE IF NOT EXISTS actions(id TEXT NOT NULL, ts INTEGER NOT NULL, what TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS by_machine ON actions(id,ts);
             COMMIT;")?;
+        }
+        // Upgrade the existing database in place. Only a service actually
+        // reported by the old sampler can count as previously installed.
+        let initialized: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='service_watch')",
+            [], |r| r.get(0),
+        )?;
+        if !initialized {
+            let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS service_watch(
+                 id TEXT NOT NULL, unit TEXT NOT NULL, enabled INTEGER NOT NULL,
+                 expected INTEGER NOT NULL, PRIMARY KEY(id, unit))",
+            )?;
+            let ids = tx
+                .prepare("SELECT id FROM machines")?
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for id in ids {
+                if let Some((_, last)) = Self::latest(&tx, &id)? {
+                    services::observe(&tx, &id, &last.discovered())?;
+                }
+            }
+            tx.commit()?;
         }
         Ok(Some(Self {
             conn: c,
@@ -214,6 +243,48 @@ impl Db {
         tx.commit()?;
         Ok(())
     }
+    fn latest(conn: &Connection, id: &str) -> Result<Option<(i64, Reading)>> {
+        let row = conn
+            .query_row(
+                "SELECT ts,reading FROM samples WHERE id=?1 ORDER BY ts DESC LIMIT 1",
+                [id],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        row.map(|(ts, raw)| Ok((ts, serde_json::from_str(&raw)?)))
+            .transpose()
+    }
+
+    pub fn host_inventory(&self) -> Result<Inventory> {
+        let id = local(&self.mid);
+        Ok(Self::latest(&self.conn, &id)?
+            .filter(|(ts, _)| (0..180).contains(&(now() - ts)))
+            .and_then(|(_, reading)| reading.inventory)
+            .unwrap_or_default())
+    }
+
+    pub fn set_watch(&mut self, id: &str, service: &str, watch: bool) -> Result<()> {
+        self.active(id)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let (_, reading) = Self::latest(&tx, id)?.context("Wait for the first service reading")?;
+        services::set_watch(&tx, id, &reading.discovered(), service, watch)?;
+        tx.execute(
+            "INSERT INTO actions VALUES(?1,?2,?3)",
+            params![
+                id,
+                now(),
+                format!(
+                    "{} monitoring for {}",
+                    if watch { "Enabled" } else { "Disabled" },
+                    services::label(service).unwrap_or(service)
+                )
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
     pub fn requested(&self, id: &str) -> Result<i64> {
         Ok(self
             .conn
@@ -236,14 +307,20 @@ impl Db {
             tx.query_row("SELECT baseline FROM machines WHERE id=?1", [id], |r| {
                 r.get(0)
             })?;
-        let warnings = serde_json::to_string(
-            &r.warnings(
-                base.as_deref()
-                    .map(serde_json::from_str)
-                    .transpose()?
-                    .as_ref(),
-            ),
-        )?;
+        let inventory = r.discovered();
+        services::observe(&tx, id, &inventory)?;
+        let base = base.as_deref().map(serde_json::from_str).transpose()?;
+        let mut alerts: Vec<String> = r
+            .warnings(base.as_ref())
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        alerts.extend(
+            services::list(&tx, id, &inventory)?
+                .into_iter()
+                .filter_map(|s| s.alert),
+        );
+        let warnings = serde_json::to_string(&alerts)?;
         let prior = tx
             .query_row(
                 "SELECT ts,warnings,since FROM samples WHERE id=?1 ORDER BY ts DESC LIMIT 1",
@@ -305,14 +382,35 @@ impl Db {
                     })?;
             let last=self.conn.query_row("SELECT ts,reading,warnings,since FROM samples WHERE id=?1 ORDER BY ts DESC LIMIT 1",[id],|r|
                 Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?))).optional()?;
-            let (ts, reading, mut warnings, mut since) = match last {
+            let (ts, mut reading, mut warnings, mut since) = match last {
                 Some((ts, data, w, a)) => (
                     Some(ts),
-                    Some(serde_json::from_str(&data)?),
+                    Some(serde_json::from_str::<Reading>(&data)?),
                     serde_json::from_str::<Vec<String>>(&w)?,
                     a,
                 ),
                 None => (None, None, vec![], 0),
+            };
+            let (services, discovery) = if let Some(r) = &mut reading {
+                let mode = match &r.inventory {
+                    Some(v) if v.complete => "complete",
+                    Some(_) => "partial",
+                    None => "legacy",
+                };
+                let services = services::list(&self.conn, id, &r.discovered())?;
+                // Only expose the normalized view. Apply current preferences
+                // to live alerts without rewriting the historical samples.
+                r.inventory = None;
+                warnings.retain(|w| !w.starts_with("Service "));
+                warnings.extend(services.iter().filter_map(|s| s.alert.clone()));
+                if warnings.is_empty() {
+                    since = 0;
+                } else if since == 0 {
+                    since = ts.unwrap_or_default();
+                }
+                (services, mode)
+            } else {
+                (Vec::new(), "waiting")
             };
             let deadline = ts.unwrap_or(initial) + 180;
             let state = if !machine.enabled {
@@ -337,7 +435,13 @@ impl Db {
                 )?;
                 let mut rows = q.query([id])?;
                 while let Some(row) = rows.next()? {
-                    let r: Reading = serde_json::from_str(&row.get::<_, String>(1)?)?;
+                    // Avoid allocating a full service list for each chart point.
+                    #[derive(Deserialize)]
+                    struct Point {
+                        cpu: Option<u8>,
+                        memory_mib: Option<[u64; 2]>,
+                    }
+                    let r: Point = serde_json::from_str(&row.get::<_, String>(1)?)?;
                     let w: Vec<String> = serde_json::from_str(&row.get::<_, String>(2)?)?;
                     history.push(json!({"at":row.get::<_,i64>(0)?,"cpu":r.cpu,"memory":r.memory_mib,"warnings":w}));
                 }
@@ -355,6 +459,8 @@ impl Db {
             let baseline = self.baseline(id)?.map(|(_, ts)| ts);
             states.push(Status {
                 machine,
+                services,
+                discovery,
                 last: ts,
                 reading,
                 warnings,
@@ -392,15 +498,15 @@ pub fn model_view(w: &Workspace) -> Result<Value> {
             for f in ["accounts", "ssh", "ports", "packages"] {
                 fields.remove(f);
             }
+            let watched: Vec<_> = s.services.iter().filter(|v| v.watched).collect();
+            fields.insert("services".into(), json!(watched));
         }
         out.push(
             json!({"machine":s.machine.name,"state":s.state,"observed_at":s.last,
             "baseline":s.baseline,"alerts":s.warnings,"readings":r}),
         );
     }
-    Ok(
-        json!({"machines":out,"service_order":["SSH","Tailscale","Nginx","Ubuntu unattended upgrades"]}),
-    )
+    Ok(json!({"machines":out}))
 }
 
 pub fn host_enabled(rt: &Runtime) -> Result<bool> {
@@ -436,6 +542,12 @@ pub async fn collect(rt: &Runtime) -> Result<()> {
         return Ok(());
     }
     let mut reading = crate::telemetry::sample().await?;
+    // The sampler here runs inside the local application. A remote
+    // sender alone is not proof that the KodoKuru server is running.
+    if let Some(inv) = reading.inventory.as_mut() {
+        inv.units
+            .insert("kodokuru".to_owned(), services::State::Active);
+    }
     if let Ok(kk_core::host::Reply::Counts(c)) =
         crate::host_link::exchange(kk_core::host::Request::Counts {}).await
     {
