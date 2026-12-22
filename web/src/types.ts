@@ -375,6 +375,7 @@ export interface WorkspaceSettings {
 
 export interface WorkspaceDetail {
   manifest: {
+    standing?: import("./components/Agents").Standing | null;
     id: string;
     name: string;
     template: string;
@@ -409,6 +410,8 @@ export interface WorkspaceStatus {
 }
 
 export interface WorkspaceSummary {
+  standing?: import("./components/Agents").Standing | null;
+  agent_engine?: string;
   id: string;
   name: string;
   template: string;

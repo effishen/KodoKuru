@@ -125,7 +125,7 @@ pub async fn setup(
 /// Give workspaces with no owner to `admin` (after setup or migration).
 async fn adopt_unowned(st: &AppState, admin: &str) {
     for w in st.rt.workspaces().await {
-        if w.owner().is_empty() {
+        if w.owner().is_empty() && !w.is_standing() {
             let _ = w.update_manifest(|m| m.owner = admin.to_string());
         }
     }
@@ -398,6 +398,12 @@ pub async fn set_owner(
     Json(r): Json<OwnerReq>,
 ) -> R {
     let w = ws(&st, &a, &id).await?;
+    if w.is_standing() {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Agents are for administrators only",
+        ));
+    }
     if st.rt.user(&r.owner).is_none() {
         return Err(err(StatusCode::BAD_REQUEST, "no such user"));
     }
@@ -1176,6 +1182,8 @@ pub async fn list_workspaces(State(st): State<AppState>, a: Authed) -> R {
             "id": w.id(),
             "name": w.name(),
             "template": w.manifest().template,
+            "standing": w.manifest().standing,
+            "agent_engine": w.is_standing().then(|| w.settings().default_engine),
             "created_at": w.created_at(),
             "agents": agents.len(),
             "running": running,
@@ -1244,10 +1252,7 @@ async fn build_refs(
         if !w.may_read(&other) {
             return Err(err(
                 StatusCode::FORBIDDEN,
-                format!(
-                    "this workspace may not read \"{}\" (it has another owner)",
-                    other.name()
-                ),
+                format!("this workspace may not read \"{}\"", other.name()),
             ));
         }
         let name = if r.name.trim().is_empty() {
@@ -1387,6 +1392,12 @@ pub async fn put_settings(
             check_engine_for(&a, &cfg)?;
         }
     }
+    if w.is_standing() && (!s.vm_only || s.default_engine != w.settings().default_engine) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Change the model in Agent settings. Agents run commands only in VMs.",
+        ));
+    }
     w.update_manifest(|m| m.settings = s)?;
     Ok(Json(json!({"settings": w.settings()})))
 }
@@ -1516,6 +1527,7 @@ pub async fn delete_workspace(
     Path(id): Path<String>,
     Query(q): Query<DeleteWsQ>,
 ) -> R {
+    let _g = st.rt.agent_guard.lock().await;
     let w = ws(&st, &a, &id).await?;
     if q.confirm.trim() != w.name().trim() {
         return Err(err(

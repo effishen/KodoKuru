@@ -1,0 +1,10 @@
+# Managed by KodoKuru
+[Unit]
+Description=KodoKuru local host socket
+
+[Socket]
+ListenStream=/run/kodokuru-host.sock
+SocketUser=root
+SocketGroup=kodokuru
+SocketMode=0660
+RemoveOnStop=yes

@@ -2,6 +2,13 @@
 //! embedded web UI.
 
 pub mod activity;
+mod agents;
+pub mod host_link;
+mod monitor;
+pub mod monitor_link;
+mod services;
+mod telemetry;
+
 mod api;
 pub mod auth;
 pub mod export;
@@ -44,7 +51,9 @@ pub struct ServeOpts {
 
 pub fn router(state: AppState) -> Router {
     use api::*;
+    let _ = state.rt.monitor_read.set(monitor::model_view);
     let api = Router::new()
+        .merge(agents::routes())
         .route("/state", get(get_state))
         .route("/me/ui", get(get_ui_prefs).put(put_ui_prefs))
         .route("/setup", post(setup))
@@ -305,6 +314,7 @@ pub async fn serve(rt: Arc<Runtime>, opts: ServeOpts) -> Result<()> {
     };
     activity::spawn_writer(rt.clone(), state.evals.clone());
     let app = router(state).into_make_service();
+    agents::start(rt.clone());
     let handle = axum_server::Handle::new();
     let h2 = handle.clone();
     let rt2 = rt.clone();

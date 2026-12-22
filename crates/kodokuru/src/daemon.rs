@@ -272,7 +272,15 @@ fn run_server(home: kk_home::Home, o: StartOpts) -> Result<()> {
     rotate_log(&home.logs_dir().join("kodokuru.log"));
     let _guard = init_logging(&home, o.foreground && !o.detached_child);
     let tls = home.settings.tls && !o.no_tls;
-    let bind = o.bind.clone().unwrap_or_else(|| home.settings.bind.clone());
+    let bind = o.bind.clone().unwrap_or_else(|| {
+        if matches!(home.settings.bind.as_str(), "0.0.0.0" | "::" | "[::]")
+            && kk_server::host_link::is_service_account()
+        {
+            "127.0.0.1".to_owned()
+        } else {
+            home.settings.bind.clone()
+        }
+    });
     let port = o.port.unwrap_or_else(|| home.port());
     let addr: SocketAddr = format!("{bind}:{port}")
         .parse()

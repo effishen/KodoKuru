@@ -139,7 +139,8 @@ function toolSummary(c: ToolCall): string {
       return a.query ?? "";
     default: {
       const first = Object.values(a).find((v) => typeof v === "string") as
-        string | undefined;
+        | string
+        | undefined;
       return first ? first.slice(0, 80) : "";
     }
   }
@@ -1572,7 +1573,9 @@ function ComposerBar({
   // The agent's engine: its own, else the workspace's, else the default.
   const chat = engineList(info).filter((e) => (e.kind ?? "chat") === "chat");
   const main = ws.agents.find((a) => a.agent.kind === "main");
-  const fixed = main?.agent.engine;
+  const fixed =
+    main?.agent.engine ||
+    (ws.manifest.standing ? settings.default_engine : undefined);
   const globalDefault = defaultChat(info);
   const engineId = fixed || settings.default_engine || globalDefault;
   const engine = chat.find((e) => e.id === engineId);
@@ -1582,6 +1585,7 @@ function ComposerBar({
   const thinking = settings.thinking ?? "";
   const level = THINKING.find((l) => l.id === thinking);
   const own = engine?.reasoning_effort;
+  const monitoring = ws.manifest.standing?.plan.duty === "monitoring";
   const plan = settings.approval_mode === "plan_first";
   const open =
     (which: "engine" | "thinking" | "mode") => (e: React.MouseEvent) =>
@@ -1638,14 +1642,16 @@ function ComposerBar({
 
   return (
     <div className="composer-bar">
-      <button
-        className="bar-btn icon"
-        title="Attach files (or drop them anywhere on the chat, or paste)"
-        aria-label="Attach files"
-        onClick={onAttach}
-      >
-        <Plus size={17} />
-      </button>
+      {!monitoring && (
+        <button
+          className="bar-btn icon"
+          title="Attach files (or drop them anywhere on the chat, or paste)"
+          aria-label="Attach files"
+          onClick={onAttach}
+        >
+          <Plus size={17} />
+        </button>
+      )}
       {err && <span className="bar-err">{err}</span>}
       <div className="bar-right">
         <button
@@ -1685,15 +1691,17 @@ function ComposerBar({
           </span>
           <Chevron open size={12} />
         </button>
-        <button
-          className={`bar-btn ${plan ? "set" : ""}`}
-          title="Way of working"
-          aria-haspopup="menu"
-          onClick={open("mode")}
-        >
-          <span className="bar-label">{plan ? "Plan first" : "Auto"}</span>
-          <Chevron open size={12} />
-        </button>
+        {!monitoring && (
+          <button
+            className={`bar-btn ${plan ? "set" : ""}`}
+            title="Way of working"
+            aria-haspopup="menu"
+            onClick={open("mode")}
+          >
+            <span className="bar-label">{plan ? "Plan first" : "Auto"}</span>
+            <Chevron open size={12} />
+          </button>
+        )}
       </div>
       {menu && (
         <ContextMenu at={menu.at} items={items} onClose={() => setMenu(null)} />
@@ -1704,12 +1712,14 @@ function ComposerBar({
 
 export function Chat({
   ws,
+  suspended,
   events,
   streams,
   showInternal,
   phases,
 }: {
   ws: WorkspaceDetail;
+  suspended?: boolean;
   events: KEvent[];
   streams: Record<string, Stream>;
   showInternal: boolean;
@@ -1742,11 +1752,18 @@ export function Chat({
 
   if (!main) return null;
   const wsId = ws.manifest.id;
+  const monitoring = ws.manifest.standing?.plan.duty === "monitoring";
   const uploading = attachments.some((a) => a.state === "uploading");
   const ready = attachments.filter((a) => a.state === "done");
   // Dropped or pasted files go to the workspace's attachments (the agent can
   // read them, not change them); a name already taken gets " (2)" etc.
   const attach = async (items: UploadItem[]) => {
+    if (monitoring) {
+      setErr(
+        "This agent reads machine reports. Use a project workspace for files.",
+      );
+      return;
+    }
     setErr(null);
     const set = (p: UploadProgress) =>
       setAttachments((a) => [...a.filter((x) => x.path !== p.path), p]);
@@ -1777,7 +1794,7 @@ export function Chat({
         .catch(() => {});
   };
   const send = async () => {
-    if ((!text.trim() && !ready.length) || uploading) return;
+    if (suspended || (!text.trim() && !ready.length) || uploading) return;
     setSending(true);
     setErr(null);
     const files = ready
@@ -1844,12 +1861,25 @@ export function Chat({
         <div className="chat-inner">
           {empty && (
             <div className="welcome">
-              <h2>What should {ws.manifest.name} work on?</h2>
-              <p className="muted">
-                {main.agent.name} plans the work and loads the skills that it
-                needs. It uses helpers for independent checks and for work in
-                parallel. You see all that it does.
-              </p>
+              {ws.manifest.standing ? (
+                <>
+                  <h2>{ws.manifest.name}</h2>
+                  <p className="muted">
+                    {monitoring
+                      ? "Ask about your machines, review an alert or request a report. This agent can explain the readings and suggest actions."
+                      : ws.manifest.standing.plan.instructions}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <h2>What should {ws.manifest.name} work on?</h2>
+                  <p className="muted">
+                    {main.agent.name} plans the work and loads the skills that
+                    it needs. It uses helpers for independent checks and for
+                    work in parallel. You see all that it does.
+                  </p>
+                </>
+              )}
             </div>
           )}
           <Timeline agentId={main.agent.id} ctx={ctx} />
@@ -1936,7 +1966,14 @@ export function Chat({
             }}
             value={text}
             rows={1}
-            placeholder={`Message ${main.agent.name}…`}
+            disabled={suspended}
+            placeholder={
+              suspended
+                ? "Review Agent settings to resume"
+                : monitoring
+                  ? "Ask about these machines…"
+                  : `Message ${main.agent.name}…`
+            }
             onChange={(e) => {
               setText(e.target.value);
               e.target.style.height = "auto";
@@ -1965,7 +2002,12 @@ export function Chat({
               title={
                 uploading ? "Waiting for uploads to finish" : "Send (Enter)"
               }
-              disabled={(!text.trim() && !ready.length) || sending || uploading}
+              disabled={
+                suspended ||
+                (!text.trim() && !ready.length) ||
+                sending ||
+                uploading
+              }
               onClick={send}
             >
               <Send size={16} />

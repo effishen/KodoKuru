@@ -2,7 +2,7 @@
 
 KodoKuru is a local LLM harness. It is written in Rust. You talk to **one agent in each workspace**. The agent loads skills when a task needs them. It can give a self-contained job to a helper with a new, empty context. An independent reviewer can check its work before it tells you that the work is done. A web UI shows the conversation, the tool calls, the helper transcripts and the checklist. The UI is similar to the Claude interface.
 
-Each **workspace** is an isolated folder that you can move to a different machine. It has its own agent, skills, files, VM environments and history. You can use a workspace for software projects, reverse engineering, a game that an LLM runs, or other work. A template sets the skills, the verification mode and the environments.
+Each **workspace** is an isolated folder that you can move to a different machine. It has its own agent, skills, files, VM environments and history. You can use a workspace for software projects, reverse engineering, research or other work. A template sets the skills, the verification mode and the environments.
 
 - **It works like a careful engineer.** The agent makes a plan as a checklist. It does one step at a time and uses tools to verify each step. KodoKuru checks the final reply before the work counts as done. The check is a self-check or an independent reviewer. The reviewer did not see how the agent did the work, and it can use a different model. Only a pass from a reviewer shows as *Verified*. If a review fails, is not clear or is not possible, the UI tells you.
 - **It uses your model as you configure it.** KodoKuru sends the temperature, the reasoning settings and extra parameters to the server with no change. KodoKuru reads the context limit and the output limit from the server, if the server gives them. The UI shows these limits, and you can change them. If the output limit cuts a reply, KodoKuru does not accept the reply as done. It does not run the unfinished tool calls in that reply. Slow prompt processing has its own timeout.
@@ -24,17 +24,20 @@ Each **workspace** is an isolated folder that you can move to a different machin
 - **It has a file explorer.** Each workspace has a file explorer. You can upload files and folders (also with drag and drop), download them (folders as .zip), and edit, rename, move and delete them. To give files to the agent, drop or paste them into the chat box.
 - **It has users and roles.** Admins see and manage all things, which include the workspaces and chats of all users. Members see only their own workspaces. They can use only the engines that an admin shares with them. Their workspaces run commands only in their own VMs. The password of an admin unlocks KodoKuru and decrypts your secrets, as in Proton. A recovery key is also available. The password of a member cannot decrypt anything.
 - **It uses post-quantum cryptography where possible.** The web UI and all outbound HTTPS use TLS 1.3 with the hybrid ML-KEM key exchange (X25519MLKEM768). The vault uses 256-bit symmetric keys. A release update must have an Ed25519 signature and an ML-DSA-65 signature. Settings → Security shows what your connection uses. KodoKuru does not encrypt the workspace data. Put the home folder on an encrypted disk (see [the assessment](docs/DESIGN.md#at-rest-protection-assessment)).
-- **You can move it.** All data, which includes the VM disks, is in the home folder. Stop KodoKuru (this shuts down the VMs). Then copy the folder to a different Ubuntu machine.
+- **Agents** keep their own instructions, model, schedule and conversation. Use System Monitoring to check this machine or remote Linux machines. You can leave monitoring off.
+- **You can move it.** Copy the [data home](#where-kodokuru-keeps-data) to take the workspaces, agents, monitoring history and VM disks with you.
 
 ## Quick start (Linux)
+
+Use a regular account. In an interactive terminal, press Enter to continue or **H** to check host management. If you have only a root console, see [Optional host service on Ubuntu](#optional-host-service-on-ubuntu). Root opens the administrator menu.
 
 ```sh
 git clone https://github.com/effishen/KodoKuru.git
 cd KodoKuru
-./kodokuru.sh            # same as ./kodokuru.sh start
+./kodokuru.sh            # press Enter to start KodoKuru
 ```
 
-`kodokuru.sh` is the only command that you run, the first time and each time after. If KodoKuru does not run yet, the script prepares all things and starts KodoKuru. Before it starts the `kodokuru` binary, it does these steps:
+On a regular user account, the launcher prepares the application before starting it.
 
 1. It looks for an update (`git fetch`). If an update is available, it shows the new commits and asks **Update now? [y/N]**. It does not update if you do not ask for it. If there is no terminal for the question, or if you answer no, it starts the version that you have. It then tells you to run `./kodokuru.sh --update`.
 2. It installs the system packages that are missing, with `sudo apt-get`: build tools, git, curl, bubblewrap (the sandbox for Claude engines), QEMU, `qemu-utils`, ssh and the SFTP server for VMs.
@@ -43,6 +46,8 @@ cd KodoKuru
 5. If the source code changed, it builds the web UI and the binary again. The first build takes some minutes. Later starts take approximately one second.
 
 The binary then installs Lima into the cache, does the prerequisite check, and starts in the background.
+
+**During package setup**, the terminal shows the package list refresh, downloads and installation. If APT is quiet for 10 seconds, the launcher shows how long the step has run. Enter your password only at the sudo prompt. The launcher prints the log path. The default is `~/.cache/kodokuru/apt-install.log`.
 
 **If KodoKuru already runs**, `./kodokuru.sh` first tells you:
 - what is in progress: the agents that work, and their engines; the items that wait for your approval, for an engine or for your login; and if an eval run, the VM check or a Claude Code installation is in progress;
@@ -62,7 +67,7 @@ The default answer to the two questions is no. If you answer no to the two quest
 
 Before a restart, the script shows the work that the restart stops. KodoKuru then starts again on the same address. When you log in again, the agents continue from where they stopped. `./kodokuru.sh status` shows the same report without the hints.
 
-The script sends all other arguments to `kodokuru` with no change. Thus `./kodokuru.sh stop`, `./kodokuru.sh logs -f` and `./kodokuru.sh start --foreground --port 8443` all work. The script itself also uses two options: `--no-update` (no git pull and no release check) and `--no-doctor` (no package installation and no prerequisite check). To put the script on your PATH, use `ln -s "$PWD/kodokuru.sh" ~/.local/bin/kodokuru`.
+The launcher handles the `host` menu and commands. It sends the remaining arguments to `kodokuru`. Thus `./kodokuru.sh stop`, `./kodokuru.sh logs -f` and `./kodokuru.sh start --foreground --port 8443` all work. The script itself also uses two options: `--no-update` (no git pull and no release check) and `--no-doctor` (no package installation and no prerequisite check). To put the script on your PATH, use `ln -s "$PWD/kodokuru.sh" ~/.local/bin/kodokuru`.
 
 `start` shows the address (HTTPS with a self-signed certificate, port 7443). The first time, it also shows a **setup code**. Open the address, enter the code and make the first admin account. Keep the recovery key that KodoKuru shows. The next page checks that VMs can run on this machine. It starts a small temporary VM. The first time, this downloads Ubuntu (approximately 600 MB). If the VM cannot start, the page tells you what to repair.
 
@@ -103,13 +108,72 @@ Make a workspace from a template and start to talk to its agent.
 
 Global options: `--home DIR` (default `$KODOKURU_HOME` or `~/.local/share/kodokuru`) and `--cache DIR` (default `~/.cache/kodokuru`).
 
+## Agents
+
+As an administrator, select **+** beside **Agents**. Give the agent a name, choose a chat model and set its instructions. Open the agent from the sidebar. You can rename or pause it in **Agent settings**. A pause stops agent runs. Machine checks have separate switches.
+
+- **General**, **Research**, **Automation** and **Integration** start with different instructions and use your configured tools. You can change the instructions.
+- **System Monitoring** adds a machine panel with readings, alerts and history. You can create an agent without assigning a machine. Later, select any combination of the host and remote machines. Several agents can follow the same machine.
+- Set the interval to `0` for manual runs or use 5 to 43,200 minutes. The server must be running and unlocked for automatic model calls. After downtime, the agent runs once for missed intervals.
+
+### Monitoring
+
+Both options in **Settings → Monitoring** start off. Turn on only the checks you want. You then choose which agents can read those machines. Routine checks run about once a minute without a model. A report is overdue after three minutes.
+
+**Services on each machine.** After the first check, review the service list in **Settings → Monitoring**. KodoKuru selects common services that it finds, such as SSH, Tailscale, Nginx, Docker and PostgreSQL. Open **Other system services** to find more. Select or clear a service to change alerts and agent reports for that machine. This does not start or stop the service.
+
+A failed service, an unexpected stop or a confirmed removal can cause an alert. A disabled service shows **Disabled**. If the scan is incomplete, a service that it could not find shows **Unknown**. Clear a removed service to stop its alerts. KodoKuru keeps your choice if you install it again.
+
+**Allow fresh checks** lets you request a new reading and approve a machine baseline. A baseline applies to all agents that follow that machine. Review unexpected changes before you replace it. Checks cannot change the machine or install updates.
+
+Select **Ask agent for a report** for an explanation. You can also enable automatic reviews of new alerts. Each agent can start one alert review every five minutes. Model runs send conversation context and any requested readings to the selected model and can incur charges. Earlier replies stay in the chat if you later remove a machine.
+
+### Optional host service on Ubuntu
+
+Use this service if you want the host to check for a missed KodoKuru heartbeat, count SSH and sudo failures, or accept maintenance requests. It opens a local Unix socket. It needs no public port. Basic monitoring works without the service.
+
+1. In the **root console**, open a reviewed, root-owned checkout that only the administrator can change. Never run a script from the app account’s checkout as root. Run `./kodokuru.sh` and choose **Set up or update**. Check the description and confirm. Enter cancels the confirmation.
+2. Setup creates the `kodokuru` user and its home if absent. The account has a locked password. Keep it out of sudo and do not add SSH keys. Setup checks the password and groups on an existing account. Review custom access rules separately.
+3. Setup installs missing build packages. A temporary systemd user builds the helper in its private temporary directory. Setup installs the helper, starts it and enables it at boot. Setup leaves the web app stopped on a new host.
+4. Switch to the app account with `su - kodokuru` from the root console. Use a separate checkout of the same version in this account. Run `./kodokuru.sh` and press Enter. The dedicated account defaults to loopback. For access from another machine, use a private tunnel or an explicit private address with `./kodokuru.sh start --bind PRIVATE_IP`. Protect the web administrator account with its own strong password.
+5. In **Settings → Monitoring**, enable **Allow monitoring of this host**. Select a maintenance action and request approval. In a separate root console, run `/usr/local/sbin/kodokuru-host review`. Check the action and ID. Approve, reject or press Enter to leave it pending. A request expires after ten minutes.
+
+**Tailscale is optional.** KodoKuru never installs it. The maintenance menu offers a restart only when the local service is active. It offers an upgrade only if the Tailscale package is installed and the local APT cache shows a newer version. Monitoring does not refresh the cache. Remote machines only send readings.
+
+A regular user can press **H** at startup to check host service status. The administrator menu also has **Start**, **Stop**, **Remove**, and an option to install a reviewed prebuilt helper from `target/release/kodokuru-host`. Stop disables startup at boot. Remove keeps the account, packages, app, builds and workspaces. Finish any approved action before stopping, updating or removing the service. Changing the service clears pending requests and does not interrupt an approval that is already running.
+
+The same service commands are available as `./kodokuru.sh host` followed by `setup`, `install` (prebuilt), `status`, `start`, `stop` or `remove`. These explicit commands skip the menu. The launcher cannot approve maintenance requests.
+
+**Moving to another machine.** The data home contains the monitoring history. The host service belongs to the OS. Run setup on the new host and enable the checks there. The helper and its two units are outside the data home. [See the service paths and limits](docs/DESIGN.md#host-service).
+
+### Remote machines
+
+Use a private network. The remote machine connects to a separate receiver. You do not need an SSH login or an open web UI on the remote machine. Enabling remote monitoring alone opens no port.
+
+1. Prepare a trusted CA certificate and a separate certificate and private key for each endpoint. Use PEM files. The receiver needs a server certificate with its private IP in the subject alternative name. Each sender needs a client certificate. Keep each private key on its own machine.
+2. Enable remote monitoring and add the machine name and the SHA-256 fingerprint of its client certificate. On the sender, use `openssl x509 -in sender.pem -noout -fingerprint -sha256` and copy the value after `=`.
+3. On the KodoKuru machine, use the same data home as the server. Substitute your private IP and file paths. Allow only the senders through your firewall.
+
+   ```sh
+   kodokuru monitor --listen 10.0.0.2:9443 --ca ca.pem --cert receiver.pem --key receiver.key
+   ```
+
+4. On each remote Linux machine, run the sender as an unprivileged user. Add `--once` for a single report.
+
+   ```sh
+   kodokuru monitor --send 10.0.0.2:9443 --ca ca.pem --cert sender.pem --key sender.key
+   ```
+
+Keep both processes running for continuous checks. Disabling a machine blocks its reports. Turning off remote monitoring stops the receiver. Start it again if you turn the option back on. A compromised machine can send false readings. [See what the checks cover](docs/DESIGN.md#agents-and-monitoring).
+
 ## Where KodoKuru keeps data
 
 - **App:** the `kodokuru` binary. It contains the web UI and the built-in skills, templates and evals. You can replace it at any time.
 - **Home:** the settings, the engines, the encrypted vault, the skill library, the evals and the workspaces. Each workspace folder contains its files, its read-only `inputs/` (Attachments in the UI), its history and the disks of its VMs. To move KodoKuru to a different machine, do these steps:
-  1. Run `kodokuru stop`. This shuts down the VMs cleanly.
-  2. Copy the home folder to the new machine.
-  3. Start KodoKuru on the new machine.
+  1. Stop the optional `monitor --listen` process. Run `kodokuru stop` to shut down KodoKuru and its VMs.
+  2. Copy the entire data home, including hidden files, permissions and symbolic links. The default is `~/.local/share/kodokuru`. The source checkout and the cache are separate.
+  3. Use a compatible KodoKuru installation and VM host on the new machine. Set up any OS services and certificates kept outside the home. Start KodoKuru with the copied home.
+  4. For a new machine ID, enable the monitoring options you need. Review the assigned machines and save each agent in **Agent settings**. The previous host keeps its own history. Check the receiver address and certificate before you restart it.
 - **Cache:** the managed Lima, the Ubuntu base images and other downloads. You can safely delete it. KodoKuru fills it again when necessary.
 
 ## VMs on Proxmox

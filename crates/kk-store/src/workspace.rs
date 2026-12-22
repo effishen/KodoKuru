@@ -19,6 +19,10 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::db::Store;
 
+// An older app must skip an agent instead of opening it as an ordinary
+// workspace without its access checks. The database layout stays unchanged.
+const AGENT_MANIFEST_VERSION: u32 = 3;
+
 pub struct WorkspaceDir {
     pub root: PathBuf,
     pub manifest: WorkspaceManifest,
@@ -44,11 +48,36 @@ impl WorkspaceDir {
         template: &Template,
         skills: &[Skill],
     ) -> Result<WorkspaceDir> {
-        let mut slug = slugify(name);
+        Self::create_with_agent(parent, name, template, skills, None)
+    }
+
+    pub fn create_with_agent(
+        parent: &Path,
+        name: &str,
+        template: &Template,
+        skills: &[Skill],
+        standing: Option<StandingAgent>,
+    ) -> Result<WorkspaceDir> {
+        std::fs::create_dir_all(parent)?;
+        let monitoring = standing
+            .as_ref()
+            .is_some_and(|a| a.plan.duty == Duty::Monitoring);
+        let base = if monitoring {
+            "infrastructure".to_owned()
+        } else {
+            slugify(name)
+        };
+        let mut slug = base.clone();
         let mut root = parent.join(&slug);
         let mut n = 2;
-        while root.exists() {
-            slug = format!("{}-{n}", slugify(name));
+        // Reserve the name before writing files. Concurrent requests must never share a root.
+        loop {
+            match std::fs::create_dir(&root) {
+                Ok(()) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.into()),
+            }
+            slug = format!("{base}-{n}");
             root = parent.join(&slug);
             n += 1;
         }
@@ -63,10 +92,15 @@ impl WorkspaceDir {
             std::fs::create_dir_all(root.join(d))?;
         }
         let manifest = WorkspaceManifest {
+            schema_version: if standing.is_some() {
+                AGENT_MANIFEST_VERSION
+            } else {
+                WORKSPACE_SCHEMA_VERSION
+            },
+            standing,
             id: uuid::Uuid::new_v4().to_string(),
             name: name.trim().to_string(),
             template: template.id.clone(),
-            schema_version: WORKSPACE_SCHEMA_VERSION,
             created_at: now(),
             agent_name: template.agent_name.clone(),
             preload: template.preload.clone(),
@@ -101,7 +135,11 @@ impl WorkspaceDir {
             )
         })?;
         let manifest: WorkspaceManifest = fsutil::read_toml(&root.join("workspace.toml"))?;
-        if manifest.schema_version > WORKSPACE_SCHEMA_VERSION {
+        if manifest.standing.is_some() {
+            if manifest.schema_version != AGENT_MANIFEST_VERSION {
+                bail!("Unsupported agent manifest version for {}", manifest.name);
+            }
+        } else if manifest.schema_version > WORKSPACE_SCHEMA_VERSION {
             bail!(
                 "workspace {} was written by a newer KodoKuru",
                 manifest.name

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, live } from "../api";
+import { MonitoringSettings } from "./Agents";
 import { VmCheck } from "./VmCheck";
 import { Close, Download } from "./Icons";
 import { confirmDialog } from "./Dialog";
@@ -26,6 +27,7 @@ import type {
 } from "../types";
 
 type Tab =
+  | "monitoring"
   | "users"
   | "engines"
   | "secrets"
@@ -55,6 +57,7 @@ export function Settings({
   const tabs: Tab[] = isAdmin
     ? [
         "engines",
+        "monitoring",
         "secrets",
         "skills",
         "prompts",
@@ -93,6 +96,7 @@ export function Settings({
       </div>
       <div className="settings-body">
         {tab === "engines" && <Engines health={health} />}
+        {isAdmin && tab === "monitoring" && <MonitoringSettings />}
         {tab === "secrets" && <Secrets />}
         {tab === "prompts" && <Prompts />}
         {tab === "skills" && <Skills />}
@@ -108,6 +112,7 @@ export function Settings({
 
 const TAB_LABELS: Record<Tab, string> = {
   engines: "Engines",
+  monitoring: "Monitoring",
   secrets: "Secrets",
   skills: "Skills",
   prompts: "Working styles",
@@ -194,9 +199,7 @@ function Export({ isAdmin, only }: { isAdmin: boolean; only?: string }) {
   const [chosen, setChosen] = useState<Set<string>>(
     new Set(only ? [only] : []),
   );
-  const [inc, setInc] = useState<Set<string>>(
-    new Set(PRESETS.diagnostics),
-  );
+  const [inc, setInc] = useState<Set<string>>(new Set(PRESETS.diagnostics));
   useEffect(() => {
     api
       .get<{ workspaces: { id: string; name: string }[] }>("/workspaces")
@@ -631,8 +634,7 @@ function reportStats(rep: EvalReport) {
 
 const NEW_EVAL = `id = "my-case"
 description = "What this case tests, in one sentence."
-# The template of the temporary workspace: general, software-dev,
-# reverse-engineering or game-master.
+# Choose general, software-dev or reverse-engineering for the temporary workspace.
 template = "general"
 # The message that the agent gets.
 prompt = "Write a Python script hello.py that prints Hello."
@@ -720,9 +722,9 @@ function EvalEditor({
         <code>file_not_contains</code>, <code>file_equals</code> (path, and
         pattern or content); <code>reply_contains</code>,{" "}
         <code>reply_not_contains</code> (pattern); <code>state_matches</code>{" "}
-        (game state); <code>command</code> (runs in the case's VM, set with{" "}
-        <code>[vm]</code>); <code>judge</code> (a model grades the result with a
-        rubric). Patterns are regular expressions.
+        (workspace records); <code>command</code> (runs in the case's VM, set
+        with <code>[vm]</code>); <code>judge</code> (a model grades the result
+        with a rubric). Patterns are regular expressions.
       </p>
       {orig === null && !err ? (
         <p className="muted small">Loading…</p>
@@ -1050,7 +1052,12 @@ export function WorkspaceSettingsDialog({
 }
 
 type WsTab =
-  "agent" | "engines" | "checks" | "permissions" | "refs" | "advanced";
+  | "agent"
+  | "engines"
+  | "checks"
+  | "permissions"
+  | "refs"
+  | "advanced";
 const WS_TABS: [WsTab, string][] = [
   ["agent", "Agent"],
   ["engines", "Engines"],
@@ -1149,9 +1156,9 @@ function WorkspaceSettingsView({
       setVms((r.envs ?? []).map((e: any) => e.recipe.name));
     });
     api
-      .get<{ skills: { skill: { name: string } }[] }>(
-        `/workspaces/${wsId}/skills`,
-      )
+      .get<{
+        skills: { skill: { name: string } }[];
+      }>(`/workspaces/${wsId}/skills`)
       .then((r) => setSkills(r.skills.map((x) => x.skill.name)));
     if (isAdmin)
       api.get<{ users: User[] }>("/users").then((r) => setUsers(r.users));
@@ -1973,9 +1980,9 @@ function SkillHistory({
   );
   useEffect(() => {
     api
-      .get<{ versions: { version: string; text: string }[] }>(
-        `/skills/${encodeURIComponent(name)}/history`,
-      )
+      .get<{
+        versions: { version: string; text: string }[];
+      }>(`/skills/${encodeURIComponent(name)}/history`)
       .then(
         (r) => setVersions(r.versions),
         () => {},

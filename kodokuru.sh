@@ -2,7 +2,9 @@
 # KodoKuru launcher: installs what's missing, keeps the checkout and build up
 # to date, then runs the kodokuru binary with the arguments you gave.
 #
-#   ./kodokuru.sh                  start; if KodoKuru is already running, show
+#   ./kodokuru.sh                  interactive menu, then continue to start
+#   ./kodokuru.sh host             manage the optional host service
+#   ./kodokuru.sh start            start; if KodoKuru is already running, show
 #                                  what it is doing, then ask whether to
 #                                  restart and whether to update
 #   ./kodokuru.sh --update         pull and build the newest version (the
@@ -12,7 +14,7 @@
 #   ./kodokuru.sh stop | status | logs -f | doctor --fix
 #   ./kodokuru.sh --help           all commands and options
 #
-# --update and --force-restart belong to this script; every other option
+# host, --update and --force-restart belong to this script. Every other option
 # belongs to the kodokuru binary and is passed through unchanged. The script
 # also honours two of those itself:
 #   --no-update   don't `git pull` (the binary skips its release check too)
@@ -22,6 +24,7 @@
 # Tip: put it on your PATH:  ln -s "$PWD/kodokuru.sh" ~/.local/bin/kodokuru
 
 set -euo pipefail
+if (( EUID == 0 )); then export PATH=/usr/sbin:/usr/bin:/sbin:/bin; fi
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT="$(dirname "$SELF")"
@@ -32,9 +35,56 @@ NODE_MIRROR="${KODOKURU_NODE_MIRROR:-https://nodejs.org/dist}"
 ORIG_ARGS=("$@")
 
 if [ -t 2 ]; then C_Y=$'\033[1;33m' C_R=$'\033[1;31m' C_0=$'\033[0m'; else C_Y="" C_R="" C_0=""; fi
-say() { printf '%skodokuru.sh:%s %s\n' "$C_Y" "$C_0" "$*" >&2; }
-die() { printf '%skodokuru.sh:%s %s\n' "$C_R" "$C_0" "$*" >&2; exit 1; }
+say() { printf '[%s] %skodokuru.sh:%s %s\n' "$(date +%s)" "$C_Y" "$C_0" "$*" >&2; }
+die() { printf '[%s] %skodokuru.sh:%s %s\n' "$(date +%s)" "$C_R" "$C_0" "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
+
+# Host management must work even on a clean VPS without Rust, Node or an
+# application cache. Never elevate from the web account or run its checkout
+# with sudo. Root goes straight to the local administration menu.
+host_menu() {
+  if (( EUID == 0 )); then
+    local path="$ROOT/assets/kodokuru-host.sh"
+    while [[ "$path" != / ]]; do
+      [[ ! -L "$path" && $(stat -c %u "$path") == 0 && $((8#$(stat -c %a "$path") & 022)) == 0 ]] ||
+        die "Host management needs a trusted root-owned checkout. Check $path."
+      path="$(dirname "$path")"
+    done
+  fi
+  exec /bin/bash "$ROOT/assets/kodokuru-host.sh" "$@"
+}
+if [[ "${1:-}" == host ]]; then
+  shift
+  host_menu "$@"
+fi
+if (( $# == 0 )); then
+  if (( EUID == 0 )); then
+    say "Administrator console. Start the application separately as kodokuru."
+    host_menu
+  fi
+  if [[ -t 0 && -t 2 ]]; then
+    if [[ -x /usr/local/sbin/kodokuru-host ]]; then
+      say "Host service installed. Use Host management to check its status."
+    else
+      say "Host service not installed. Basic monitoring is available without it."
+    fi
+    read -rp "[Enter] Continue with KodoKuru   [H] Host management   [Q] Quit > " answer || exit 0
+    case "$answer" in
+      h|H) host_menu ;;
+      "") ;;
+      *) exit 0 ;;
+    esac
+  fi
+  if [[ "$(id -un)" == kodokuru ]]; then
+    say "Dedicated account. Start on loopback. Use an explicit start command for a different address."
+    set -- start --bind 127.0.0.1
+    if [[ ! -e /dev/kvm ]]; then
+      say "No /dev/kvm. Skip VM setup. Host monitoring remains available."
+      set -- --no-doctor "$@"
+    fi
+    ORIG_ARGS=("$@")
+  fi
+fi
 
 # ------------------------------------------------------------ parse arguments
 # Take --update / --force-restart (this script's own); read, but pass on,
@@ -83,6 +133,8 @@ esac
 
 CACHE="${CACHE_ARG:-${KODOKURU_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/kodokuru}}"
 mkdir -p "$CACHE/tools"
+# Resolve a relative --cache before the update check changes directories.
+CACHE="$(realpath -- "$CACHE")"
 export PATH="$HOME/.cargo/bin:$PATH"
 [ -x "$CACHE/tools/node/bin/node" ] && export PATH="$CACHE/tools/node/bin:$PATH"
 export KODOKURU_LAUNCHER=1
@@ -94,6 +146,9 @@ export KODOKURU_LAUNCHER_CMD="$0"
 if [ "$(id -u)" -eq 0 ]; then
   SUDO=""
   [ $HEAVY -eq 1 ] && say "warning: running as root — VM environments need a normal user (Lima refuses root)"
+elif [ "$(id -un)" = kodokuru ]; then
+  # A locked service account cannot answer a sudo prompt.
+  SUDO="__none__"
 elif have sudo; then
   SUDO="sudo"
 else
@@ -111,9 +166,76 @@ as_root() {
 apt_missing() {
   local missing=() p
   for p in "$@"; do
-    dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || missing+=("$p")
+    dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -xE '(install|hold) ok installed' >/dev/null || missing+=("$p")
   done
   echo "${missing[@]:-}"
+}
+
+# Keep the terminal and apt-install.log in sync, including quiet periods.
+apt_line() { printf '[%(%s)T] %s\n' -1 "$*"; }
+
+apt_progress() {
+  local step=$1 start=$SECONDS line="" chunk status seen=0
+  while :; do
+    status=0
+    IFS= read -r -t 10 chunk || status=$?
+    # A timed read can contain the start of a line. Keep it until the newline.
+    line+="$chunk"
+    if (( status > 128 )); then
+      if [[ $SUDO == sudo && $seen == 0 ]]; then
+        apt_line "WAIT No output from apt-get $step yet ($((SECONDS - start))s). Check for a sudo prompt above. Otherwise, wait."
+      else
+        apt_line "WAIT apt-get $step has run for $((SECONDS - start))s. No output for 10s. No action needed."
+      fi
+      continue
+    fi
+    case "$line" in
+      "Waiting for cache lock:"*) apt_line "WAIT APT will retry automatically. $line" ;;
+      "") ;;
+      *) apt_line "APT $line" ;;
+    esac
+    (( status == 0 )) || break
+    seen=1
+    line=""
+  done
+}
+
+apt_step() {
+  local step=$1 start=$SECONDS
+  local -a prompt=()
+  # Let sudo ask on the terminal only if needed. Never pipe password input.
+  if [[ $SUDO == sudo ]]; then
+    prompt=(-p "$(apt_line "ACTION REQUIRED Enter your sudo password for apt-get $step and press Enter.") ")
+  fi
+  apt_line "RUN apt-get $*"
+  # Disable terminal rewrites. Remove URL credentials and query strings before
+  # the output reaches either the terminal or the log.
+  if as_root "${prompt[@]}" env DEBIAN_FRONTEND=noninteractive apt-get \
+      -o APT::Color=0 -o Dpkg::Use-Pty=0 -o Dpkg::Progress-Fancy=0 "$@" 2>&1 |
+      sed -u -E 's/\x1b\[[0-9;?]*[[:alpha:]]//g; s/[[:cntrl:]]/ /g;
+                 s#(://)[^/[:space:]]+@#\1[redacted]@#g;
+                 s#(://[^?[:space:]]*)\?[^[:space:]]+#\1?[redacted]#g' |
+      apt_progress "$step"; then
+    apt_line "DONE apt-get $step finished in $((SECONDS - start))s."
+  else
+    apt_line "ERROR apt-get $step failed (exit $?)."
+    return 1
+  fi
+}
+
+install_apt_packages() {
+  local remaining
+  apt_line "CHECK Missing system packages ($#) $*"
+  apt_line "UPDATE Refreshing package lists."
+  apt_step update || return 1
+  apt_line "INSTALL Downloading and installing the missing packages."
+  apt_step install -y "$@" || return 1
+  remaining="$(apt_missing "$@")"
+  if [[ -n $remaining ]]; then
+    apt_line "ERROR These packages are still missing after installation. $remaining"
+    return 1
+  fi
+  apt_line "VERIFY Installed $*"
 }
 
 install_packages() {
@@ -132,14 +254,25 @@ install_packages() {
     local missing
     missing="$(apt_missing "${base[@]}" "${vm[@]}")"
     if [ -n "$missing" ]; then
-      say "installing system packages: $missing"
-      local log="$CACHE/apt-install.log"
-      # shellcheck disable=SC2086
-      if ! { as_root env DEBIAN_FRONTEND=noninteractive apt-get update -qq &&
-        as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $missing; } >"$log" 2>&1; then
-        tail -n 20 "$log" >&2
-        die "package installation failed (full log: $log)"
+      if [ "$NO_DOCTOR" = 1 ] || [ "$SUDO" = __none__ ]; then
+        say "ACTION REQUIRED Missing packages: $missing"
+        if [ "$NO_DOCTOR" = 0 ] && [ "$(id -un)" = kodokuru ] && [ -x /usr/local/sbin/kodokuru-host ]; then
+          # Only a fixed group can be requested. No package list crosses the socket.
+          local group=vm-dependencies
+          if [ -n "$(apt_missing "${base[@]}")" ]; then group=dependencies; fi
+          say "REQUEST $group with /usr/local/sbin/kodokuru-host. A host administrator must approve."
+          if /usr/local/sbin/kodokuru-host request "$group"; then
+            die "Request recorded. Check the host terminal. Run $SELF again after installation."
+          fi
+        fi
+        die "As an administrator, run apt-get update and apt-get install $missing. Then run $SELF again as $(id -un)."
       fi
+      local log="$CACHE/apt-install.log" packages
+      read -r -a packages <<<"$missing"
+      say "WRITE Package log to $log"
+      : >"$log" || die "Cannot write the package log to $log"
+      install_apt_packages "${packages[@]}" | tee -a "$log" >&2 ||
+        die "Package setup failed. Check $log"
     fi
   else
     for c in curl git cc tar; do
@@ -161,7 +294,11 @@ ensure_kvm() {
   fi
   [ "$(id -u)" -eq 0 ] && return 0
   [ -r /dev/kvm ] && [ -w /dev/kvm ] && return 0
-  if ! id -nG "$USER" | tr ' ' '\n' | grep -qx kvm; then
+  if [ "$SUDO" = __none__ ]; then
+    say "ACTION REQUIRED An administrator can grant $(id -un) access to /dev/kvm with the kvm group. Log in again after that change."
+    return 0
+  fi
+  if ! id -nG "$USER" | tr ' ' '\n' | grep -x kvm >/dev/null; then
     say "adding $USER to the kvm group for VM access"
     as_root usermod -aG kvm "$USER"
   fi
@@ -182,8 +319,23 @@ ensure_rust() {
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
     export PATH="$HOME/.cargo/bin:$PATH"
   fi
-  local v
-  v="$(rustc --version | awk '{print $2}')"
+  local v info
+  # The presence of a rustup proxy does not mean a compiler is selected.
+  if ! info="$(rustc --version 2>&1)"; then
+    if ! have rustup || [ -n "${RUSTUP_TOOLCHAIN:-}" ] ||
+       [[ "$info" != *"no default is configured"* && "$info" != *"no default toolchain"* ]]; then
+      die "VERIFY $(command -v rustc || echo rustc) failed. $info"
+    fi
+    say "CHECK No default Rust toolchain. Checking stable for this launch."
+    if ! rustup run stable rustc --version >/dev/null 2>&1; then
+      say "INSTALL Stable Rust for $(id -un) under ${RUSTUP_HOME:-$HOME/.rustup}"
+      rustup toolchain install stable --profile minimal --no-self-update || die "INSTALL stable Rust failed"
+    fi
+    export RUSTUP_TOOLCHAIN=stable
+    info="$(rustc --version)" || die "VERIFY stable Rust failed"
+    say "VERIFY $info"
+  fi
+  v="$(awk '{print $2}' <<<"$info")"
   if ! version_ge "$v" "$MIN_RUST"; then
     if have rustup; then
       say "updating Rust $v → stable (need $MIN_RUST+)"
@@ -368,6 +520,7 @@ if [ $HEAVY -eq 0 ]; then
 kodokuru.sh options (besides the kodokuru commands below):
   $0                   start; if KodoKuru is already running, show what it is doing
                        and ask whether to restart and whether to update
+  $0 host              interactive host service menu (also available at startup)
   $0 --update          pull and build the newest version (the running one keeps running)
   $0 --force-restart   stop everything cleanly and start again
   $0 --update --force-restart   both

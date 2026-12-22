@@ -58,7 +58,9 @@ impl ToolCtx {
         };
         // Some servers reuse a call ID on every turn.
         let nonce = rand::random::<u64>();
-        self.ws.outputs_dir().join(format!("{id}-{nonce:016x}.{ext}"))
+        self.ws
+            .outputs_dir()
+            .join(format!("{id}-{nonce:016x}.{ext}"))
     }
 }
 
@@ -91,6 +93,43 @@ pub trait Tool: Send + Sync {
     async fn run(&self, ctx: &ToolCtx, args: Value) -> Result<String>;
 }
 
+struct MonitorStatus;
+#[async_trait]
+impl Tool for MonitorStatus {
+    fn name(&self) -> &'static str {
+        "monitor_status"
+    }
+    fn group(&self) -> &'static str {
+        "core"
+    }
+    fn changes_things(&self) -> bool {
+        false
+    }
+    fn description(&self) -> String {
+        "Read the latest health checks and alerts for the machines assigned to this agent. No host commands.".into()
+    }
+    fn parameters(&self) -> Value {
+        serde_json::json!({"type":"object","properties":{},"additionalProperties":false})
+    }
+    async fn available(&self, ctx: &ToolCtx) -> bool {
+        ctx.ws.monitors() && ctx.ws.armed_here() && ctx.ws.rt.monitor_read.get().is_some()
+    }
+    async fn run(&self, ctx: &ToolCtx, _: Value) -> Result<String> {
+        anyhow::ensure!(self.available(ctx).await, "Monitoring is unavailable");
+        let ws = ctx.ws.clone();
+        let view = tokio::task::spawn_blocking(move || {
+            let read = ws
+                .rt
+                .monitor_read
+                .get()
+                .ok_or_else(|| anyhow::anyhow!("No monitor"))?;
+            read(&ws)
+        })
+        .await??;
+        Ok(serde_json::to_string(&view)?)
+    }
+}
+
 pub fn all() -> Vec<Arc<dyn Tool>> {
     let mut v: Vec<Arc<dyn Tool>> = Vec::new();
     v.extend(fs::tools());
@@ -100,6 +139,7 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
     v.extend(delegate::tools());
     v.extend(envs::tools());
     v.extend(state::tools());
+    v.push(Arc::new(MonitorStatus));
     v.extend(media::tools());
     v.extend(recall::tools());
     v.extend(plan::tools());
@@ -122,7 +162,7 @@ pub const GROUPS: &[(&str, &str)] = &[
     ("core", "Load skills, list engines, recall earlier context"),
     ("delegate", "Hand a task to a fresh-context helper"),
     ("env", "Define, start, stop and rebuild environments"),
-    ("state", "Structured world state and dice"),
+    ("state", "Structured workspace records"),
     ("media", "Text-to-speech and image generation"),
     ("skills", "Save new skills"),
     ("refs", "Read referenced workspaces and ask their agents"),
@@ -165,6 +205,14 @@ pub async fn available(
 ) -> Vec<Arc<dyn Tool>> {
     let mut out = Vec::new();
     for t in all() {
+        if ctx.ws.monitors()
+            && !matches!(
+                t.name(),
+                "monitor_status" | "recall" | "ledger_search" | "state_get"
+            )
+        {
+            continue;
+        }
         if !groups.contains(t.group()) {
             continue;
         }

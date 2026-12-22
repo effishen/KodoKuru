@@ -734,9 +734,48 @@ impl WorkspaceSettings {
     }
 }
 
+/// A persistent responsibility. A normal workspace never has this record.
+/// A name or a user-supplied template cannot grant access to monitoring.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Duty {
+    General,
+    Monitoring,
+    Research,
+    Automation,
+    Integration,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentPlan {
+    pub duty: Duty,
+    pub instructions: String,
+    /// 0 means no periodic model calls.
+    pub minutes: u32,
+    pub paused: bool,
+    pub notify: bool,
+    pub investigate: bool,
+    pub targets: Vec<String>,
+    /// Subset for which the operator also permits a fresh diagnostic request.
+    pub refresh: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StandingAgent {
+    pub plan: AgentPlan,
+    /// A copy of a home must never arm a timer on a different machine.
+    pub approved_on: String,
+    pub next_run: i64,
+    #[serde(default)]
+    pub last_alert: i64,
+}
+
 /// `workspace.toml`
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceManifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<StandingAgent>,
     pub id: String,
     pub name: String,
     pub template: String,

@@ -5,11 +5,16 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+default-run = "kodokuru"
 description = "A local LLM harness: one capable agent with skills, in isolated, portable workspaces."
 
 [[bin]]
 name = "kodokuru"
 path = "src/main.rs"
+
+[[bin]]
+name = "kodokuru-host"
+path = "src/host.rs"
 
 [dependencies]
 kk-core.workspace = true

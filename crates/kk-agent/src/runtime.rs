@@ -82,6 +82,9 @@ pub struct VmCheckLiveStep {
 
 pub struct Runtime {
     pub home: Home,
+    /// Supplied by the server. The tool is read-only and takes no machine ID.
+    pub monitor_read: std::sync::OnceLock<fn(&Workspace) -> Result<serde_json::Value>>,
+    pub agent_guard: tokio::sync::Mutex<()>,
     pub client: Client,
     engines: RwLock<EnginesFile>,
     vault: RwLock<Option<UnlockedVault>>,
@@ -122,6 +125,8 @@ impl Runtime {
         };
         Ok(Arc::new(Runtime {
             home,
+            monitor_read: Default::default(),
+            agent_guard: Default::default(),
             client: Client::new(),
             engines: RwLock::new(engines),
             vault: RwLock::new(None),
@@ -189,7 +194,9 @@ impl Runtime {
         self.publish(None, Live::Lock { locked: false });
         let ws: Vec<_> = self.workspaces.read().await.values().cloned().collect();
         for w in ws {
-            w.resume().await;
+            if w.armed_here() {
+                w.resume().await;
+            }
         }
         let me = self.clone();
         tokio::spawn(async move { me.check_health().await });
@@ -730,6 +737,48 @@ impl Runtime {
             .write()
             .await
             .insert(w.id().to_string(), w.clone());
+        self.publish(None, Live::WorkspacesChanged);
+        Ok(w)
+    }
+
+    /// An Agent has an ordinary workspace on disk, but no transferable owner.
+    /// Build from the bundled General template, never a home override.
+    pub async fn new_agent(
+        self: &Arc<Self>,
+        name: &str,
+        engine: &str,
+        standing: StandingAgent,
+    ) -> Result<Arc<Workspace>> {
+        let mut template = builtin::templates()
+            .into_iter()
+            .find(|t| t.id == "general")
+            .context("missing General template")?;
+        template.agent_name = "Agent".into();
+        template.settings.default_engine = engine.to_owned();
+        template.settings.allowed_engines = vec![engine.to_owned()];
+        template.settings.command_policy = Policy::Ask;
+        template.settings.vm_only = true;
+        let monitoring = standing.plan.duty == Duty::Monitoring;
+        if monitoring {
+            template.skills.clear();
+            template.settings.verification = Verification::Off;
+            template.settings.require_checklist = false;
+            template.settings.prompt_profile = "minimal".into();
+        }
+        let skills = builtin::skills();
+        let dir = kk_store::WorkspaceDir::create_with_agent(
+            &self.home.workspaces_dir(),
+            name,
+            &template,
+            &skills,
+            Some(standing),
+        )?;
+        let w = Workspace::new(self.clone(), dir);
+        w.initialize(&template).await?;
+        self.workspaces
+            .write()
+            .await
+            .insert(w.id().to_owned(), w.clone());
         self.publish(None, Live::WorkspacesChanged);
         Ok(w)
     }
