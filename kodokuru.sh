@@ -133,6 +133,8 @@ esac
 
 CACHE="${CACHE_ARG:-${KODOKURU_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/kodokuru}}"
 mkdir -p "$CACHE/tools"
+# Resolve a relative --cache before the update check changes directories.
+CACHE="$(realpath -- "$CACHE")"
 export PATH="$HOME/.cargo/bin:$PATH"
 [ -x "$CACHE/tools/node/bin/node" ] && export PATH="$CACHE/tools/node/bin:$PATH"
 export KODOKURU_LAUNCHER=1
@@ -164,9 +166,76 @@ as_root() {
 apt_missing() {
   local missing=() p
   for p in "$@"; do
-    dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed" || missing+=("$p")
+    dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -xE '(install|hold) ok installed' >/dev/null || missing+=("$p")
   done
   echo "${missing[@]:-}"
+}
+
+# Keep the terminal and apt-install.log in sync, including quiet periods.
+apt_line() { printf '[%(%s)T] %s\n' -1 "$*"; }
+
+apt_progress() {
+  local step=$1 start=$SECONDS line="" chunk status seen=0
+  while :; do
+    status=0
+    IFS= read -r -t 10 chunk || status=$?
+    # A timed read can contain the start of a line. Keep it until the newline.
+    line+="$chunk"
+    if (( status > 128 )); then
+      if [[ $SUDO == sudo && $seen == 0 ]]; then
+        apt_line "WAIT No output from apt-get $step yet ($((SECONDS - start))s). Check for a sudo prompt above. Otherwise, wait."
+      else
+        apt_line "WAIT apt-get $step has run for $((SECONDS - start))s. No output for 10s. No action needed."
+      fi
+      continue
+    fi
+    case "$line" in
+      "Waiting for cache lock:"*) apt_line "WAIT APT will retry automatically. $line" ;;
+      "") ;;
+      *) apt_line "APT $line" ;;
+    esac
+    (( status == 0 )) || break
+    seen=1
+    line=""
+  done
+}
+
+apt_step() {
+  local step=$1 start=$SECONDS
+  local -a prompt=()
+  # Let sudo ask on the terminal only if needed. Never pipe password input.
+  if [[ $SUDO == sudo ]]; then
+    prompt=(-p "$(apt_line "ACTION REQUIRED Enter your sudo password for apt-get $step and press Enter.") ")
+  fi
+  apt_line "RUN apt-get $*"
+  # Disable terminal rewrites. Remove URL credentials and query strings before
+  # the output reaches either the terminal or the log.
+  if as_root "${prompt[@]}" env DEBIAN_FRONTEND=noninteractive apt-get \
+      -o APT::Color=0 -o Dpkg::Use-Pty=0 -o Dpkg::Progress-Fancy=0 "$@" 2>&1 |
+      sed -u -E 's/\x1b\[[0-9;?]*[[:alpha:]]//g; s/[[:cntrl:]]/ /g;
+                 s#(://)[^/[:space:]]+@#\1[redacted]@#g;
+                 s#(://[^?[:space:]]*)\?[^[:space:]]+#\1?[redacted]#g' |
+      apt_progress "$step"; then
+    apt_line "DONE apt-get $step finished in $((SECONDS - start))s."
+  else
+    apt_line "ERROR apt-get $step failed (exit $?)."
+    return 1
+  fi
+}
+
+install_apt_packages() {
+  local remaining
+  apt_line "CHECK Missing system packages ($#) $*"
+  apt_line "UPDATE Refreshing package lists."
+  apt_step update || return 1
+  apt_line "INSTALL Downloading and installing the missing packages."
+  apt_step install -y "$@" || return 1
+  remaining="$(apt_missing "$@")"
+  if [[ -n $remaining ]]; then
+    apt_line "ERROR These packages are still missing after installation. $remaining"
+    return 1
+  fi
+  apt_line "VERIFY Installed $*"
 }
 
 install_packages() {
@@ -198,14 +267,12 @@ install_packages() {
         fi
         die "As an administrator, run apt-get update and apt-get install $missing. Then run $SELF again as $(id -un)."
       fi
-      say "installing system packages: $missing"
-      local log="$CACHE/apt-install.log"
-      # shellcheck disable=SC2086
-      if ! { as_root env DEBIAN_FRONTEND=noninteractive apt-get update -qq &&
-        as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $missing; } >"$log" 2>&1; then
-        tail -n 20 "$log" >&2
-        die "package installation failed (full log: $log)"
-      fi
+      local log="$CACHE/apt-install.log" packages
+      read -r -a packages <<<"$missing"
+      say "WRITE Package log to $log"
+      : >"$log" || die "Cannot write the package log to $log"
+      install_apt_packages "${packages[@]}" | tee -a "$log" >&2 ||
+        die "Package setup failed. Check $log"
     fi
   else
     for c in curl git cc tar; do
@@ -231,7 +298,7 @@ ensure_kvm() {
     say "ACTION REQUIRED An administrator can grant $(id -un) access to /dev/kvm with the kvm group. Log in again after that change."
     return 0
   fi
-  if ! id -nG "$USER" | tr ' ' '\n' | grep -qx kvm; then
+  if ! id -nG "$USER" | tr ' ' '\n' | grep -x kvm >/dev/null; then
     say "adding $USER to the kvm group for VM access"
     as_root usermod -aG kvm "$USER"
   fi

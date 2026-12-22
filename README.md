@@ -47,6 +47,8 @@ On a regular user account, the launcher prepares the application before starting
 
 The binary then installs Lima into the cache, does the prerequisite check, and starts in the background.
 
+**During package setup**, the terminal shows the package list refresh, downloads and installation. If APT is quiet for 10 seconds, the launcher shows how long the step has run. Enter your password only at the sudo prompt. The launcher prints the log path. The default is `~/.cache/kodokuru/apt-install.log`.
+
 **If KodoKuru already runs**, `./kodokuru.sh` first tells you:
 - what is in progress: the agents that work, and their engines; the items that wait for your approval, for an engine or for your login; and if an eval run, the VM check or a Claude Code installation is in progress;
 - if a newer build is available.
