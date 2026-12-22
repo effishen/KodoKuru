@@ -174,62 +174,186 @@ apt_missing() {
 # Keep the terminal and apt-install.log in sync, including quiet periods.
 apt_line() { printf '[%(%s)T] %s\n' -1 "$*"; }
 
+# APT draws the current transfer on one changing line. Keep readable samples
+# and APT's measured rate. Only APT's own network timeout can stop a transfer.
 apt_progress() {
   local step=$1 start=$SECONDS line="" chunk status seen=0
+  local reading last="" printed="" sample=-5 changed=$SECONDS waited=-10 network=0 other=0
   while :; do
     status=0
     IFS= read -r -t 10 chunk || status=$?
-    # A timed read can contain the start of a line. Keep it until the newline.
     line+="$chunk"
     if (( status > 128 )); then
       if [[ $SUDO == sudo && $seen == 0 ]]; then
-        apt_line "WAIT No output from apt-get $step yet ($((SECONDS - start))s). Check for a sudo prompt above. Otherwise, wait."
+        apt_line "WAIT No output from $step yet ($((SECONDS - start))s). Check for a sudo prompt above. Otherwise, wait."
       else
-        apt_line "WAIT apt-get $step has run for $((SECONDS - start))s. No output for 10s. No action needed."
+        apt_line "WAIT $step has run for $((SECONDS - start))s. Waiting for the next message."
       fi
       continue
     fi
     case "$line" in
+      [0-9]*'% ['*)
+        # Ignore changes to the ETA when checking for a repeated reading.
+        reading="${line%]*}]"
+        if [[ $reading != "$last" ]]; then
+          last=$reading
+          changed=$SECONDS
+        fi
+        if (( SECONDS - changed >= 10 )); then
+          if (( SECONDS - waited >= 10 )); then
+            apt_line "WAIT $step has shown the same reading for $((SECONDS - changed))s. $reading"
+            waited=$SECONDS
+          fi
+        elif (( SECONDS - sample >= 3 )) && [[ $line != "$printed" && ( $line == *B/* || $line == *B/s* ) ]]; then
+          apt_line "DOWNLOAD ${line%% *} overall ${line#* }"
+          printed=$line
+          sample=$SECONDS
+        fi ;;
+      *'... '[0-9]*%|"") ;;
       "Waiting for cache lock:"*) apt_line "WAIT APT will retry automatically. $line" ;;
-      "") ;;
-      *) apt_line "APT $line" ;;
+      *)
+        apt_line "APT $line"
+        case "$line" in
+          "E: Failed to fetch "*|"Error: Failed to fetch "*)
+            case "$line" in
+              *"timed out"*|*"Connection failed"*|*"Connection refused"*|*"Connection reset"*|\
+              *"Could not connect"*|*"Unable to connect"*|*"Temporary failure resolving"*|\
+              *"Could not resolve"*|*"Network is unreachable"*|*" 502 "*|*" 503 "*|*" 504 "*) network=1 ;;
+              *) other=1 ;;
+            esac ;;
+          *": Unable to fetch some archives"*|*": Some files failed to download"*) ;;
+          "E: "*|"Error: "*|*"Hash Sum mismatch"*|*"Certificate verification failed"*) other=1 ;;
+        esac ;;
     esac
     (( status == 0 )) || break
     seen=1
     line=""
   done
+  # Signal a recoverable transfer error only after draining all output.
+  if (( network && !other )); then return 75; fi
+  return 0
 }
 
-apt_step() {
-  local step=$1 start=$SECONDS
+apt_admin() {
   local -a prompt=()
-  # Let sudo ask on the terminal only if needed. Never pipe password input.
   if [[ $SUDO == sudo ]]; then
-    prompt=(-p "$(apt_line "ACTION REQUIRED Enter your sudo password for apt-get $step and press Enter.") ")
+    prompt=(-p "$(apt_line "ACTION REQUIRED Enter your sudo password for $1 and press Enter.") ")
   fi
-  apt_line "RUN apt-get $*"
-  # Disable terminal rewrites. Remove URL credentials and query strings before
-  # the output reaches either the terminal or the log.
-  if as_root "${prompt[@]}" env DEBIAN_FRONTEND=noninteractive apt-get \
-      -o APT::Color=0 -o Dpkg::Use-Pty=0 -o Dpkg::Progress-Fancy=0 "$@" 2>&1 |
-      sed -u -E 's/\x1b\[[0-9;?]*[[:alpha:]]//g; s/[[:cntrl:]]/ /g;
+  shift
+  as_root "${prompt[@]}" "$@"
+}
+
+apt_run() {
+  local step=$1 start=$SECONDS
+  shift
+  local -a result
+  # Keep passwords on the terminal. Convert APT redraws into lines and redact
+  # credentials before printing or logging any repository messages.
+  if apt_admin "$step" env DEBIAN_FRONTEND=noninteractive LC_ALL=C COLUMNS=200 "$@" \
+      -o APT::Color=0 -o Dpkg::Use-Pty=0 -o Dpkg::Progress-Fancy=0 -o quiet=0 \
+      -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=0 2>&1 |
+      stdbuf -o0 tr '\r' '\n' |
+      sed -u -E 's/\x1b\[[0-9;?]*[[:alpha:]]//g; s/[[:cntrl:]]/ /g; s/ +$//; s/  +/ /g;
                  s#(://)[^/[:space:]]+@#\1[redacted]@#g;
                  s#(://[^?[:space:]]*)\?[^[:space:]]+#\1?[redacted]#g' |
       apt_progress "$step"; then
-    apt_line "DONE apt-get $step finished in $((SECONDS - start))s."
+    apt_line "DONE $step finished in $((SECONDS - start))s."
   else
-    apt_line "ERROR apt-get $step failed (exit $?)."
+    result=("${PIPESTATUS[@]}")
+    if [[ ${result[*]} == "100 0 0 75" && $step == "apt-get install" ]]; then return 75; fi
+    if (( result[0] == 0 )); then
+      apt_line "ERROR Could not read progress from $step."
+    else
+      apt_line "ERROR $step failed (exit ${result[0]})."
+    fi
     return 1
   fi
 }
 
+apt_step() {
+  apt_line "RUN apt-get $*"
+  apt_run "apt-get $1" apt-get "$@"
+}
+
+# Ask APT for the files still missing from its cache. Use the original index
+# and SHA-256. Never send a private repository URL or credentials to a mirror.
+apt_recover() {
+  local plan cache uri file size digest extra target src dst
+  local -a urls=() files=() hashes=()
+  local origin='^https?://(([a-z]{2}\.)?archive|security)\.ubuntu\.com/ubuntu/(pool/[A-Za-z0-9_+~%./-]+\.deb)$'
+  local name='^[a-z0-9][a-z0-9.+-]*_[A-Za-z0-9+~%.:-]+_[a-z0-9-]+\.deb$'
+  apt_line "CHECK Read the remaining downloads and SHA-256 checksums from APT."
+  plan="$(apt_admin "APT download list" env LC_ALL=C apt-get --print-uris --download-only \
+    -o Acquire::ForceHash=SHA256 install "$@" 2>/dev/null)" || {
+    apt_line "ERROR APT could not list the missing packages."
+    return 1
+  }
+  while read -r uri file size digest extra; do
+    [[ $uri == \'*\' ]] || continue
+    uri=${uri:1:-1}
+    if [[ ! $file =~ $name || ! $size =~ ^[0-9]+$ || ! $digest =~ ^SHA256:[a-fA-F0-9]{64}$ || -n $extra ]]; then
+      apt_line "ERROR APT did not supply a valid package name, size and SHA-256 checksum."
+      return 1
+    fi
+    if [[ $uri == *'..'* || ! $uri =~ $origin ]]; then
+      apt_line "SKIP Automatic retry is available only for Ubuntu archive packages."
+      return 1
+    fi
+    target=archive.ubuntu.com
+    if [[ ${BASH_REMATCH[1]} == archive ]]; then target=security.ubuntu.com; fi
+    urls+=("https://$target/ubuntu/${BASH_REMATCH[3]}")
+    files+=("$file")
+    hashes+=("$digest")
+  done <<<"$plan"
+  (( ${#files[@]} )) || return 1
+  apt_line "CHECK Read the configured APT archive directory."
+  cache="$(apt_admin "APT cache location" apt-config shell ARCHIVES Dir::Cache::archives/d)" || return 1
+  [[ $cache =~ ^ARCHIVES=\'(/[^\'[:cntrl:]]+/)\'$ ]] || return 1
+  cache=${BASH_REMATCH[1]}
+  local i
+  for i in "${!files[@]}"; do
+    dst="$cache${files[i]}"
+    src="${cache}partial/${files[i]}"
+    apt_line "RETRY Download $((i+1)) of ${#files[@]} from ${urls[i]} to $src"
+    apt_run "Ubuntu mirror download" /usr/lib/apt/apt-helper -o Acquire::https::AllowRedirect=false download-file \
+      "${urls[i]}" "$src" "${hashes[i]}" || return 1
+    apt_line "VERIFY SHA-256 matched for $src"
+    apt_line "MOVE $src to $dst"
+    apt_admin "APT cache" mv -nT -- "$src" "$dst" || return 1
+  done
+}
+
+apt_install() {
+  local status=0
+  apt_step install -y --no-remove "$@" || status=$?
+  (( status == 0 )) && return 0
+  (( status == 75 )) || return 1
+  apt_line "WARN APT could not download a package. Checking for an Ubuntu mirror."
+  if ! apt_recover -y --no-remove "$@"; then
+    apt_line "ERROR No verified Ubuntu download was available. Check the network and the APT errors above."
+    return 1
+  fi
+  apt_line "RETRY Run APT once with the verified packages."
+  apt_step install -y --no-remove "$@" || { apt_line "ERROR APT failed again. Stopping."; return 1; }
+}
+
 install_apt_packages() {
-  local remaining
+  local remaining package
+  local -a regular=()
   apt_line "CHECK Missing system packages ($#) $*"
   apt_line "UPDATE Refreshing package lists."
   apt_step update || return 1
   apt_line "INSTALL Downloading and installing the missing packages."
-  apt_step install -y "$@" || return 1
+  for package in "$@"; do
+    if [[ $package == openssh-sftp-server ]]; then
+      # Lima needs the SFTP executable. The recommended SSH daemon is optional.
+      apt_line "INSTALL SFTP support without the optional SSH server."
+      apt_install --no-install-recommends "$package" || return 1
+    else
+      regular+=("$package")
+    fi
+  done
+  if (( ${#regular[@]} )); then apt_install "${regular[@]}" || return 1; fi
   remaining="$(apt_missing "$@")"
   if [[ -n $remaining ]]; then
     apt_line "ERROR These packages are still missing after installation. $remaining"
