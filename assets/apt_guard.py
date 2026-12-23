@@ -20,6 +20,7 @@ TRANSFER = ["-o", "quiet=0", "-o", "Acquire::http::Timeout=20",
 # Keep the SHA-256 of each supported kodokuru.sh when the launcher changes.
 # A new checkout at the same pathname cannot identify an old job.
 KNOWN_LAUNCHERS = {
+    "611bf6d5d0358d161d7e5ebf496e1eeaa65c9f3682c21084818bad992ad9741b",  # Update status
     "d72fec29658909acbce7936283414aa3366001370d5b2dda543a63a6ce49e4af",  # Launcher menus
     "8ee5bebdd8b9404309a49aaf179b185fa9b3409ccd7ed5e7edd0911909c469fb",  # Data move
     "23e5b93c39159a51841f1fb58d07527d69dac1c1457c86618d242175433905b4",  # Data installation
