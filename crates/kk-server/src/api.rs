@@ -73,6 +73,7 @@ pub async fn get_state(
         "authenticated": user.is_some(),
         "user": user,
         "home": st.rt.home.root,
+        "home_label": (st.rt.home.root == kk_home::default_home_root()).then_some("~/KodoKuruData"),
         "machine": st.rt.home.machine.hostname,
         "vm_checked": st.rt.vm_check_result().map(|r| r.ok),
         // This browser connection: null when serving plain HTTP (--no-tls).
@@ -1199,6 +1200,8 @@ pub async fn list_workspaces(State(st): State<AppState>, a: Authed) -> R {
 pub struct CreateWs {
     name: String,
     template: String,
+    /// Leave this out to choose a unique folder from the display name.
+    folder: Option<String>,
     /// The agent's engine (empty = the global default).
     #[serde(default)]
     engine: Option<String>,
@@ -1313,7 +1316,7 @@ pub async fn create_workspace(State(st): State<AppState>, a: Authed, Json(r): Js
     }
     let w = st
         .rt
-        .create_workspace(&r.name, &r.template, &a.user.id)
+        .create_workspace_with_folder(&r.name, &r.template, &a.user.id, r.folder.as_deref())
         .await?;
     if let Some(e) = r.engine.filter(|e| !e.is_empty()) {
         w.update_manifest(|m| m.settings.default_engine = e)?;

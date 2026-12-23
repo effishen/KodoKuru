@@ -572,6 +572,7 @@ export interface AppState {
   locked: boolean;
   authenticated: boolean;
   home: string;
+  home_label?: string;
   machine: string;
   vm_checked?: boolean | null;
   tls?: TlsInfo | null;

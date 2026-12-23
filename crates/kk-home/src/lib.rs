@@ -63,12 +63,13 @@ default_chat = ""
 "#;
 
 pub fn default_home_root() -> PathBuf {
-    if let Ok(h) = std::env::var("KODOKURU_HOME") {
-        if !h.is_empty() {
-            return PathBuf::from(h);
-        }
-    }
+    home_dir().join("KodoKuruData")
+}
+
+/// Previous default. Existing installations keep using this until the user moves them.
+pub fn legacy_home_root() -> PathBuf {
     let base = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".local/share"));
     base.join("kodokuru")

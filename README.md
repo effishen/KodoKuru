@@ -49,6 +49,10 @@ The binary then installs Lima into the cache, does the prerequisite check, and s
 
 **During package setup**, the launcher shows progress and the transfer rate when APT reports it. If the reading stays the same for 10 seconds, you see a wait message. Enter your password only at the sudo prompt. The launcher prints the log path. The default is `~/.cache/kodokuru/apt-install.log`.
 
+If another installer holds a package lock, the launcher shows the process ID (PID) and waits up to two minutes. It never deletes a lock file. If the launcher can identify a suspended KodoKuru install from the same checkout, it shows the packages and asks before cancelling. Press Enter to leave it alone or type `CANCEL` followed by a space and the PID shown. The launcher checks the job again before it sends any signal. If it cannot verify the job, check the original terminal.
+
+After the lock clears, the launcher checks the package database. If setup was interrupted, it can ask you to type `REPAIR` to finish configuring all pending packages on the machine. It checks the result and dependencies before it retries. Cancellation and repair need an interactive terminal. On a system without Python 3, the launcher uses APT's own lock wait.
+
 On a regular account, the launcher uses a 20-second network timeout for APT. A slow download can continue as long as data arrives. If a package transfer fails, the launcher can retry the missing Ubuntu packages once over HTTPS. It uses `archive.ubuntu.com`, or `security.ubuntu.com` if the main archive failed. It checks each download against the SHA-256 checksum from APT. Your configured mirrors stay the same. This retry excludes package list updates, third-party repositories and verification errors.
 
 The launcher installs the SFTP module separately so its optional SSH server recommendation is skipped. It leaves existing SSH services in place.
@@ -110,7 +114,7 @@ Make a workspace from a template and start to talk to its agent.
 | `kodokuru update` | Install the newest release now (KodoKuru also looks for it on each start) |
 | `kodokuru claude login` / `status` / `logout` | Do the same as the Claude Code box in Settings → Engines, from a terminal |
 
-Global options: `--home DIR` (default `$KODOKURU_HOME` or `~/.local/share/kodokuru`) and `--cache DIR` (default `~/.cache/kodokuru`).
+Use `--home DIR` or set `KODOKURU_HOME` to choose a different data home. The command line takes priority. New installations use `~/KodoKuruData/`. Use `--cache DIR` to change the download cache from `~/.cache/kodokuru/`.
 
 ## Agents
 
@@ -172,11 +176,21 @@ Keep both processes running for continuous checks. Disabling a machine blocks it
 
 ## Where KodoKuru keeps data
 
+In **New workspace**, enter a name. Check the suggested path, for example `~/KodoKuruData/workspaces/shop/`. You can edit **Folder name**. Use one name inside the displayed location. KodoKuru adds a number if a suggested name is taken. If you enter a name that is already in use, choose another. Changing the display name later leaves the folder in place.
+
+**Upgrading an existing installation**
+
+Stop any separate monitoring receiver and run `./kodokuru.sh stop`. Start `./kodokuru.sh` in a terminal. If the old home is in `~/.local/share/kodokuru/` or `$XDG_DATA_HOME/kodokuru/`, enter **y** to move it to `~/KodoKuruData/`. Press Enter to keep it where it is. Unattended starts keep using the old home. An explicit home skips the offer.
+
+The move requires an unused destination on the same file system. If both folders exist, use `--home DIR` to choose one. KodoKuru never combines the folders or replaces a destination during a move.
+
+**Moving to another Ubuntu machine**
+
 - **App:** the `kodokuru` binary. It contains the web UI and the built-in skills, templates and evals. You can replace it at any time.
-- **Home:** the settings, the engines, the encrypted vault, the skill library, the evals and the workspaces. Each workspace folder contains its files, its read-only `inputs/` (Attachments in the UI), its history and the disks of its VMs. To move KodoKuru to a different machine, do these steps:
+- **Home:** accounts, settings, engines, the encrypted vault, skills, evals, agents, monitoring history, user layouts and workspaces. Each workspace folder contains its files, inputs, attachments, history and VM disks. Keep this folder private. Workspace files are not encrypted by KodoKuru.
   1. Stop the optional `monitor --listen` process. Run `kodokuru stop` to shut down KodoKuru and its VMs.
-  2. Copy the entire data home, including hidden files, permissions and symbolic links. The default is `~/.local/share/kodokuru`. The source checkout and the cache are separate.
-  3. Use a compatible KodoKuru installation and VM host on the new machine. Set up any OS services and certificates kept outside the home. Start KodoKuru with the copied home.
+  2. Install a compatible version on the new host. Before the first start, copy the entire data home to the new user's `~/KodoKuruData/`. Preserve hidden files, permissions and symbolic links. Make sure the new account owns the copy. Keep the original until you have checked the copy.
+  3. Run `./kodokuru.sh` there. Log in with your existing admin account. Check VM support on the new host and set up any optional OS services or external certificates there.
   4. For a new machine ID, enable the monitoring options you need. Review the assigned machines and save each agent in **Agent settings**. The previous host keeps its own history. Check the receiver address and certificate before you restart it.
 - **Cache:** the managed Lima, the Ubuntu base images and other downloads. You can safely delete it. KodoKuru fills it again when necessary.
 

@@ -24,7 +24,7 @@ struct Cli {
 
 #[derive(Args, Clone)]
 pub struct Locations {
-    /// Home folder (settings, vault, workspaces). Default: $KODOKURU_HOME or ~/.local/share/kodokuru
+    /// Home folder (settings, vault, workspaces). Default: $KODOKURU_HOME or ~/KodoKuruData
     #[arg(long, global = true)]
     home: Option<PathBuf>,
     /// Cache folder (VM images, downloads). Default: $KODOKURU_CACHE or ~/.cache/kodokuru
@@ -39,8 +39,40 @@ pub struct Locations {
 }
 
 impl Locations {
-    pub fn home_root(&self) -> PathBuf {
-        self.home.clone().unwrap_or_else(kk_home::default_home_root)
+    fn explicit_home(&self) -> Option<PathBuf> {
+        self.home.clone().or_else(|| {
+            std::env::var_os("KODOKURU_HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+    }
+    pub fn home_root(&self) -> Result<PathBuf> {
+        if let Some(path) = self.explicit_home() {
+            return Ok(path);
+        }
+        let target = kk_home::default_home_root();
+        let old = kk_home::legacy_home_root();
+        if old.join("kodokuru.toml").try_exists()? {
+            if target.is_symlink() || target.try_exists()? {
+                anyhow::bail!(
+                    "Found {} and {}. Use --home DIR to choose one. No folders were combined.",
+                    old.display(),
+                    target.display()
+                );
+            }
+            return Ok(old);
+        }
+        if target.is_symlink()
+            || (target.try_exists()?
+                && !target.join("kodokuru.toml").try_exists()?
+                && std::fs::read_dir(&target)?.next().is_some())
+        {
+            anyhow::bail!(
+                "Cannot initialise {}. Check the folder or choose another with --home DIR.",
+                target.display()
+            );
+        }
+        Ok(target)
     }
     pub fn cache_root(&self) -> PathBuf {
         self.cache
@@ -48,7 +80,7 @@ impl Locations {
             .unwrap_or_else(kk_home::default_cache_root)
     }
     pub fn open(&self) -> Result<Home> {
-        Home::open(&self.home_root(), &self.cache_root())
+        Home::open(&self.home_root()?, &self.cache_root())
     }
 }
 
@@ -208,7 +240,13 @@ fn main() -> Result<()> {
             if let Some(addr) = send {
                 rt.block_on(monitor_link::send(addr, identity, once))
             } else {
-                let root = loc.home_root().canonicalize()?;
+                let root = loc.home_root()?.canonicalize()?;
+                // A receiver can outlive the daemon. Hold a shared directory
+                // lock so an interactive move cannot strand its database.
+                let guard = std::fs::File::open(&root)?;
+                guard
+                    .try_lock_shared()
+                    .context("The data home is moving. Try again after the move.")?;
                 rt.block_on(monitor_link::receive(
                     root,
                     kk_home::machine_id(&loc.cache_root()),

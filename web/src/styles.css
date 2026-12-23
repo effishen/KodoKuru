@@ -1311,6 +1311,19 @@ label.check {
   font-weight: 500;
   margin: 0;
 }
+.workspace-folder {
+  gap: 6px;
+}
+.workspace-folder .folder-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.workspace-folder code {
+  display: block;
+  overflow-wrap: anywhere;
+  margin-bottom: 4px;
+}
 .templates {
   display: grid;
   grid-template-columns: 1fr 1fr;

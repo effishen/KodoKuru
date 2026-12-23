@@ -79,7 +79,107 @@ fn print_banner(home: &kk_home::Home, info: &RunInfo) {
     }
 }
 
+/// Move a stopped home in one operation. A plain rename could replace a
+/// directory created between confirmation and the move, even if empty.
+#[cfg(target_os = "linux")]
+fn move_home(old: &Path, target: &Path) -> Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let from = CString::new(old.as_os_str().as_bytes())?;
+    let to = CString::new(target.as_os_str().as_bytes())?;
+    // SAFETY: both paths are valid, NUL-terminated strings for this call.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error()).with_context(|| format!(
+            "Cannot move {} to {} in one step. The original is unchanged. Use --home DIR to open it.",
+            old.display(), target.display()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn offer_home_move(loc: &Locations) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    if loc.explicit_home().is_some() {
+        return Ok(());
+    }
+    let old = loc.home_root()?;
+    if old != kk_home::legacy_home_root() || old.is_symlink() {
+        return Ok(());
+    }
+    let target = kk_home::default_home_root();
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        say!(
+            "[{}] KEEP Using {}. Start in a terminal to move it.",
+            chrono::Utc::now().timestamp(),
+            old.display()
+        );
+        return Ok(());
+    }
+    let dir = std::fs::File::open(&old)?;
+    if is_running(loc)? {
+        return Ok(());
+    }
+    let seconds = || chrono::Utc::now().timestamp();
+    say!(
+        "[{}] CHECK Stop any separate monitoring receiver before you move the data home.",
+        seconds()
+    );
+    if !ask_yes(&format!(
+        "[{}] ACTION REQUIRED Move {} to {}? Press Enter to keep the current folder.",
+        seconds(),
+        old.display(),
+        target.display()
+    )) {
+        say!("[{}] KEEP Using {}.", seconds(), old.display());
+        return Ok(());
+    }
+    // Recheck after the prompt. The receiver uses a shared lock on this
+    // directory. The daemon holds its own lock for its full lifetime.
+    dir.try_lock()
+        .context("Stop the monitoring receiver and try again.")?;
+    let before = dir.metadata()?;
+    let current = std::fs::symlink_metadata(&old)?;
+    if (before.dev(), before.ino()) != (current.dev(), current.ino())
+        || !old.join("kodokuru.toml").is_file()
+    {
+        bail!(
+            "The original home changed. Check {} and retry.",
+            old.display()
+        );
+    }
+    let _lock = kk_home::try_lock(&old.join("run/kodokuru.lock"))?
+        .context("KodoKuru is running. Stop it before moving the home.")?;
+    say!(
+        "[{}] MOVE {} to {}",
+        seconds(),
+        old.display(),
+        target.display()
+    );
+    move_home(&old, &target)?;
+    say!(
+        "[{}] DONE Moved the data home to {}",
+        seconds(),
+        target.display()
+    );
+    Ok(())
+}
+
 pub fn start(loc: &Locations, o: StartOpts) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if !o.detached_child {
+        offer_home_move(loc)?;
+    }
     let home = loc.open()?;
     if running(&home)? {
         // Never restart behind the user's back: say what is running and
@@ -405,8 +505,12 @@ pub fn status(loc: &Locations) -> Result<()> {
 
 /// Exit code 0 when an instance is running, 1 when not (for kodokuru.sh).
 pub fn is_running(loc: &Locations) -> Result<bool> {
-    let home = loc.open()?;
-    running(&home)
+    // A launcher probe must not create a blank home or change the old one.
+    let path = loc.home_root()?.join("run/kodokuru.lock");
+    if !path.try_exists()? {
+        return Ok(false);
+    }
+    Ok(kk_home::try_lock(&path)?.is_none())
 }
 
 /// Stop the running instance (if any) and start again, after saying what

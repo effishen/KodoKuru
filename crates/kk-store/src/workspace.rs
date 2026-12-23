@@ -48,7 +48,7 @@ impl WorkspaceDir {
         template: &Template,
         skills: &[Skill],
     ) -> Result<WorkspaceDir> {
-        Self::create_with_agent(parent, name, template, skills, None)
+        Self::create_in_folder(parent, name, template, skills, None, None)
     }
 
     pub fn create_with_agent(
@@ -58,11 +58,38 @@ impl WorkspaceDir {
         skills: &[Skill],
         standing: Option<StandingAgent>,
     ) -> Result<WorkspaceDir> {
+        Self::create_in_folder(parent, name, template, skills, standing, None)
+    }
+
+    pub fn create_in_folder(
+        parent: &Path,
+        name: &str,
+        template: &Template,
+        skills: &[Skill],
+        standing: Option<StandingAgent>,
+        folder: Option<&str>,
+    ) -> Result<WorkspaceDir> {
+        if parent.is_symlink() {
+            bail!("The workspace directory must be inside the data home.");
+        }
         std::fs::create_dir_all(parent)?;
         let monitoring = standing
             .as_ref()
             .is_some_and(|a| a.plan.duty == Duty::Monitoring);
-        let base = if monitoring {
+        let base = if let Some(folder) = folder {
+            // A single directory name, never a path supplied by the browser.
+            if folder.is_empty()
+                || folder.len() > 128
+                || folder.starts_with('.')
+                || folder.trim() != folder
+                || !folder
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '))
+            {
+                bail!("Enter one folder name. Use letters, numbers, spaces, dots, dashes or underscores. Do not start with a dot.");
+            }
+            folder.to_owned()
+        } else if monitoring {
             "infrastructure".to_owned()
         } else {
             slugify(name)
@@ -74,7 +101,11 @@ impl WorkspaceDir {
         loop {
             match std::fs::create_dir(&root) {
                 Ok(()) => break,
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if folder.is_some() {
+                        bail!("That folder is in use. Choose a different folder name.");
+                    }
+                }
                 Err(e) => return Err(e.into()),
             }
             slug = format!("{base}-{n}");
