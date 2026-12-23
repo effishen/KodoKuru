@@ -261,6 +261,42 @@ type UiPrefs = {
   users_hidden?: boolean;
 };
 
+function SidebarSection({
+  item,
+  empty,
+  onAdd,
+  children,
+}: {
+  item: "workspace" | "agent";
+  empty: boolean;
+  onAdd: () => void;
+  children: React.ReactNode;
+}) {
+  const title = item === "workspace" ? "Workspaces" : "Agents";
+  const action = `New ${item}`;
+  return (
+    <section className="side-section" aria-label={title}>
+      <div className="side-label side-heading">
+        <span>{title}</span>
+        <button
+          className="icon-btn small"
+          title={action}
+          aria-label={action}
+          onClick={onAdd}
+        >
+          <Plus />
+        </button>
+      </div>
+      {empty && (
+        <button className="side-add" onClick={onAdd}>
+          Create your first {item}
+        </button>
+      )}
+      {children}
+    </section>
+  );
+}
+
 type WsGroupT = { key: string; label: string; items: WorkspaceSummary[] };
 
 /** A group of workspaces in the sidebar: a header that moves the group and
@@ -322,9 +358,9 @@ function WsGroup({
             </button>
           )}
         </div>
-      ) : (
+      ) : group.key !== "mine" ? (
         <div className="side-label">{group.label}</div>
-      )}
+      ) : null}
       {!hidden && (
         <div ref={r.container}>
           {r.sorted.map((w) => (
@@ -611,7 +647,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
       key={g.key}
       group={g}
       many={groups.length > 1}
-      hidden={!!ui.hidden?.includes(g.key)}
+      hidden={groups.length > 1 && !!ui.hidden?.includes(g.key)}
       dragging={!!handle && groupDrag.dragging === g.key}
       handle={handle}
       order={ui.ws_order?.[g.key]}
@@ -825,56 +861,61 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
         <div className="brand">
           <Logo /> <span>KodoKuru</span>
         </div>
-        <button className="new-ws" onClick={() => setCreating(true)}>
-          <Plus size={15} /> New workspace
-        </button>
         <div className="side-scroll">
-          {mineGroup && groupEl(mineGroup)}
-          {orderedGroups.length > 0 && (
-            <>
-              {mineGroup && <hr className="side-rule" />}
-              <label className="users-check">
-                <input
-                  type="checkbox"
-                  checked={!ui.users_hidden}
-                  onChange={(e) =>
-                    saveUi({ ...ui, users_hidden: !e.target.checked })
-                  }
-                />
-                Show users' workspaces
-                {ui.users_hidden && (
-                  <span className="group-count">
-                    {orderedGroups.reduce((n, g) => n + g.items.length, 0)}
-                  </span>
-                )}
-              </label>
-              {!ui.users_hidden && (
-                <div ref={groupDrag.container} className="user-groups">
-                  {groupDrag.sorted.map((g) =>
-                    groupEl(g, groupDrag.handle(g.key)),
+          <SidebarSection
+            item="workspace"
+            empty={!mineGroup?.items.length}
+            onAdd={() => setCreating(true)}
+          >
+            {mineGroup && groupEl(mineGroup)}
+            {orderedGroups.length > 0 && (
+              <>
+                <hr className="side-rule" />
+                <label className="users-check">
+                  <input
+                    type="checkbox"
+                    checked={!ui.users_hidden}
+                    onChange={(e) =>
+                      saveUi({ ...ui, users_hidden: !e.target.checked })
+                    }
+                  />
+                  Show users' workspaces
+                  {ui.users_hidden && (
+                    <span className="group-count">
+                      {orderedGroups.reduce((n, g) => n + g.items.length, 0)}
+                    </span>
                   )}
-                </div>
-              )}
-            </>
-          )}
-          {!ordinary.length && (
-            <p className="muted small pad">No workspaces yet.</p>
-          )}
+                </label>
+                {!ui.users_hidden && (
+                  <div ref={groupDrag.container} className="user-groups">
+                    {groupDrag.sorted.map((g) =>
+                      groupEl(g, groupDrag.handle(g.key)),
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </SidebarSection>
           {isAdmin && (
-            <AgentList
-              items={agents}
-              feed={feed}
-              active={wsId}
-              choose={openAgent}
-              add={() => {
+            <SidebarSection
+              item="agent"
+              empty={!agents.length}
+              onAdd={() => {
                 setNav(false);
                 setEditor("new");
               }}
-              edit={(w) => {
-                setNav(false);
-                setEditor(w);
-              }}
-            />
+            >
+              <AgentList
+                items={agents}
+                feed={feed}
+                active={wsId}
+                choose={openAgent}
+                edit={(w) => {
+                  setNav(false);
+                  setEditor(w);
+                }}
+              />
+            </SidebarSection>
           )}
         </div>
         <div className="side-foot">
