@@ -3,7 +3,7 @@ import { HostManagement } from "./HostManagement";
 import { api } from "../api";
 import type { WorkspaceSummary } from "../types";
 import { engineList, type EnginesInfo } from "./Engines";
-import { Activity, Brain, Close, Gear, Plus } from "./Icons";
+import { Activity, Brain, Close, Gear } from "./Icons";
 import { confirmDialog } from "./Dialog";
 
 const presets = {
@@ -140,34 +140,16 @@ export function AgentList({
   feed,
   active,
   choose,
-  add,
   edit,
 }: {
   items: WorkspaceSummary[];
   feed: MonitorFeed;
   active: string | null;
   choose: (w: WorkspaceSummary) => void;
-  add: () => void;
   edit: (w: WorkspaceSummary) => void;
 }) {
   return (
-    <section className="agent-list">
-      <div className="side-label ag-row">
-        <span>Agents</span>
-        <button
-          className="icon-btn small"
-          title="New agent"
-          aria-label="New agent"
-          onClick={add}
-        >
-          <Plus />
-        </button>
-      </div>
-      {!items.length && (
-        <button className="agent-add" onClick={add}>
-          Create your first agent
-        </button>
-      )}
+    <>
       {items.map((w) => {
         const plan = w.standing!.plan,
           monitor = plan.duty === "monitoring";
@@ -236,7 +218,7 @@ export function AgentList({
           </div>
         );
       })}
-    </section>
+    </>
   );
 }
 

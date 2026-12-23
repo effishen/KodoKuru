@@ -198,21 +198,6 @@ code {
   font-weight: 600;
   letter-spacing: 0.2px;
 }
-.new-ws {
-  margin: 4px 10px 10px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: none;
-  background: transparent;
-  color: var(--accent);
-  font-weight: 600;
-}
-.new-ws:hover {
-  background: var(--border);
-}
 .side-scroll {
   flex: 1;
   overflow-y: auto;
@@ -225,6 +210,32 @@ code {
   letter-spacing: 0.06em;
   color: var(--muted);
   padding: 8px 8px 4px;
+}
+.side-section + .side-section {
+  margin-top: 18px;
+  padding: 6px 0 12px;
+  border-top: 1px solid var(--border-strong);
+}
+.side-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+}
+.side-heading button,
+.side-add {
+  color: var(--accent);
+}
+.side-add {
+  background: none;
+  border: none;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 9px;
+  font-size: 13px;
+}
+.side-add:hover {
+  background: var(--border);
 }
 .ws-item,
 .agent-item {
@@ -3617,11 +3628,6 @@ textarea.code-edit {
 }
 
 /* Persistent agents use the workspace shell and the existing theme. */
-.agent-list {
-  margin-top: 18px;
-  padding: 6px 0 12px;
-  border-top: 1px solid var(--border-strong);
-}
 .ag-row,
 .ag-item,
 .ag-open,
@@ -3635,25 +3641,17 @@ textarea.code-edit {
   justify-content: space-between;
   flex-wrap: wrap;
 }
-.agent-list .side-label {
-  padding: 6px 8px;
-}
-.agent-list .side-label button {
-  color: var(--accent);
-}
 .ag-item {
   padding: 2px 5px 2px 0;
   border-radius: 9px;
 }
-.ag-item:hover,
-.agent-add:hover {
+.ag-item:hover {
   background: var(--border);
 }
 .ag-item.selected {
   background: var(--accent-soft);
 }
-.ag-open,
-.agent-add {
+.ag-open {
   background: none;
   border: none;
   text-align: left;
@@ -3664,10 +3662,6 @@ textarea.code-edit {
 .ag-open svg {
   color: var(--accent);
   flex-shrink: 0;
-}
-.agent-add {
-  color: var(--accent);
-  font-size: 13px;
 }
 .ag-clip {
   min-width: 0;

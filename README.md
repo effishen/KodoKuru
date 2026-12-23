@@ -238,6 +238,8 @@ Keep both processes running for continuous checks. Disabling a machine blocks it
 
 ## Where KodoKuru keeps data
 
+In the sidebar, select **Create your first workspace**. To add another workspace, select the **+** next to **Workspaces**.
+
 In **New workspace**, enter a name. Check the suggested path, for example `~/KodoKuruData/workspaces/shop/`. You can edit **Folder name**. Use one name inside the displayed location. KodoKuru adds a number if a suggested name is taken. If you enter a name that is already in use, choose another. Changing the display name later leaves the folder in place.
 
 ### Upgrading an existing installation
