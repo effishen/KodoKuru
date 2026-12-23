@@ -52,12 +52,12 @@ Run the script without arguments to open [Kido](https://github.com/effishen/Kido
 | 1 / 2 / 3 | Install / uninstall / update |
 | 4 / 5 / 6 | Start / stop / restart |
 | 7 | Service management |
-| 8 | Backup and restore |
+| 8 | Backup, restore or [move an old installation](#upgrading-an-existing-installation) |
 | 9 | Diagnostics and repair |
 | L / R | View logs / refresh status |
 | B / Q | Back / quit without stopping the app |
 
-Use **2** to see exactly what will be removed. Keep your data unless you are sure you no longer need it. The launcher requires a typed confirmation to delete a verified default data directory. It treats linked or custom storage separately. Stop the app before **8**. Backups contain private data and are unencrypted. Restore requires an unused destination and no service registration.
+Use **2** to see exactly what will be removed. Keep your data unless you are sure you no longer need it. The launcher requires a typed confirmation to delete a verified default data directory. It treats linked or custom storage separately. Stop the app before a backup or restore. Backups contain private data and are unencrypted. Restore requires an unused destination and no service registration.
 
 The script includes Kido. You need Bash and Python 3.10 or later for the menu. Use `kido-version` for the launcher version and `kido-status` for the local installation summary. Use **3** to check for launcher updates separately. The scheduled Kido workflow checks the upstream development branch and tests an update before it can land here. Updating this repository does not restart your machine or its services. Prefer the application update path on a Git checkout. Replacing the launcher independently modifies a tracked file.
 
@@ -225,13 +225,18 @@ Keep both processes running for continuous checks. Disabling a machine blocks it
 
 In **New workspace**, enter a name. Check the suggested path, for example `~/KodoKuruData/workspaces/shop/`. You can edit **Folder name**. Use one name inside the displayed location. KodoKuru adds a number if a suggested name is taken. If you enter a name that is already in use, choose another. Changing the display name later leaves the folder in place.
 
-**Upgrading an existing installation**
+### Upgrading an existing installation
 
-Stop any separate monitoring receiver and run `./kodokuru.sh stop`. Start `./kodokuru.sh` in a terminal and choose **4**. If the old home is in `~/.local/share/kodokuru/` or `$XDG_DATA_HOME/kodokuru/`, enter **y** to move it to `~/KodoKuruData/`. Press Enter to keep it where it is. Unattended starts keep using the old home. An explicit home skips the offer.
+If Kido finds an installation in `~/.local/share/kodokuru/` or `$XDG_DATA_HOME/kodokuru/`, you can move the whole folder to `~/KodoKuruData/` before you start or rebuild the app.
 
-The move requires an unused destination on the same file system. If both folders exist, use `--home DIR` to choose one. KodoKuru never combines the folders or replaces a destination during a move.
+1. Stop any separate `monitor --listen` receiver. Run `./kodokuru.sh` as the usual Ubuntu user.
+2. Select **8** then **3**. You can also use **1** then **4** or `./kodokuru.sh --move-data`.
+3. Check the two paths. Press Enter to cancel or enter **y** to move the settings, accounts, vault, workspaces, VM disks and any installed program together. Kido stops a running app before the move and restarts it afterwards. A stopped app stays stopped. Kido updates a verified web service registration and keeps its start-at-boot setting.
+4. Check **Data** and **Executable** in the menu. If the program is missing or the source has changed, choose **3** then **6** to rebuild. Choose **4** to start a stopped app. Log in and check your workspaces.
 
-**Moving to another Ubuntu machine**
+The destination must be absent and on the same file system. Kido never combines two homes or replaces a destination. If both exist, use `--home DIR` to choose one. An explicit `KODOKURU_HOME` skips the move. Unattended starts keep using the previous home.
+
+### Moving to another Ubuntu machine
 
 - **App:** the `kodokuru` binary. It contains the web UI and the built-in skills, templates and evals. You can replace it at any time.
 - **Home:** accounts, settings, engines, the encrypted vault, skills, evals, agents, monitoring history, user layouts and workspaces. Each workspace folder contains its files, inputs, attachments, history and VM disks. Keep this folder private. Workspace files are not encrypted by KodoKuru.
