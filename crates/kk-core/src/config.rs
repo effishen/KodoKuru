@@ -108,9 +108,13 @@ pub struct EngineConfig {
     pub max_concurrent: u32,
     #[serde(default)]
     pub tool_call_mode: ToolCallMode,
-    /// Optional `reasoning_effort` passed to the backend (low/medium/high).
+    /// Optional `reasoning_effort` passed to the backend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    /// Levels reported for this model on the last save. Absent = unknown,
+    /// empty = do not apply a workspace thinking override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supported_efforts: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
     /// Members (users who aren't admins) may use this engine in their
@@ -214,6 +218,20 @@ pub struct EngineLimits {
 
 impl EngineConfig {
     pub fn validate(&self) -> anyhow::Result<()> {
+        if let Some(levels) = &self.supported_efforts {
+            anyhow::ensure!(
+                levels.len() <= 64 && levels.iter().all(|v| valid_effort(v)),
+                "engine `{}`: invalid effort list",
+                self.id
+            );
+            anyhow::ensure!(
+                self.reasoning_effort
+                    .as_ref()
+                    .is_none_or(|e| levels.contains(e)),
+                "engine `{}`: choose an effort this model supports or use Default",
+                self.id
+            );
+        }
         if self.backend.is_agent_program() {
             // Claude Code and Codex take no sampling parameters; refuse
             // rather than silently ignore them.
@@ -225,20 +243,25 @@ impl EngineConfig {
             );
             anyhow::ensure!(
                 self.temperature.is_none() && self.extra.is_empty(),
-                "engine `{}`: Claude Code does not accept temperature or extra parameters; remove them",
+                "engine `{}`: remove temperature and extra parameters for this agent program",
                 self.id
             );
             if let Some(e) = &self.reasoning_effort {
                 anyhow::ensure!(
-                    CLAUDE_EFFORTS.contains(&e.as_str()),
-                    "engine `{}`: reasoning_effort for Claude Code must be one of {}",
-                    self.id,
-                    CLAUDE_EFFORTS.join(", ")
+                    valid_effort(e)
+                        && (self.backend != EngineBackend::ClaudeCode
+                            || self.supported_efforts.is_some()
+                            || CLAUDE_EFFORTS.contains(&e.as_str())),
+                    "engine `{}`: choose a supported reasoning effort or use Default",
+                    self.id
                 );
             }
             anyhow::ensure!(
-                self.base_url.is_empty() || self.base_url.starts_with("https://") || self.base_url.starts_with("http://127.0.0.1") || self.base_url.starts_with("http://localhost"),
-                "engine `{}`: base_url for Claude Code must be https:// (or a local http://127.0.0.1 gateway)",
+                self.base_url.is_empty()
+                    || self.base_url.starts_with("https://")
+                    || self.base_url.starts_with("http://127.0.0.1")
+                    || self.base_url.starts_with("http://localhost"),
+                "engine `{}`: use an HTTPS base URL or a local http://127.0.0.1 gateway",
                 self.id
             );
             return Ok(());
@@ -372,12 +395,18 @@ fn is_default_backend(b: &EngineBackend) -> bool {
     *b == EngineBackend::Openai
 }
 
-/// Thinking levels a workspace can choose, lowest first.
-pub const THINKING_LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
+/// A bounded provider token, also safe as a single CLI argument.
+pub fn valid_effort(s: &str) -> bool {
+    s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && s.len() <= 32
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
 
-/// The effort to send for a chosen thinking level: the nearest one this
-/// backend has (Claude Code has no "minimal"; Codex and OpenAI-compatible
-/// servers stop at "high").
+/// Choices for engines saved before model discovery or without metadata.
+pub const THINKING_LEVELS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// Compatibility mapping only when the provider supplied no list.
 pub fn effort_for(level: &str, backend: &EngineBackend) -> String {
     let level = if THINKING_LEVELS.contains(&level) {
         level
@@ -385,9 +414,9 @@ pub fn effort_for(level: &str, backend: &EngineBackend) -> String {
         "medium"
     };
     match backend {
-        EngineBackend::ClaudeCode if level == "minimal" => "low".into(),
+        EngineBackend::ClaudeCode if matches!(level, "minimal" | "none") => "low".into(),
         EngineBackend::ClaudeCode => level.into(),
-        _ if matches!(level, "xhigh" | "max") => "high".into(),
+        _ if level == "max" => "high".into(),
         _ => level.into(),
     }
 }
@@ -396,7 +425,17 @@ impl EngineConfig {
     /// This engine with the workspace's thinking level, if it chose one.
     pub fn with_thinking(mut self, settings: &WorkspaceSettings) -> Self {
         if let Some(level) = settings.thinking.as_deref().filter(|l| !l.is_empty()) {
-            self.reasoning_effort = Some(effort_for(level, &self.backend));
+            // Helpers can use a different model. Never send one model's
+            // unsupported level to another, or round a reported level down.
+            match &self.supported_efforts {
+                Some(list) if list.iter().any(|e| e == level) => {
+                    self.reasoning_effort = Some(level.to_owned())
+                }
+                None if THINKING_LEVELS.contains(&level) => {
+                    self.reasoning_effort = Some(effort_for(level, &self.backend))
+                }
+                _ => {}
+            }
         }
         self
     }
@@ -572,7 +611,7 @@ pub struct WorkspaceSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helper_engine: Option<String>,
     /// How hard the agents think, overriding their engines' own
-    /// `reasoning_effort`: minimal, low, medium, high, xhigh or max (None:
+    /// `reasoning_effort` where supported (None:
     /// the engine's setting). Mapped to the nearest level the backend has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<String>,

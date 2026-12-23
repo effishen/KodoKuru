@@ -13,13 +13,9 @@ use sha2::{Digest, Sha256};
 use std::{
     net::IpAddr,
     path::Path,
-    process::Stdio,
     time::{Duration, Instant},
 };
-use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    sync::Mutex,
-};
+use tokio::sync::Mutex;
 
 const UNAVAILABLE: &str = "unavailable";
 const TTL: u64 = 60;
@@ -174,70 +170,27 @@ fn parse(v: &Value) -> Snapshot {
     out
 }
 
-async fn send(input: &mut tokio::process::ChildStdin, v: Value) -> anyhow::Result<()> {
-    input.write_all(format!("{v}\n").as_bytes()).await?;
-    Ok(())
-}
-
-// Ignore unsolicited notifications. Cap the total output of a probe, including
-// malformed lines. Neither server errors nor account details cross the API.
-async fn response(
-    reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
-    id: u64,
-) -> anyhow::Result<Value> {
-    loop {
-        let mut line = String::new();
-        anyhow::ensure!(reader.read_line(&mut line).await? > 0, "Codex disconnected");
-        let mut reply: Value = serde_json::from_str(&line)?;
-        if reply["id"] == id && reply.get("method").is_none() {
-            anyhow::ensure!(reply["result"].is_object(), "No Codex result");
-            return Ok(reply["result"].take());
-        }
-    }
-}
-
 async fn probe(home: &Path, engine: &EngineConfig) -> anyhow::Result<Snapshot> {
-    let mut cmd = tokio::process::Command::from(codex::plain_command(home, engine)?);
-    let mut child = cmd
-        .args([
-            "app-server",
-            "--listen",
-            "stdio://",
-            "-c",
-            "check_for_update_on_startup=false",
-            "-c",
-            "cli_auth_credentials_store=\"file\"",
-            "-c",
-            "analytics.enabled=false",
-        ])
-        .current_dir(codex::config_dir(home))
-        .kill_on_drop(true)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let mut input = child.stdin.take().expect("piped input");
-    let mut reader = BufReader::new(child.stdout.take().expect("piped output").take(1024 * 1024));
-    send(&mut input, json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"kodokuru","version":env!("CARGO_PKG_VERSION")}}})).await?;
-    response(&mut reader, 1).await?;
-    send(&mut input, json!({"method":"initialized","params":{}})).await?;
-    send(
-        &mut input,
-        json!({"id":2,"method":"account/read","params":{"refreshToken":false}}),
-    )
-    .await?;
-    let account = response(&mut reader, 2).await?;
+    let mut server = crate::catalog::Probe::codex(home, engine, None).await?;
+    let account = server
+        .call(2, "account/read", json!({"refreshToken":false}))
+        .await?;
     let result = match account["account"]["type"].as_str() {
         Some("chatgpt") => {
-            send(&mut input, json!({"id":3,"method":"account/rateLimits/read","params":{"excludeResetCreditDetails":true}})).await?;
-            parse(&response(&mut reader, 3).await?)
+            let limits = server
+                .call(
+                    3,
+                    "account/rateLimits/read",
+                    json!({"excludeResetCreditDetails":true}),
+                )
+                .await?;
+            parse(&limits)
         }
         Some("apiKey") => Snapshot::empty("api_key"),
         _ if account.get("account").is_some_and(Value::is_null) => Snapshot::empty("signed_out"),
         _ => Snapshot::empty(UNAVAILABLE),
     };
-    drop(input);
-    let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
+    server.finish().await;
     Ok(result)
 }
 

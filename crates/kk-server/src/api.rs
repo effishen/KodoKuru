@@ -437,7 +437,7 @@ pub async fn get_engines(State(st): State<AppState>, a: Authed) -> R {
     let ids: std::collections::HashSet<&str> = shared.iter().map(|e| e.id.as_str()).collect();
     let engines: Vec<Value> = shared
         .iter()
-        .map(|e| json!({"id": e.id, "kind": e.kind, "backend": e.backend, "model": e.model, "notes": e.notes, "cost": e.cost, "shared": true}))
+        .map(|e| json!({"id": e.id, "kind": e.kind, "backend": e.backend, "model": e.model, "reasoning_effort": e.reasoning_effort, "supported_efforts": e.supported_efforts, "notes": e.notes, "cost": e.cost, "shared": true}))
         .collect();
     let default_chat = if ids.contains(f.default_chat.as_str()) {
         f.default_chat.clone()
@@ -497,41 +497,104 @@ pub async fn upsert_engine(
 
 #[derive(Deserialize)]
 pub struct ModelsReq {
+    #[serde(default)]
+    backend: EngineBackend,
+    #[serde(default)]
     base_url: String,
     /// A key typed into the form (not stored yet).
     #[serde(default)]
     key: Option<String>,
-    /// An engine being edited: use its stored key when none was typed.
+    /// An engine being edited. Never accept an executable from the browser.
     #[serde(default)]
     engine: Option<String>,
 }
 
-/// The models a server offers, for the engine form's model list.
+/// The same admin-only model picker for new and saved engines.
 pub async fn list_models(State(st): State<AppState>, _a: Admin, Json(r): Json<ModelsReq>) -> R {
-    let u = r.base_url.trim();
-    if !(u.starts_with("http://") || u.starts_with("https://")) {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "enter the server address first, starting with http:// or https://",
-        ));
-    }
-    let key = match r.key.filter(|k| !k.trim().is_empty()) {
-        Some(k) => Some(k),
-        None => match &r.engine {
-            Some(id) => match st.rt.engines().await.engines.iter().find(|e| &e.id == id) {
-                Some(e) => st.rt.resolve_key(&e.api_key).await?,
-                None => None,
-            },
-            None => None,
+    let url = r.base_url.trim().trim_end_matches('/');
+    let saved = match r.engine.as_deref() {
+        None => None,
+        Some(id) => Some(
+            st.rt
+                .engine(id)
+                .await
+                .filter(|e| e.backend == r.backend)
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Check the selected engine."))?,
+        ),
+    };
+    let key = match r.key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        Some(key) if r.backend != EngineBackend::Codex => Some(key.to_owned()),
+        _ => match &saved {
+            Some(e) if !e.api_key.is_empty() => {
+                if r.backend == EngineBackend::Openai
+                    && e.base_url.trim().trim_end_matches('/') != url
+                {
+                    return Err(err(
+                        StatusCode::BAD_REQUEST,
+                        "Enter a key for the new server address.",
+                    ));
+                }
+                st.rt.resolve_key(&e.api_key).await?
+            }
+            _ => None,
         },
     };
-    match st.rt.client.list_models(u, key.as_deref()).await {
-        Ok(models) => Ok(Json(json!({"models": models}))),
-        Err(e) => Err(err(
-            StatusCode::BAD_GATEWAY,
-            format!("couldn't list the models: {e}"),
-        )),
-    }
+    let root = &st.rt.home.root;
+    let lookup = async {
+        match r.backend {
+            EngineBackend::Codex => {
+                let engine = match saved {
+                    Some(e) => e,
+                    None => st.rt.codex_engine().await,
+                };
+                kk_agent::catalog::codex_models(root, &engine, key.as_deref())
+                    .await
+                    .map_err(|_| {
+                        "Cannot read the Codex model list. Check the installation and sign-in."
+                            .to_owned()
+                    })
+            }
+            EngineBackend::ClaudeCode if key.is_none() => {
+                let engine = match saved {
+                    Some(e) => e,
+                    None => {
+                        let mut defaults = st.rt.claude_engine().await;
+                        defaults.base_url.clear();
+                        defaults
+                    }
+                };
+                kk_agent::catalog::claude_models(root, &engine).await
+                    .map_err(|_| "Cannot read the Claude Code model list. Check the installation and sign-in.".to_owned())
+            }
+            backend => {
+                let anthropic = backend == EngineBackend::ClaudeCode;
+                let base = if anthropic {
+                    saved
+                        .as_ref()
+                        .map(|e| e.base_url.trim())
+                        .filter(|u| !u.is_empty())
+                        .unwrap_or("https://api.anthropic.com")
+                } else {
+                    url
+                };
+                st.rt
+                    .client
+                    .list_models(base, key.as_deref(), anthropic)
+                    .await
+                    .map_err(|e| e.to_string())
+            }
+        }
+    };
+    let models = tokio::time::timeout(std::time::Duration::from_secs(15), lookup)
+        .await
+        .map_err(|_| {
+            err(
+                StatusCode::GATEWAY_TIMEOUT,
+                "The model list took too long. Try again.",
+            )
+        })?
+        .map_err(|e| err(StatusCode::BAD_GATEWAY, e))?;
+    Ok(Json(json!({"models":models})))
 }
 
 pub async fn delete_engine(State(st): State<AppState>, _a: Admin, Path(id): Path<String>) -> R {
@@ -1378,14 +1441,18 @@ pub async fn put_settings(
 ) -> R {
     let w = ws(&st, &a, &id).await?;
     if let Some(t) = s.thinking.as_deref().filter(|t| !t.is_empty()) {
-        if !kk_core::THINKING_LEVELS.contains(&t) {
-            return Err(err(
-                StatusCode::BAD_REQUEST,
-                format!(
-                    "thinking level is one of {}",
-                    kk_core::THINKING_LEVELS.join(", ")
-                ),
-            ));
+        if !kk_core::THINKING_LEVELS.contains(&t) && s.thinking != w.settings().thinking {
+            let engine = st.rt.chat_engine(&s, None).await?;
+            if !engine
+                .supported_efforts
+                .as_ref()
+                .is_some_and(|list| list.iter().any(|v| v == t))
+            {
+                return Err(err(
+                    StatusCode::BAD_REQUEST,
+                    "Choose a thinking level for this model.",
+                ));
+            }
         }
     }
     for e in [

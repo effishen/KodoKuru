@@ -2,6 +2,7 @@
 //! demand, fresh-context helpers for delegated tasks, tools, and the loop.
 
 pub mod agent;
+pub mod catalog;
 pub mod claude;
 pub mod claude_setup;
 pub mod codex;

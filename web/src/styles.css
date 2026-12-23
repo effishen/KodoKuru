@@ -2039,6 +2039,18 @@ details.budgets > label {
   margin: 0 0 10px;
   font-size: 15px;
 }
+.engine-form .models-hint {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: baseline;
+  overflow-wrap: anywhere;
+}
+.engine-form select {
+  max-width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
 .engine-head {
   display: flex;
   align-items: center;

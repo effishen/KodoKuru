@@ -1,3 +1,4 @@
+import { effortLabel, effortLevels } from "./ModelPicker";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import type { Stream } from "../hooks";
@@ -1517,20 +1518,6 @@ function ActivityLine({
   );
 }
 
-const THINKING: {
-  id: string;
-  label: string;
-  claude?: boolean;
-  others?: boolean;
-}[] = [
-  { id: "minimal", label: "Minimal", others: true },
-  { id: "low", label: "Low", claude: true, others: true },
-  { id: "medium", label: "Medium", claude: true, others: true },
-  { id: "high", label: "High", claude: true, others: true },
-  { id: "xhigh", label: "Extra high", claude: true },
-  { id: "max", label: "Max", claude: true },
-];
-
 /** The row under the chat box: attach on the left; on the right, quick
  *  pickers for this workspace's engine, thinking level and way of working.
  *  Each change saves the workspace settings and applies from the next model
@@ -1577,14 +1564,16 @@ function ComposerBar({
     main?.agent.engine ||
     (ws.manifest.standing ? settings.default_engine : undefined);
   const globalDefault = defaultChat(info);
-  const engineId = fixed || settings.default_engine || globalDefault;
+  const engineId =
+    fixed || settings.default_engine || globalDefault || chat[0]?.id;
   const engine = chat.find((e) => e.id === engineId);
   const health = (id: string) => info?.health.find((h) => h.id === id)?.status;
-  const claude = engine?.backend === "claude_code";
-  const levels = THINKING.filter((l) => (claude ? l.claude : l.others));
-  const thinking = settings.thinking ?? "";
-  const level = THINKING.find((l) => l.id === thinking);
+  const levels = effortLevels(engine);
+  const thinking = levels.includes(settings.thinking ?? "")
+    ? settings.thinking
+    : null;
   const own = engine?.reasoning_effort;
+  const activeEffort = thinking || own;
   const monitoring = ws.manifest.standing?.plan.duty === "monitoring";
   const plan = settings.approval_mode === "plan_first";
   const open =
@@ -1608,21 +1597,28 @@ function ComposerBar({
               .filter(Boolean)
               .join(" · "),
             checked: e.id === engineId,
-            onClick: () => save({ default_engine: e.id }),
+            onClick: () =>
+              save({
+                default_engine: e.id,
+                thinking:
+                  thinking && effortLevels(e).includes(thinking)
+                    ? thinking
+                    : null,
+              }),
           })),
         ]
       : menu?.which === "thinking"
         ? [
             {
-              label: `Engine default${own ? ` (${own})` : ""}`,
+              label: `Engine default${own ? ` (${effortLabel(own)})` : ""}`,
               hint: "The setting of the engine",
               checked: !thinking,
               onClick: () => save({ thinking: null }),
             },
             ...levels.map((l) => ({
-              label: l.label,
-              checked: thinking === l.id,
-              onClick: () => save({ thinking: l.id }),
+              label: effortLabel(l),
+              checked: thinking === l,
+              onClick: () => save({ thinking: l }),
             })),
           ]
         : [
@@ -1678,16 +1674,17 @@ function ComposerBar({
         </button>
         <button
           className={`bar-btn ${thinking ? "set" : ""}`}
-          title="How much the model thinks in this workspace"
+          title={
+            levels.length
+              ? "How much the model thinks in this workspace"
+              : "This model has no reasoning effort control"
+          }
+          disabled={!levels.length}
           aria-haspopup="menu"
           onClick={open("thinking")}
         >
           <span className="bar-label">
-            {level
-              ? level.label
-              : own
-                ? (THINKING.find((l) => l.id === own)?.label ?? own)
-                : "Thinking"}
+            {activeEffort ? effortLabel(activeEffort) : "Thinking"}
           </span>
           <Chevron open size={12} />
         </button>
