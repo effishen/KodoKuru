@@ -8,6 +8,7 @@ mod monitor;
 pub mod monitor_link;
 mod services;
 mod telemetry;
+mod usage;
 
 mod api;
 pub mod auth;
@@ -54,6 +55,7 @@ pub fn router(state: AppState) -> Router {
     let _ = state.rt.monitor_read.set(monitor::model_view);
     let api = Router::new()
         .merge(agents::routes())
+        .merge(usage::routes())
         .route("/state", get(get_state))
         .route("/me/ui", get(get_ui_prefs).put(put_ui_prefs))
         .route("/setup", post(setup))

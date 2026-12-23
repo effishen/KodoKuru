@@ -701,6 +701,24 @@ async fn invoke(
     let (session, upto) = claude::current_session(ws, &agent.id, &engine.id)?;
 
     let hist = context::load(ws.store(), &agent.id)?;
+    // A local engine can complete a request while the plan is low. Do
+    // not replay those user messages as new work when Codex returns.
+    let (session, upto) = hist
+        .events
+        .iter()
+        .rev()
+        .find_map(|e| match &e.kind {
+            EventKind::Assistant {
+                engine: source,
+                tool_calls,
+                cut_off: None,
+                ..
+            } if source != &engine.id && e.seq > upto && tool_calls.is_empty() => {
+                Some((None, e.seq))
+            }
+            _ => None,
+        })
+        .unwrap_or((session, upto));
     let agents = ws.agents()?;
     let pending: Vec<&Event> = hist
         .events

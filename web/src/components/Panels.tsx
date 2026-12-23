@@ -488,8 +488,8 @@ function ClaudeInspector({ d, wsId }: { d: any; wsId: string }) {
       </details>
       <h4>Runs</h4>
       <p className="muted small">
-        One row per Claude Code run (a turn can include many model calls and
-        tools). Tokens are as Claude Code reports them.{" "}
+        Each row shows one run. A run can include several model calls and
+        tools. Token counts come from {d.backend === "codex" ? "Codex" : "Claude Code"}.{" "}
         <button className="link small" onClick={() => exportFor(wsId)}>
           Export diagnostics
         </button>

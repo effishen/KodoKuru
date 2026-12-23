@@ -104,6 +104,7 @@ pub struct Runtime {
     pub claude: Arc<crate::claude_setup::Setup>,
     /// Installing and signing in Codex from the web interface.
     pub codex: Arc<crate::codex_setup::Setup>,
+    pub usage: crate::usage::Meter,
     /// User accounts (names and roles; no secrets), for ownership checks.
     users: std::sync::RwLock<Vec<UserInfo>>,
 }
@@ -140,6 +141,7 @@ impl Runtime {
             mcp: Default::default(),
             claude: Default::default(),
             codex: Default::default(),
+            usage: Default::default(),
             users: std::sync::RwLock::new(users),
         }))
     }

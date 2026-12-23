@@ -206,8 +206,8 @@ impl std::error::Error for LlmError {}
 
 #[derive(Clone)]
 pub struct Client {
-    /// One HTTP client per connect timeout (reqwest sets it per client).
-    http: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, reqwest::Client>>>,
+    /// Separate direct-only local fallback requests from ordinary engine traffic.
+    http: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<(u64, bool), reqwest::Client>>>,
 }
 
 impl Default for Client {
@@ -487,9 +487,15 @@ impl Client {
         self.http
             .lock()
             .unwrap()
-            .entry(secs)
+            .entry((secs, engine.local_fallback))
             .or_insert_with(|| {
-                reqwest::Client::builder()
+                let mut builder = reqwest::Client::builder();
+                if engine.local_fallback {
+                    builder = builder
+                        .no_proxy()
+                        .redirect(reqwest::redirect::Policy::none());
+                }
+                builder
                     .connect_timeout(Duration::from_secs(secs))
                     .pool_idle_timeout(Duration::from_secs(60))
                     .build()

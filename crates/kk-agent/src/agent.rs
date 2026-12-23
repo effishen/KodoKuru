@@ -437,6 +437,11 @@ async fn run_turns(
     if engine.backend == EngineBackend::ClaudeCode {
         return crate::claude::run_turns(ws, agent, ctl, mode, &engine).await;
     }
+    let engine = if engine.backend == EngineBackend::Codex && engine.api_key.is_empty() {
+        crate::usage::before_run(ws, agent, ctl, engine).await?
+    } else {
+        engine
+    };
     if engine.backend == EngineBackend::Codex {
         return crate::codex::run_turns(ws, agent, ctl, mode, &engine).await;
     }

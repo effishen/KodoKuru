@@ -123,6 +123,7 @@ impl WorkspaceDir {
             std::fs::create_dir_all(root.join(d))?;
         }
         let manifest = WorkspaceManifest {
+            usage_guard: None,
             schema_version: if standing.is_some() {
                 AGENT_MANIFEST_VERSION
             } else {
