@@ -41,7 +41,18 @@ Select **1** to install. Use **4** to start an installed program. The installed 
 
 The menu compares **Source version** with **Installed version**. The short ID beside each version identifies the Rust and web files used for that build. Two builds can have the same version number and different IDs. A new clone of the same files keeps the same ID. Older installations can have no ID.
 
-Choose **3** then **6** to rebuild from the current checkout. Review the plan before you confirm. A running app restarts. A stopped app stays stopped. Use **3** then **2** if you also want to fetch an application update and restart.
+### Update the application
+
+The menu shows only available actions. The numbers stay the same. Choose **3** for updates.
+
+| Key | Action |
+| --- | --- |
+| 1 | Update source code, including the launcher. Skip the build and leave the app alone. |
+| 2 | Update the source and build the app. Start or restart it later to load the new version. |
+| 3 | Update the source, build the app and restart it. This option needs a running app. |
+| 4 | Rebuild from local source. A running app restarts after a successful build. A stopped app stays stopped. |
+
+On a fresh clone, **3** then **1** updates the source only. Choose **1** on the main menu to install. If the source and installed versions differ after a pull, use **3** then **4**. A local build skips the Git pull. It can still need tools and dependencies.
 
 ## Launcher menu
 
@@ -59,13 +70,13 @@ Run the script without arguments to open [Kido](https://github.com/effishen/Kido
 
 Use **2** to see exactly what will be removed. Keep your data unless you are sure you no longer need it. The launcher requires a typed confirmation to delete a verified default data directory. It treats linked or custom storage separately. Stop the app before a backup or restore. Backups contain private data and are unencrypted. Restore requires an unused destination and no service registration.
 
-The script includes Kido. You need Bash and Python 3.10 or later for the menu. Use `kido-version` for the launcher version and `kido-status` for the local installation summary. Use **3** to check for launcher updates separately. The scheduled Kido workflow checks the upstream development branch and tests an update before it can land here. Updating this repository does not restart your machine or its services. Prefer the application update path on a Git checkout. Replacing the launcher independently modifies a tracked file.
+The script includes Kido. You need Bash and Python 3.10 or later for the menu. Use `kido-version` for the launcher version and `kido-status` for the local installation summary. The repository tests and includes Kido updates. Maintainers can use `launcher-check` and `launcher-update` to manage the launcher separately. The latter edits a tracked file.
 
 ### Web app service
 
-Choose **7** then **1** to run the web app through your systemd user manager. The menu shows the path and asks before it enables user lingering. This lets your services run before login. The local unit at `~/.config/systemd/user/kodokuru.service` runs the executable in your data folder. It starts in the foreground without fetching updates or running the interactive prerequisite checks.
+Choose **1** then **2** for a new installation, or **7** then **1** for an installed web app. Both use your systemd user manager. The menu shows the path and asks before it enables user lingering. This lets your services run before login. The local unit at `~/.config/systemd/user/kodokuru.service` runs the executable in your data folder. It starts in the foreground without fetching updates or running the interactive prerequisite checks.
 
-If your previous service used `target/release/kodokuru` in the checkout, use **5** to stop it. Then choose **9** and **2** to rebuild, update the registration and start it. For an old manual installation, choose **3** then **6** to install the program in the data folder.
+If your previous service used `target/release/kodokuru` in the checkout, use **5** to stop it. Then choose **9** and **2** to rebuild, update the registration and start it. If an old manual copy is still running from the checkout, stop it with **5**. Choose **1** to install the program in the data folder.
 
 Service setup stores the app ID and start-at-boot choice in `~/KodoKuruData/kido-service.json` by default. After moving your data to another machine, choose **7** then **5** to register the service there. The menu uses the program in your data folder. Removing a registration through **7** clears the preference. Uninstalling through **2** with data kept preserves the preference.
 
@@ -95,7 +106,7 @@ On a regular account, the launcher uses a 20-second network timeout for APT. A s
 
 The launcher installs the SFTP module separately so its optional SSH server recommendation is skipped. It leaves existing SSH services in place.
 
-Use **3** to prepare an application update or update and restart. Preparing an update from Kido leaves a stopped app stopped. Use **6** to restart. The original direct commands remain available.
+Choose **4** on the main menu to start a stopped app. Choose **6** to restart a running app. The direct commands remain available.
 
 ```sh
 ./kodokuru.sh --update          # get and build the newest version; the running KodoKuru continues
@@ -195,7 +206,7 @@ Use this service if you want the host to check for a missed KodoKuru heartbeat, 
 
 **Tailscale is optional.** KodoKuru never installs it. The maintenance menu offers a restart only when the local service is active. It offers an upgrade only if the Tailscale package is installed and the local APT cache shows a newer version. Monitoring does not refresh the cache. Remote machines only send readings.
 
-A regular user can press **7** then **H** to check host service status. The administrator menu also has **Start**, **Stop**, **Remove**, and an option to install a reviewed prebuilt helper from `target/release/kodokuru-host`. Stop disables startup at boot. Remove keeps the account, packages, app, builds and workspaces. Finish any approved action before stopping, updating or removing the service. Changing the service clears pending requests and does not interrupt an approval that is already running.
+A regular user can press **7** then **H** to check host service status. The administrator menu shows the applicable start, stop and removal actions. It also offers to install a reviewed prebuilt helper if available at `target/release/kodokuru-host`. Stop disables startup at boot. Remove keeps the account, packages, app, builds and workspaces. Finish any approved action before stopping, updating or removing the service. Changing the service clears pending requests and does not interrupt an approval that is already running.
 
 The same service commands are available as `./kodokuru.sh host` followed by `setup`, `install` (prebuilt), `status`, `start`, `stop` or `remove`. These explicit commands skip the menu. The launcher cannot approve maintenance requests.
 
@@ -232,7 +243,7 @@ If Kido finds an installation in `~/.local/share/kodokuru/` or `$XDG_DATA_HOME/k
 1. Stop any separate `monitor --listen` receiver. Run `./kodokuru.sh` as the usual Ubuntu user.
 2. Select **8** then **3**. You can also use **1** then **4** or `./kodokuru.sh --move-data`.
 3. Check the two paths. Press Enter to cancel or enter **y** to move the settings, accounts, vault, workspaces, VM disks and any installed program together. Kido stops a running app before the move and restarts it afterwards. A stopped app stays stopped. Kido updates a verified web service registration and keeps its start-at-boot setting.
-4. Check **Data** and **Executable** in the menu. If the program is missing or the source has changed, choose **3** then **6** to rebuild. Choose **4** to start a stopped app. Log in and check your workspaces.
+4. Check **Data** and **Executable** in the menu. If the program is missing, choose **1** to install it. If the source has changed, choose **3** then **4** to rebuild. Choose **4** to start a stopped app. Log in and check your workspaces.
 
 The destination must be absent and on the same file system. Kido never combines two homes or replaces a destination. If both exist, use `--home DIR` to choose one. An explicit `KODOKURU_HOME` skips the move. Unattended starts keep using the previous home.
 
@@ -242,7 +253,7 @@ The destination must be absent and on the same file system. Kido never combines 
 - **Home:** accounts, settings, engines, the encrypted vault, skills, evals, agents, monitoring history, user layouts and workspaces. Each workspace folder contains its files, inputs, attachments, history and VM disks. Keep this folder private. Workspace files are not encrypted by KodoKuru.
   1. Stop the optional `monitor --listen` process. Run `kodokuru stop` to shut down KodoKuru and its VMs.
   2. Clone the repository on the new host. Before the first start, copy the entire data home to the new user's `~/KodoKuruData/`. Preserve hidden files, permissions and symbolic links. Make sure the new account owns the copy. Keep the original until you have checked the copy.
-  3. Run `./kodokuru.sh` there. Choose **3** then **6** if the CPU or system libraries differ. Choose **1** if the executable is missing. Log in with your existing admin account. Check VM support on the new host and set up any optional OS services or external certificates there.
+  3. Run `./kodokuru.sh` there. Choose **3** then **4** if the CPU or system libraries differ. Choose **1** if the executable is missing. Log in with your existing admin account. Check VM support on the new host and set up any optional OS services or external certificates there.
   4. For a new machine ID, enable the monitoring options you need. Review the assigned machines and save each agent in **Agent settings**. The previous host keeps its own history. Check the receiver address and certificate before you restart it.
 - **Cache:** the managed Lima, the Ubuntu base images and other downloads. You can safely delete it. KodoKuru fills it again when necessary.
 

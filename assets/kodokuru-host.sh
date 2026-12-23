@@ -203,29 +203,49 @@ manage() {
 }
 
 menu() {
-  local choice confirm cmd
+  local choice confirm cmd ready running listening enabled exists
+  local -A actions
   while true; do
     summary
+    actions=([2]=status)
     if (( EUID == 0 )); then
-      say "[1] Set up or update   [2] Status   [3] Start at boot and now"
-      say "[4] Stop and disable   [5] Remove   [6] Install a trusted prebuilt helper"
-      say "[Enter] Exit"
+      exists=0 ready=0 running=0 listening=0 enabled=0
+      if [[ -e "$bin" || -e "$units/$service" || -e "$units/$socket" ]]; then exists=1; fi
+      if [[ -x "$bin" && -f "$units/$service" && -f "$units/$socket" ]]; then ready=1; fi
+      if [[ -d /run/systemd/system ]]; then
+        actions[1]=setup
+        say "[1] Set up or update"
+        if (( exists )); then
+          if systemctl is-active --quiet "$service"; then running=1; fi
+          if systemctl is-active --quiet "$socket"; then listening=1; fi
+          if systemctl is-enabled --quiet "$service"; then enabled=1; fi
+          if (( ready && (!running || !listening || !enabled) )); then
+            actions[3]=start
+          fi
+          if (( running || listening || enabled )); then actions[4]=stop; fi
+          actions[5]=remove
+        fi
+        if [[ -f "$output" && -x "$output" && ! -L "$output" ]]; then actions[6]=install; fi
+      else
+        say "INFO Start systemd to manage the Host service."
+      fi
     else
-      say "[2] Status   [Enter] Exit"
       say "Use the root console and its own trusted checkout to manage the service."
     fi
-    read -rp "Choose an option > " choice || return 0
+    say "[2] Status"
+    if [[ -v actions[3] ]]; then say "[3] Start and enable at boot"; fi
+    if [[ -v actions[4] ]]; then say "[4] Stop and disable"; fi
+    if [[ -v actions[5] ]]; then say "[5] Remove Host helper"; fi
+    if [[ -v actions[6] ]]; then say "[6] Install a trusted prebuilt helper"; fi
+    say "[Q] Quit"
+    say "ACTION REQUIRED Choose an option. Press Enter to exit."
+    read -r choice || return 0
     case "$choice" in
       ""|q|Q) return 0 ;;
-      1) cmd=setup ;;
-      2) cmd=status ;;
-      3) cmd=start ;;
-      4) cmd=stop ;;
-      5) cmd=remove ;;
-      6) cmd=install ;;
-      *) say "Choose one of the listed options."; continue ;;
+      [1-6]) cmd="${actions[$choice]:-}" ;;
+      *) cmd="" ;;
     esac
-    if [[ "$cmd" != status ]] && (( EUID != 0 )); then continue; fi
+    if [[ -z "$cmd" ]]; then say "Choose one of the listed options."; continue; fi
     case "$cmd" in
       setup|install)
         say "Create a locked account if needed. Install and enable the host service. Pending requests will clear."
@@ -234,11 +254,15 @@ menu() {
         else
           say "Use the reviewed root-owned helper at $output."
         fi ;;
-      stop|remove) say "Clear pending requests. Keep the account, app, packages and all workspaces." ;;
+      start) say "START Enable $service and start it with $socket." ;;
+      stop|remove)
+        if [[ "$cmd" == remove ]]; then say "REMOVE $bin, $units/$service and $units/$socket"; fi
+        say "Clear pending requests. Keep the account, app, packages and all workspaces." ;;
     esac
     case "$cmd" in
-      setup|install|stop|remove)
-        read -rp "Confirm $cmd [y/N] > " confirm || return 0
+      setup|install|start|stop|remove)
+        say "ACTION REQUIRED Confirm $cmd [y/N]. Press Enter to cancel."
+        read -r confirm || return 0
         [[ "$confirm" =~ ^[yY]([eE][sS])?$ ]] || { say "Cancelled."; continue; }
         ;;
     esac
