@@ -3,7 +3,7 @@
 # Kido. Edit only the JSON between the first two delimiter lines.
 # KIDO NATIVE 1
 case "${1:-}" in
-    ""|--install-service|--uninstall-service|menu|--menu|kido-status|kido-version|launcher-check|launcher-update|install|install-start|uninstall|purge|service-install|service-remove|enable|disable|backup|restore) ;;
+    ""|--install-service|--uninstall-service|menu|--menu|kido-status|kido-version|kido-source-id|launcher-check|launcher-update|install|install-start|uninstall|purge|service-install|service-remove|enable|disable|backup|restore) ;;
     *)
 # Explicit CLI and app-specific build operations.
 set -euo pipefail
@@ -12,7 +12,10 @@ if (( EUID == 0 )); then export PATH=/usr/sbin:/usr/bin:/sbin:/bin; fi
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT="$(dirname "$SELF")"
 LAUNCH_DIR="$PWD"
-BIN="${KODOKURU_BIN:-$ROOT/target/release/kodokuru}"
+DATA="${KODOKURU_HOME:-$HOME/KodoKuruData}"
+OLD_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/kodokuru"
+if [[ -z "${KODOKURU_HOME:-}" && -f "$OLD_HOME/kodokuru.toml" && ! -e "$DATA" ]]; then DATA="$OLD_HOME"; fi
+BIN="${KODOKURU_BIN:-$DATA/releases/kodokuru}"
 MIN_RUST="1.89"
 NODE_MAJOR="22"
 NODE_MIRROR="${KODOKURU_NODE_MIRROR:-https://nodejs.org/dist}"
@@ -81,8 +84,8 @@ while [ $i -lt ${#args[@]} ]; do
     --no-doctor) NO_DOCTOR=1 ;;
     --cache) GLOBAL+=("$a" "${args[$((i + 1))]:-}"); PASS+=("$a"); i=$((i + 1)); CACHE_ARG="${args[$i]:-}"; a="$CACHE_ARG" ;;
     --cache=*) CACHE_ARG="${a#--cache=}"; GLOBAL+=("$a") ;;
-    --home) GLOBAL+=("$a" "${args[$((i + 1))]:-}"); PASS+=("$a"); i=$((i + 1)); a="${args[$i]:-}" ;;
-    --home=*) GLOBAL+=("$a") ;;
+    --home) GLOBAL+=("$a" "${args[$((i + 1))]:-}"); PASS+=("$a"); i=$((i + 1)); a="${args[$i]:-}"; DATA=$a ;;
+    --home=*) GLOBAL+=("$a"); DATA=${a#--home=} ;;
     -h | --help | -V | --version) INFO_ONLY=1 ;;
     -*) ;;
     *) [ -z "$CMD" ] && CMD="$a" && CMD_POS=${#PASS[@]} ;;
@@ -90,6 +93,12 @@ while [ $i -lt ${#args[@]} ]; do
   PASS+=("$a")
   i=$((i + 1))
 done
+[[ -n "$DATA" ]] || die "Choose a data folder."
+if [[ "$DATA" != /* ]]; then DATA="$LAUNCH_DIR/$DATA"; fi
+BIN="${KODOKURU_BIN:-$DATA/releases/kodokuru}"
+if [[ -z "${KODOKURU_BIN:-}" && ( -L "$DATA" || -L "$DATA/releases" || -L "$BIN" ) ]]; then
+  die "Check the data folder and program links at $DATA/releases before starting."
+fi
 # `restart` and `update` (in a git checkout) mean the same as the flags.
 case "$CMD" in
   restart) WANT_RESTART=1 ;;
@@ -642,15 +651,35 @@ build_web() {
 build_rust() {
   ensure_rust
   cd "$ROOT"
-  if [ ! -x "$BIN" ]; then
-    say "building KodoKuru (the first build takes a few minutes)"
-    cargo build --release -p kodokuru
-    REBUILT=1
-  elif newer_than "$BIN" crates assets web/dist Cargo.toml Cargo.lock; then
-    say "rebuilding KodoKuru"
-    cargo build --release -p kodokuru
-    REBUILT=1
+  local built="${CARGO_TARGET_DIR:-$ROOT/target}/release/kodokuru" dir="$DATA/releases" id version temp
+  id="$("$SELF" kido-source-id)"
+  [[ "$id" =~ ^[[:xdigit:]]{64}$ && "$id" == "$BUILD_ID" ]] || die "Source changed during the build. Retry."
+  say "BUILD KodoKuru from $ROOT. The first build can take several minutes."
+  cargo build --locked --release -p kodokuru
+  [[ -x "$built" && "$("$SELF" kido-source-id)" == "$id" ]] || die "Check the build output and source at $ROOT."
+  REBUILT=1
+  if [[ -n "${KODOKURU_BIN:-}" ]]; then return 0; fi
+  version="$("$built" --version)"
+  [[ "$version" == "kodokuru "* ]] || die "Cannot verify $built."
+  say "INSTALL $built in $dir"
+  (umask 077; mkdir -p "$dir")
+  [[ -O "$DATA" && -O "$dir" && ! -L "$dir" && ! -L "$DATA" ]] || die "Check ownership at $dir."
+  for temp in "$BIN" "$dir/SOURCE" "$dir/VERSION"; do
+    [[ ! -L "$temp" && ( ! -e "$temp" || ( -f "$temp" && -O "$temp" ) ) ]] || die "Preserving unexpected path $temp."
+  done
+  temp=$(mktemp "$dir/.install.XXXXXXXX")
+  if ! install -m 0700 "$built" "$temp" || ! cmp -s "$built" "$temp" ||
+     ! mv -fT "$temp" "$BIN"; then
+    unlink "$temp"
+    die "Could not install $BIN."
   fi
+  temp=$(mktemp "$dir/.version.XXXXXXXX")
+  printf '%s\n' "${version#kodokuru }" > "$temp"
+  mv -fT "$temp" "$dir/VERSION"
+  temp=$(mktemp "$dir/.source.XXXXXXXX")
+  printf '%s\n' "$id" > "$temp"
+  mv -fT "$temp" "$dir/SOURCE"
+  say "VERIFY Installed $version at $BIN from ${id:0:12}."
 }
 
 # -------------------------------------------------------------------- run
@@ -669,6 +698,7 @@ with_cmd() {
 prepare() { # install what's missing and build what changed
   install_packages
   ensure_kvm
+  BUILD_ID="$("$SELF" kido-source-id)"
   build_web
   build_rust
   # Resolve a relative --home against the directory the user started in.
@@ -694,7 +724,10 @@ if [[ -n "$KIDO_NATIVE" ]]; then
 fi
 
 if [ $HEAVY -eq 0 ]; then
-  [ -x "$BIN" ] || { install_packages; build_web; build_rust; }
+  if [[ ! -x "$BIN" && -x "$ROOT/target/release/kodokuru" && -z "${KODOKURU_BIN:-}" ]]; then
+    BIN="$ROOT/target/release/kodokuru"
+  fi
+  [ -x "$BIN" ] || { install_packages; BUILD_ID="$("$SELF" kido-source-id)"; build_web; build_rust; }
   cd "$LAUNCH_DIR"
   for a in "${PASS[@]}"; do
     if [ "$a" = "-h" ] || [ "$a" = "--help" ]; then
@@ -807,7 +840,7 @@ exec python3 -I -B /dev/fd/3 "$0" "$@" 4<<'KIDO_APP' 3<<'KIDO_ENGINE'
 }
 KIDO_APP
 # Kido engine API 1
-VERSION = "0.1.0-dev.1"
+VERSION = "0.1.0-dev.2"
 
 import argparse
 import contextlib
@@ -1320,6 +1353,8 @@ class App:
         self.purge_marker = None
         self.can_backup = True
         self.stale_path = None
+        self.build_dir = None
+        self.prepared_dir = None
         self.missing = [cmd for cmd in settings.get("packages", {}) if not shutil.which(cmd)]
         self.timeout = settings.get("timeout", 15)
         self.is_native = bool(settings.get("native"))
@@ -1349,6 +1384,7 @@ class App:
         if self.active and self.pid and self.pid != self.service_pid:
             self.reason = "Two different processes were detected. Check the service and manual instance."
         self.running = bool(self.pid or self.active)
+        self.can_move = "move-data" in self.hooks and not (self.reason or self.recovery)
         if self.service and not self.installed and not self.recovery:
             self.recovery = f"Missing executable {self.binary}. Select 9 then 2 to rebuild."
         self.targets = [p for p in self.binaries if os.path.lexists(p)] + self.transient_targets
@@ -1395,6 +1431,8 @@ class App:
         if self.recovery:
             if self.system:
                 log("ACTION Select 9 to check repair options.")
+        elif self.can_move:
+            log("NEXT Select 8 then 3 to move the existing installation without reinstalling.")
         elif not self.service and self.saved_boot is not None:
             state = "enabled" if self.saved_boot else "disabled"
             log(f"FOUND Saved service settings. Select 7 then 5 to register here with start at boot {state}.")
@@ -1428,7 +1466,7 @@ class App:
                 old = re.search(rb'^ExecStart="(/[a-zA-Z0-9._ /-]+)"', existing, re.MULTILINE)
                 previous = Path(os.fsdecode(old[1])) if old else None
                 if (previous and self.is_native and str(previous).endswith("/" + self.cfg["entry"])
-                        and not previous.exists() and existing == expected.replace(
+                        and (not previous.exists() or previous == self.source) and existing == expected.replace(
                             unit_quote(self.service_binary, True).encode(), unit_quote(previous, True).encode(), 1)):
                     self.stale_path = previous
                     self.recovery = f"Old service path {previous}. Choose 9 then 2 to update it."
@@ -1447,7 +1485,7 @@ class App:
         state = info["ActiveState"]
         self.active = state in ("active", "activating", "reloading", "deactivating")
         if self.stale_path and self.active:
-            self.reason = "Stop the old service before changing its path."
+            self.recovery = f"Old service path {self.stale_path}. Choose 5 to stop, then 9 then 2 to repair."
         if self.active and not self.service_pid:
             self.recovery = self.recovery or f"The service is {state} ({info.get('SubState', 'unknown')})."
         if not self.system and self.boot == "Enabled":
@@ -1467,6 +1505,11 @@ class App:
             ("Start at boot", self.boot if self.service else "Unavailable"),
             ("Dependencies", "Missing " + ", ".join(self.missing) if self.missing else "Basic checks passed"),
             ("Source", SRC), ("Executable", self.binary), ("Data", self.data)]
+        if self.build_dir is not None:
+            source, built, pending, advice = self.compare_build()
+            rows[2:3] = [("Source version", source), ("Installed version", built)]
+            if pending:
+                rows.insert(4, ("Prepared version", pending))
         if self.url and self.running and not self.reason:
             rows.append(("Access", self.url))
         for label, value in rows:
@@ -1476,6 +1519,36 @@ class App:
         if self.reason or self.recovery:
             log("ATTENTION " + (self.reason or self.recovery))
         self.offer()
+        if self.build_dir is not None and advice and not (self.reason or self.recovery or self.can_move):
+            log("RECOMMEND " + advice)
+
+    def compare_build(self):
+        # Never execute a program from a copied data folder to inspect its version.
+        source = cargo_version()
+        current = source_id()
+        def describe(folder, fallback="Unknown"):
+            stamp = read_text(folder / "SOURCE", 80)
+            version = read_text(folder / "VERSION", 96) or fallback
+            return version + ("  " + stamp[:12] if stamp else ""), stamp, version
+        label = source + ("  " + current[:12] if current else "")
+        if not self.installed:
+            return label, "None", "", ""
+        built, stamp, version = describe(self.build_dir, self.version)
+        pending, advice = "", ""
+        if self.prepared_dir:
+            pending, ready, _ = describe(self.prepared_dir)
+            if current and ready == current:
+                return label, built, pending, "The update is ready. Select 6 to restart." if self.running else "The update is ready. Select 3 then 6 to apply it."
+        if source != "Unknown" and (source != version or current != stamp or not stamp):
+            why = "Source and installed program differ." if stamp or version not in (source, "Unknown") else "This older build has no source ID."
+            advice = why + " Select 3 then 6 to rebuild from this checkout."
+        elif self.pid and Path(f"/proc/{self.pid}/exe").exists():
+            try:
+                if not self.binary.samefile(f"/proc/{self.pid}/exe"):
+                    advice = "An older program is running. Select 6 to restart."
+            except OSError:
+                pass
+        return label, built, pending, advice
 
     def hook(self, action):
         cmd = self.hooks[action]
@@ -1659,9 +1732,12 @@ class App:
                 f"Cannot verify a dedicated app data folder at {self.data}. Keep the data.")
 
     def plan(self, action):
-        if action in ("install", "install-start", "service-install", "service-restore", "repair", "rebuild-service"):
+        if action in ("install", "install-start", "service-install", "service-restore", "repair", "rebuild-service", "rebuild"):
             log(f"PLAN Check dependencies and prepare {self.name} from {SRC}.")
             log(f"USE Executable {self.binary}. Keep existing data at {self.data}.")
+            if action == "rebuild":
+                log("PLAN Build the local source without pulling changes. " +
+                    ("Restart the app. This interrupts active work." if self.running else "Leave the app stopped."))
             if action == "rebuild-service":
                 if self.stale_path:
                     log(f"REPLACE {self.stale_path} with {self.binary} in {self.unit_file}.")
@@ -1739,6 +1815,8 @@ class App:
             require(not self.service, "The service is already installed.")
         if action == "update-restart":
             require(self.running, "Use Prepare update, then Start.")
+        if action == "rebuild":
+            require("rebuild" in self.hooks and not self.recovery, "Check diagnostics and repair first.")
         self.plan(action)
         name = action.replace("-", " ").capitalize()
         confirm(f"{name} {self.name}?", yes, f"DELETE {self.name}" if action == "purge" else None)
@@ -1755,6 +1833,24 @@ class App:
                     self.service_command("daemon-reload")
                 if action in ("install-start", "rebuild-service"):
                     App(self.cfg).start()
+            elif action == "rebuild":
+                self.hook(action)
+                now = App(self.cfg)
+                require(now.installed and not now.reason and self.service == now.service and
+                        self.instance == now.instance and self.invocation == now.invocation and
+                        self.running == now.running, "State changed during the build. Check status before restarting.")
+                if self.running:
+                    if "restart" in now.hooks:
+                        now.hook("restart")
+                    elif now.service:
+                        now.service_command("restart", now.unit)
+                    else:
+                        now.stop()
+                        new = App(self.cfg)
+                        if self.resume:
+                            new.hooks["start"] = self.resume
+                        new.start()
+                    self.wait_started()
             elif action == "start":
                 self.start()
             elif action == "stop":
@@ -1808,6 +1904,24 @@ def cargo_version():
     return match[1] if match else "Unknown"
 
 
+def source_id():
+    """Hash build inputs, independent of checkout location, timestamps and Git history."""
+    if not (SRC / "Cargo.toml").is_file():
+        return ""
+    inputs = [SRC / name for name in ("Cargo.toml", "Cargo.lock", "build.rs")]
+    for name in ("src", "crates", "assets", "web/src", "web/public"):
+        tree = SRC / name
+        inputs.extend(p for p in tree.rglob("*") if "__pycache__" not in p.parts and
+                      p.name != "apt_guard.py")
+    inputs.extend(p for p in (SRC / "web").glob("*") if p.suffix in (".html", ".json", ".ts", ".js"))
+    hasher = hashlib.sha256()
+    for path in sorted(inputs):
+        if path.is_file() and not path.is_symlink():
+            hasher.update(os.fsencode(path.relative_to(SRC)) + b"\0")
+            hasher.update(hashlib.sha256(path.read_bytes()).digest())
+    return hasher.hexdigest()
+
+
 # KIDO PROBE 1
 def inspect_app(app):
     old = Path(os.environ.get("XDG_DATA_HOME") or app.home / ".local/share") / "kodokuru"
@@ -1832,7 +1946,16 @@ def inspect_app(app):
         app.binary = Path(os.environ["KODOKURU_BIN"]).absolute()
         app.service_binary = app.binary
     else:
-        app.binaries = [app.binary]
+        releases = app.data / "releases"
+        app.binary = app.service_binary = releases / "kodokuru"
+        app.build_dir = releases
+        app.version = "Unknown"
+        app.hooks["rebuild"] = ["--kido-build"]
+        app.binaries = [app.binary, releases / "SOURCE", releases / "VERSION"]
+        if releases.is_symlink() or any(p.is_symlink() for p in app.binaries):
+            app.reason = f"Check the program links in {releases}."
+        if not app.binary.exists() and app.source.is_file():
+            app.extra += "   Select 3 then 6 to install the program in " + str(releases) + "."
     app.cfg["service_args"] = ["--home", str(app.data), "--no-doctor", "--no-update", "start", "--foreground"]
     if os.getenv("USER") == "kodokuru":
         app.cfg["service_args"] += ["--bind", "127.0.0.1"]
@@ -1848,7 +1971,7 @@ def inspect_app(app):
                     pid = info["pid"]
                     require(type(pid) is int and pid > 1, "Invalid PID.")
                     exe = Path(os.readlink(f"/proc/{pid}/exe").removesuffix(" (deleted)"))
-                    require(exe in (app.binary, app.service_binary) and
+                    require(exe in (app.binary, app.service_binary, app.source) and
                             Path(f"/proc/{pid}").stat().st_uid == os.getuid(), "Wrong executable.")
                     app.pid = pid
                     app.version = str(info.get("version", "Unknown"))
@@ -1862,7 +1985,7 @@ def inspect_app(app):
                         app.resume.append("--no-tls")
                 except (OSError, Problem, ValueError, KeyError, TypeError):
                     app.reason = f"Application lock held. Cannot verify {info_file}. Wait and refresh."
-    if not app.pid:
+    if not app.pid and app.build_dir is None:
         app.version = cargo_version() + " (source)"
     if app.unit_file.is_file() and not app.pid and not app.reason:
         app.binary = app.service_binary
@@ -1956,7 +2079,8 @@ def menu_action(app, key):
         return pick("Install " + app.name, [
             ("1", "Install and start manually", "install-start" if not (app.running or app.service) else None),
             ("2", "Install as a service and start at boot", "service-install" if not app.service else None),
-            ("3", "Build and install without starting", "install")])
+            ("3", "Build and install without starting", "install"),
+            ("4", "Move existing installation", "move-data" if app.can_move else None)])
     if key == "2":
         return pick("Uninstall " + app.name, [
             ("1", "Uninstall and keep user data", "uninstall"),
@@ -1967,7 +2091,9 @@ def menu_action(app, key):
             ("2", "Update application and restart", "update-restart" if "update-restart" in app.hooks else None),
             ("3", "Check for a Kido update", "launcher-check"),
             ("4", "Verify and update Kido only", "launcher-update"),
-            ("5", "Roll back application", "rollback" if "rollback" in app.hooks else None)])
+            ("5", "Roll back application", "rollback" if "rollback" in app.hooks else None),
+            ("6", "Rebuild from this checkout" + (" and restart" if app.running else ""),
+             "rebuild" if "rebuild" in app.hooks and not app.recovery else None)])
     if key == "7":
         return pick("Service management", [
             ("1", "Install service and start at boot", "service-install" if not app.service else None),
@@ -1977,8 +2103,10 @@ def menu_action(app, key):
             ("5", "Restore saved service settings and start", "service-restore" if not app.service and app.saved_boot is not None else None),
             ("H", "Manage separate Host helper", "host" if "host" in app.hooks else None)])
     if key == "8":
-        return pick("Backup and restore", [("1", "Create a backup", "backup"),
-                                            ("2", "Restore into an unused location", "restore")])
+        return pick("Data management", [
+            ("1", "Create a backup", "backup" if app.can_backup else None),
+            ("2", "Restore into an unused location", "restore" if not app.can_move else None),
+            ("3", "Move existing installation", "move-data" if app.can_move else None)])
     return {"4": "start", "5": "stop", "6": "restart", "9": "diagnostics",
             "l": "logs", "h": "host", "r": "refresh"}.get(key)
 
@@ -2007,6 +2135,12 @@ def dispatch(app, action, yes=False, archive=None):
         require(not app.missing, "Missing commands " + ", ".join(app.missing))
     elif action == "host" and "host" in app.hooks:
         app.hook("host")
+    elif action == "move-data":
+        require(app.can_move and os.getuid() != 0, "Check installation status before moving.")
+        with lock(app.home):
+            app.check_changes()
+            # The app displays its paths and asks once, immediately before the move.
+            app.hook(action)
     elif action in ("backup", "restore"):
         path = archive or ask("Enter the archive path or press Enter to go back.")
         if not path:
@@ -2034,7 +2168,8 @@ def manager(settings):
             item(5, "Stop", "" if app.running else "stopped")
             item(6, "Restart", "" if app.running else "stopped")
             item(7, "Service management")
-            item(8, "Backup and restore", "stop first" if app.running else "")
+            item(8, "Backup, restore and move" if app.can_move else "Backup and restore",
+                 "stop first" if app.running and not app.can_move else "")
             item(9, "Diagnostics and repair")
             print("\n  [L] View logs   [R] Refresh status   [Q] Quit\n")
             key = ask("Select an option. Press Enter to quit without changes.").lower()
@@ -2079,6 +2214,7 @@ def main():
     parser.add_argument("--version", action="version", version="Kido " + VERSION)
     sub = parser.add_subparsers(dest="cmd")
     sub.add_parser("kido-version")
+    sub.add_parser("kido-source-id")
     sub.add_parser("launcher-check")
     update = sub.add_parser("launcher-update")
     update.add_argument("--from", dest="source")
@@ -2106,6 +2242,8 @@ def main():
     args = parser.parse_args()
     if args.cmd == "kido-version":
         print("Kido " + VERSION)
+    elif args.cmd == "kido-source-id":
+        print(source_id())
     elif args.cmd == "init":
         generate(args.name, args.id, args.entry, args.output, args.app_version, args.yes)
     elif args.cmd == "launcher-check":

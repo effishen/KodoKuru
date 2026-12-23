@@ -37,7 +37,11 @@ cd KodoKuru
 ./kodokuru.sh            # inspect status and choose an action
 ```
 
-Select **1** to install from a new checkout, or **4** if you already built the application. For a manual start choose **1** again and confirm. If you replace the source folder, keep `~/KodoKuruData` and run the new script. Kido detects the existing data without reading your projects.
+Select **1** to install. Use **4** to start an installed program. The installed executable is `~/KodoKuruData/releases/kodokuru`. You can remove the checkout and clone it again. The executable, workspaces and settings stay in the data folder.
+
+The menu compares **Source version** with **Installed version**. The short ID beside each version identifies the Rust and web files used for that build. Two builds can have the same version number and different IDs. A new clone of the same files keeps the same ID. Older installations can have no ID.
+
+Choose **3** then **6** to rebuild from the current checkout. Review the plan before you confirm. A running app restarts. A stopped app stays stopped. Use **3** then **2** if you also want to fetch an application update and restart.
 
 ## Launcher menu
 
@@ -59,11 +63,11 @@ The script includes Kido. You need Bash and Python 3.10 or later for the menu. U
 
 ### Web app service
 
-Choose **7** then **1** to run the web app through your systemd user manager. The menu shows the path and asks before enabling user lingering. This lets user services run at boot, even before login. The local unit at `~/.config/systemd/user/kodokuru.service` runs `target/release/kodokuru` from your checkout. No extra copy of the program is installed. The service uses the chosen data home and starts in the foreground without downloading updates or running the interactive prerequisite checks.
+Choose **7** then **1** to run the web app through your systemd user manager. The menu shows the path and asks before it enables user lingering. This lets your services run before login. The local unit at `~/.config/systemd/user/kodokuru.service` runs the executable in your data folder. It starts in the foreground without fetching updates or running the interactive prerequisite checks.
 
-Stop the app before deleting the checkout. Linux can keep a process running after you delete its file. If you remove the checkout, a new start requires a rebuild. Re-clone and choose **9** then **2** if the old registration needs repair. If the executable is missing, this option rebuilds it and starts the stopped service. A recognised stale path can be repaired when the old program is gone.
+If your previous service used `target/release/kodokuru` in the checkout, use **5** to stop it. Then choose **9** and **2** to rebuild, update the registration and start it. For an old manual installation, choose **3** then **6** to install the program in the data folder.
 
-Service setup stores the app ID and start-at-boot choice in `~/KodoKuruData/kido-service.json` by default. After moving your data to another machine, choose **7** then **5** to register the service there. The menu uses the new checkout path. Removing a registration through **7** clears the preference. Uninstalling through **2** with data kept preserves the preference.
+Service setup stores the app ID and start-at-boot choice in `~/KodoKuruData/kido-service.json` by default. After moving your data to another machine, choose **7** then **5** to register the service there. The menu uses the program in your data folder. Removing a registration through **7** clears the preference. Uninstalling through **2** with data kept preserves the preference.
 
 The [optional Host service](#optional-host-service-on-ubuntu) is separate. Use **7** then **H**, or `./kodokuru.sh host`, to manage it. Removing the web app service leaves the helper alone.
 
@@ -73,7 +77,7 @@ The [optional Host service](#optional-host-service-on-ubuntu) is separate. Use *
 2. It installs the system packages that are missing, with `sudo apt-get`: build tools, git, curl, bubblewrap (the sandbox for Claude engines), QEMU, `qemu-utils`, ssh and the SFTP server for VMs.
 3. If necessary, it adds you to the `kvm` group. It then runs again in that group, so you do not have to log out.
 4. If Rust or Node 22 is missing or too old, it installs it. Rust comes from rustup, for your user only. Node comes from a verified download into the cache.
-5. If the source code changed, it builds the web UI and the binary again. The first build takes some minutes. Later starts take approximately one second.
+5. It builds the web UI and executable in the checkout. It verifies the executable before it replaces the installed file in the data folder.
 
 The binary then installs Lima into the cache, does the prerequisite check, and starts in the background.
 
@@ -232,8 +236,8 @@ The move requires an unused destination on the same file system. If both folders
 - **App:** the `kodokuru` binary. It contains the web UI and the built-in skills, templates and evals. You can replace it at any time.
 - **Home:** accounts, settings, engines, the encrypted vault, skills, evals, agents, monitoring history, user layouts and workspaces. Each workspace folder contains its files, inputs, attachments, history and VM disks. Keep this folder private. Workspace files are not encrypted by KodoKuru.
   1. Stop the optional `monitor --listen` process. Run `kodokuru stop` to shut down KodoKuru and its VMs.
-  2. Install a compatible version on the new host. Before the first start, copy the entire data home to the new user's `~/KodoKuruData/`. Preserve hidden files, permissions and symbolic links. Make sure the new account owns the copy. Keep the original until you have checked the copy.
-  3. Run `./kodokuru.sh` there and install with **1**. Log in with your existing admin account. Check VM support on the new host and set up any optional OS services or external certificates there.
+  2. Clone the repository on the new host. Before the first start, copy the entire data home to the new user's `~/KodoKuruData/`. Preserve hidden files, permissions and symbolic links. Make sure the new account owns the copy. Keep the original until you have checked the copy.
+  3. Run `./kodokuru.sh` there. Choose **3** then **6** if the CPU or system libraries differ. Choose **1** if the executable is missing. Log in with your existing admin account. Check VM support on the new host and set up any optional OS services or external certificates there.
   4. For a new machine ID, enable the monitoring options you need. Review the assigned machines and save each agent in **Agent settings**. The previous host keeps its own history. Check the receiver address and certificate before you restart it.
 - **Cache:** the managed Lima, the Ubuntu base images and other downloads. You can safely delete it. KodoKuru fills it again when necessary.
 

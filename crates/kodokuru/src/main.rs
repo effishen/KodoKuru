@@ -65,7 +65,7 @@ impl Locations {
         if target.is_symlink()
             || (target.try_exists()?
                 && !target.join("kodokuru.toml").try_exists()?
-                && std::fs::read_dir(&target)?.next().is_some())
+                && !Self::empty_or_installed(&target)?)
         {
             anyhow::bail!(
                 "Cannot initialise {}. Check the folder or choose another with --home DIR.",
@@ -73,6 +73,25 @@ impl Locations {
             );
         }
         Ok(target)
+    }
+
+    // The launcher installs the executable before the first start. Do not
+    // initialise an unrelated non-empty home, even if it contains releases.
+    fn empty_or_installed(target: &std::path::Path) -> Result<bool> {
+        let mut entries = std::fs::read_dir(target)?;
+        let Some(first) = entries.next() else {
+            return Ok(true);
+        };
+        let dir = first?;
+        if dir.file_name() != "releases" || !dir.file_type()?.is_dir() || entries.next().is_some() {
+            return Ok(false);
+        }
+        let binary = dir.path().join("kodokuru");
+        Ok(binary.is_file()
+            && !binary.is_symlink()
+            && dir.path().join("SOURCE").is_file()
+            && dir.path().join("VERSION").is_file()
+            && std::env::current_exe()? == binary.canonicalize()?)
     }
     pub fn cache_root(&self) -> PathBuf {
         self.cache
