@@ -29,17 +29,47 @@ Each **workspace** is an isolated folder that you can move to a different machin
 
 ## Quick start (Linux)
 
-Use a regular account. In an interactive terminal, press Enter to continue or **H** to check host management. If you have only a root console, see [Optional host service on Ubuntu](#optional-host-service-on-ubuntu). Root opens the administrator menu.
+Use a regular account. The web app and the optional Host helper have separate controls.
 
 ```sh
 git clone https://github.com/effishen/KodoKuru.git
 cd KodoKuru
-./kodokuru.sh            # press Enter to start KodoKuru
+./kodokuru.sh            # inspect status and choose an action
 ```
 
-On a regular user account, the launcher prepares the application before starting it.
+Select **1** to install from a new checkout, or **4** if you already built the application. For a manual start choose **1** again and confirm. If you replace the source folder, keep `~/KodoKuruData` and run the new script. Kido detects the existing data without reading your projects.
 
-1. It looks for an update (`git fetch`). If an update is available, it shows the new commits and asks **Update now? [y/N]**. It does not update if you do not ask for it. If there is no terminal for the question, or if you answer no, it starts the version that you have. It then tells you to run `./kodokuru.sh --update`.
+## Launcher menu
+
+Run the script without arguments to open [Kido](https://github.com/effishen/Kido). It reads local status without starting the app, installing packages or checking GitHub. Choose an action and review the changes before you confirm.
+
+| Key | Action |
+| --- | --- |
+| 1 / 2 / 3 | Install / uninstall / update |
+| 4 / 5 / 6 | Start / stop / restart |
+| 7 | Service management |
+| 8 | Backup and restore |
+| 9 | Diagnostics and repair |
+| L / R | View logs / refresh status |
+| B / Q | Back / quit without stopping the app |
+
+Use **2** to see exactly what will be removed. Keep your data unless you are sure you no longer need it. The launcher requires a typed confirmation to delete a verified default data directory. It treats linked or custom storage separately. Stop the app before **8**. Backups contain private data and are unencrypted. Restore requires an unused destination and no service registration.
+
+The script includes Kido. You need Bash and Python 3.10 or later for the menu. Use `kido-version` for the launcher version and `kido-status` for the local installation summary. Use **3** to check for launcher updates separately. The scheduled Kido workflow checks the upstream development branch and tests an update before it can land here. Updating this repository does not restart your machine or its services. Prefer the application update path on a Git checkout. Replacing the launcher independently modifies a tracked file.
+
+### Web app service
+
+Choose **7** then **1** to run the web app through your systemd user manager. The menu shows the path and asks before enabling user lingering. This lets user services run at boot, even before login. The local unit at `~/.config/systemd/user/kodokuru.service` runs `target/release/kodokuru` from your checkout. No extra copy of the program is installed. The service uses the chosen data home and starts in the foreground without downloading updates or running the interactive prerequisite checks.
+
+Stop the app before deleting the checkout. Linux can keep a process running after you delete its file. If you remove the checkout, a new start requires a rebuild. Re-clone and choose **9** then **2** if the old registration needs repair. If the executable is missing, this option rebuilds it and starts the stopped service. A recognised stale path can be repaired when the old program is gone.
+
+Service setup stores the app ID and start-at-boot choice in `~/KodoKuruData/kido-service.json` by default. After moving your data to another machine, choose **7** then **5** to register the service there. The menu uses the new checkout path. Removing a registration through **7** clears the preference. Uninstalling through **2** with data kept preserves the preference.
+
+The [optional Host service](#optional-host-service-on-ubuntu) is separate. Use **7** then **H**, or `./kodokuru.sh host`, to manage it. Removing the web app service leaves the helper alone.
+
+### What installation does
+
+1. It uses the local checkout. Choose **3** when you want to update.
 2. It installs the system packages that are missing, with `sudo apt-get`: build tools, git, curl, bubblewrap (the sandbox for Claude engines), QEMU, `qemu-utils`, ssh and the SFTP server for VMs.
 3. If necessary, it adds you to the `kvm` group. It then runs again in that group, so you do not have to log out.
 4. If Rust or Node 22 is missing or too old, it installs it. Rust comes from rustup, for your user only. Node comes from a verified download into the cache.
@@ -61,15 +91,7 @@ On a regular account, the launcher uses a 20-second network timeout for APT. A s
 
 The launcher installs the SFTP module separately so its optional SSH server recommendation is skipped. It leaves existing SSH services in place.
 
-**If KodoKuru already runs**, `./kodokuru.sh` first tells you:
-- what is in progress: the agents that work, and their engines; the items that wait for your approval, for an engine or for your login; and if an eval run, the VM check or a Claude Code installation is in progress;
-- if a newer build is available.
-
-Then it asks two questions and does what you select:
-1. **Restart KodoKuru now?**
-2. **Update?** It asks this only if an update is available. If you also restart, the script gets and builds the update first. Thus the restart runs the new version. If you do not restart, the script builds the update, and the running KodoKuru continues until the next restart.
-
-The default answer to the two questions is no. If you answer no to the two questions, nothing changes. If there is no terminal for the questions (for example, in a script), nothing changes and the script shows the flags. These flags make the same selections without questions:
+Use **3** to prepare an application update or update and restart. Preparing an update from Kido leaves a stopped app stopped. Use **6** to restart. The original direct commands remain available.
 
 ```sh
 ./kodokuru.sh --update          # get and build the newest version; the running KodoKuru continues
@@ -169,7 +191,7 @@ Use this service if you want the host to check for a missed KodoKuru heartbeat, 
 
 **Tailscale is optional.** KodoKuru never installs it. The maintenance menu offers a restart only when the local service is active. It offers an upgrade only if the Tailscale package is installed and the local APT cache shows a newer version. Monitoring does not refresh the cache. Remote machines only send readings.
 
-A regular user can press **H** at startup to check host service status. The administrator menu also has **Start**, **Stop**, **Remove**, and an option to install a reviewed prebuilt helper from `target/release/kodokuru-host`. Stop disables startup at boot. Remove keeps the account, packages, app, builds and workspaces. Finish any approved action before stopping, updating or removing the service. Changing the service clears pending requests and does not interrupt an approval that is already running.
+A regular user can press **7** then **H** to check host service status. The administrator menu also has **Start**, **Stop**, **Remove**, and an option to install a reviewed prebuilt helper from `target/release/kodokuru-host`. Stop disables startup at boot. Remove keeps the account, packages, app, builds and workspaces. Finish any approved action before stopping, updating or removing the service. Changing the service clears pending requests and does not interrupt an approval that is already running.
 
 The same service commands are available as `./kodokuru.sh host` followed by `setup`, `install` (prebuilt), `status`, `start`, `stop` or `remove`. These explicit commands skip the menu. The launcher cannot approve maintenance requests.
 
@@ -201,7 +223,7 @@ In **New workspace**, enter a name. Check the suggested path, for example `~/Kod
 
 **Upgrading an existing installation**
 
-Stop any separate monitoring receiver and run `./kodokuru.sh stop`. Start `./kodokuru.sh` in a terminal. If the old home is in `~/.local/share/kodokuru/` or `$XDG_DATA_HOME/kodokuru/`, enter **y** to move it to `~/KodoKuruData/`. Press Enter to keep it where it is. Unattended starts keep using the old home. An explicit home skips the offer.
+Stop any separate monitoring receiver and run `./kodokuru.sh stop`. Start `./kodokuru.sh` in a terminal and choose **4**. If the old home is in `~/.local/share/kodokuru/` or `$XDG_DATA_HOME/kodokuru/`, enter **y** to move it to `~/KodoKuruData/`. Press Enter to keep it where it is. Unattended starts keep using the old home. An explicit home skips the offer.
 
 The move requires an unused destination on the same file system. If both folders exist, use `--home DIR` to choose one. KodoKuru never combines the folders or replaces a destination during a move.
 
@@ -211,7 +233,7 @@ The move requires an unused destination on the same file system. If both folders
 - **Home:** accounts, settings, engines, the encrypted vault, skills, evals, agents, monitoring history, user layouts and workspaces. Each workspace folder contains its files, inputs, attachments, history and VM disks. Keep this folder private. Workspace files are not encrypted by KodoKuru.
   1. Stop the optional `monitor --listen` process. Run `kodokuru stop` to shut down KodoKuru and its VMs.
   2. Install a compatible version on the new host. Before the first start, copy the entire data home to the new user's `~/KodoKuruData/`. Preserve hidden files, permissions and symbolic links. Make sure the new account owns the copy. Keep the original until you have checked the copy.
-  3. Run `./kodokuru.sh` there. Log in with your existing admin account. Check VM support on the new host and set up any optional OS services or external certificates there.
+  3. Run `./kodokuru.sh` there and install with **1**. Log in with your existing admin account. Check VM support on the new host and set up any optional OS services or external certificates there.
   4. For a new machine ID, enable the monitoring options you need. Review the assigned machines and save each agent in **Agent settings**. The previous host keeps its own history. Check the receiver address and certificate before you restart it.
 - **Cache:** the managed Lima, the Ubuntu base images and other downloads. You can safely delete it. KodoKuru fills it again when necessary.
 
