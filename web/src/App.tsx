@@ -1,3 +1,4 @@
+import { EngineUsage } from "./components/EngineUsage";
 import {
   AgentList,
   AgentEditor,
@@ -877,6 +878,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           )}
         </div>
         <div className="side-foot">
+          <EngineUsage admin={isAdmin} workspace={wsId} health={health} />
           <div className="engines-mini">
             {health.map((h) => (
               <span

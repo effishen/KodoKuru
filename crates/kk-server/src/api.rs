@@ -410,7 +410,12 @@ pub async fn set_owner(
     }
     // Stop work first: the new owner's rules (engines, VM-only) apply to
     // the next run.
-    w.update_manifest(|m| m.owner = r.owner.clone())?;
+    w.update_manifest(|m| {
+        if m.owner != r.owner {
+            m.usage_guard = None;
+        }
+        m.owner = r.owner.clone();
+    })?;
     st.rt.publish(None, kk_agent::Live::WorkspacesChanged);
     Ok(Json(json!({"ok": true})))
 }
@@ -667,6 +672,7 @@ pub async fn codex_install(State(st): State<AppState>, _a: Admin) -> R {
 /// Start a device-code sign-in: the link and code to show the user.
 pub async fn codex_login(State(st): State<AppState>, _a: Admin) -> R {
     let engine = st.rt.codex_engine().await;
+    st.rt.usage.clear().await;
     let login = st.rt.codex.start_login(&st.rt.home.root, &engine).await?;
     let rt = st.rt.clone();
     // Recheck engines once the sign-in has had time to finish.
@@ -674,6 +680,7 @@ pub async fn codex_login(State(st): State<AppState>, _a: Admin) -> R {
         for _ in 0..90 {
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;
             if rt.codex.login_state().state != "waiting" {
+                rt.usage.clear().await;
                 rt.check_health().await;
                 break;
             }
@@ -690,6 +697,7 @@ pub async fn codex_login_cancel(State(st): State<AppState>, _a: Admin) -> R {
 pub async fn codex_logout(State(st): State<AppState>, _a: Admin) -> R {
     let engine = st.rt.codex_engine().await;
     kk_agent::codex_setup::logout(&st.rt.home.root, &engine)?;
+    st.rt.usage.clear().await;
     let rt = st.rt.clone();
     tokio::spawn(async move { rt.check_health().await });
     Ok(Json(json!({"ok": true})))

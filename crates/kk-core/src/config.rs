@@ -72,6 +72,9 @@ impl EngineBackend {
 /// One entry in the global engine catalog (`engines.toml`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineConfig {
+    /// Set only after checking an explicitly selected local fallback.
+    #[serde(skip)]
+    pub local_fallback: bool,
     pub id: String,
     #[serde(default)]
     pub kind: EngineKind,
@@ -771,9 +774,29 @@ pub struct StandingAgent {
     pub last_alert: i64,
 }
 
+/// Optional checks for new ChatGPT runs. Local routing is approved per host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageAction {
+    Pause,
+    Wait,
+    Local,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageGuard {
+    pub action: UsageAction,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fallback: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub approval: String,
+}
+
 /// `workspace.toml`
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceManifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_guard: Option<UsageGuard>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standing: Option<StandingAgent>,
     pub id: String,

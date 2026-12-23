@@ -8,6 +8,18 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use std::sync::Mutex;
 
+/// Counts only. No messages, request bodies or model output.
+#[derive(serde::Serialize)]
+pub struct EngineUsage {
+    agent_id: String,
+    agent: String,
+    engine: String,
+    calls: u64,
+    input: Option<u64>,
+    output: Option<u64>,
+    partial: u64,
+}
+
 pub struct Store {
     conn: Mutex<Connection>,
 }
@@ -403,6 +415,35 @@ impl Store {
             Ok((k, serde_json::from_str(&v)?))
         })
         .collect()
+    }
+
+    /// Count each billed attempt once, even when the conversation was
+    /// rewound. The inspector's recent-call limit must not truncate totals.
+    pub fn engine_usage(&self, since: i64) -> Result<Vec<EngineUsage>> {
+        let conn = self.conn();
+        let mut st = conn.prepare(
+            "SELECT COALESCE(e.agent_id, ''), COALESCE(json_extract(a.data,'$.name'), 'Unknown'),
+                    json_extract(e.data,'$.engine') AS engine, COUNT(*),
+                    SUM(json_extract(e.data,'$.prompt_tokens')),
+                    SUM(json_extract(e.data,'$.completion_tokens')),
+                    SUM(json_extract(e.data,'$.prompt_tokens') IS NULL
+                        OR json_extract(e.data,'$.completion_tokens') IS NULL)
+             FROM events e LEFT JOIN agents a ON a.id=e.agent_id
+             WHERE e.type='llm_call' AND unixepoch(e.ts)>=?1
+             GROUP BY e.agent_id,engine ORDER BY COUNT(*) DESC, 2, 3",
+        )?;
+        let rows = st.query_map([since], |r| {
+            Ok(EngineUsage {
+                agent_id: r.get(0)?,
+                agent: r.get(1)?,
+                engine: r.get(2)?,
+                calls: r.get(3)?,
+                input: r.get(4)?,
+                output: r.get(5)?,
+                partial: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// How often each skill was loaded, and when last: (skill, count, last).

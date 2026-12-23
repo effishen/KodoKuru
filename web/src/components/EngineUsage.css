@@ -1,0 +1,210 @@
+.usage-open {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 6px;
+  width: 100%;
+  margin-bottom: 6px;
+  color: var(--text);
+  background: transparent;
+  font-size: 13px;
+  border: 0;
+  border-radius: 8px;
+}
+.usage-open:hover {
+  background: var(--bubble);
+}
+.usage-open b {
+  margin-left: auto;
+  color: var(--ok);
+  font-weight: 600;
+  font-size: 12px;
+}
+.usage-open.low {
+  background: var(--warn-soft);
+}
+.usage-open.low b,
+.usage-warning {
+  color: var(--warn);
+  font-weight: 600;
+}
+.modal.usage-dialog {
+  color: var(--text);
+  border: 0;
+  padding: 0;
+  max-width: min(650px, 94vw);
+  max-height: 90dvh;
+  font-variant-numeric: tabular-nums;
+}
+.usage-dialog::backdrop {
+  background: rgba(20, 18, 12, 0.38);
+}
+.usage-dialog > div {
+  padding: 0 24px 20px;
+}
+.usage-dialog .modal-head {
+  gap: 9px;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg);
+  padding: 18px 0 8px;
+}
+.usage-dialog .modal-head h2 {
+  margin-right: auto;
+}
+.usage-dialog h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.allowances,
+.usage-workspaces,
+.usage-hint {
+  display: grid;
+  gap: 12px;
+  margin-top: 18px;
+}
+.usage-hint {
+  padding: 12px;
+  background: var(--side);
+  border-radius: 10px;
+  justify-items: start;
+  gap: 4px;
+}
+.usage-heading {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.usage-windows {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(195px, 100%), 1fr));
+  gap: 12px;
+}
+.allowances .usage-warning[role="status"] {
+  font-size: 13px;
+  margin-bottom: 7px;
+}
+.usage-window {
+  padding: 11px 14px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.usage-window meter {
+  display: block;
+  width: 100%;
+  height: 12px;
+  margin: 5px 0;
+}
+.usage-window meter::-webkit-meter-bar {
+  background: var(--bubble);
+  border: 0;
+}
+.usage-window meter::-webkit-meter-optimum-value {
+  background: var(--ok);
+}
+.usage-window meter::-webkit-meter-suboptimum-value {
+  background: var(--warn);
+}
+.usage-workspaces {
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  grid-template-columns: minmax(0, 1fr);
+}
+.usage-dialog select {
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px;
+}
+.usage-summary {
+  display: grid;
+  grid-template-columns: 0.7fr 1fr 1fr;
+  font-size: 12px;
+  color: var(--muted);
+  gap: 8px;
+}
+.usage-summary b {
+  display: block;
+  font-weight: 550;
+  font-size: 18px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.usage-table {
+  max-height: 225px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.usage-table table {
+  margin: 0;
+  width: 100%;
+  font-size: 13px;
+  border-collapse: collapse;
+}
+.usage-table :is(td, th) {
+  padding: 7px 10px;
+  text-align: left;
+  border: 0;
+}
+.usage-table th {
+  position: sticky;
+  top: 0;
+  background: var(--side);
+  font-size: 12px;
+  font-weight: 600;
+}
+.usage-table td {
+  overflow-wrap: anywhere;
+}
+.usage-table tr + tr {
+  border-top: 1px solid var(--border);
+}
+.usage-table :is(th, td):nth-child(n + 3) {
+  text-align: right;
+  white-space: nowrap;
+}
+.usage-guard {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.usage-guard summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.usage-guard summary span {
+  font-size: 13px;
+  float: right;
+  font-weight: 400;
+}
+.usage-guard label {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  margin: 9px 0;
+}
+.usage-guard p {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 540px) {
+  .usage-dialog > div {
+    padding: 0 14px 14px;
+  }
+  .usage-dialog .modal-head {
+    padding-top: 12px;
+  }
+  .usage-dialog .modal-head h2 {
+    font-size: 19px;
+  }
+  .usage-summary b {
+    font-size: 15px;
+  }
+  .usage-table :is(th, td) {
+    font-size: 12px;
+    padding: 6px 4px;
+  }
+}

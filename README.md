@@ -120,6 +120,23 @@ Make a workspace from a template and start to talk to its agent.
 
 Use `--home DIR` or set `KODOKURU_HOME` to choose a different data home. The command line takes priority. New installations use `~/KodoKuruData/`. Use `--cache DIR` to change the download cache from `~/.cache/kodokuru/`.
 
+## Engine usage
+
+Select **Engine usage** at the bottom of the sidebar. On a phone, open the menu first.
+
+- **ChatGPT allowance** is visible to administrators. Sign in with ChatGPT in **Settings → Engines**. The sidebar shows the lowest percentage left in the main Codex limits. It warns you below 20%. Open the panel for reset times, model limits and credits when Codex reports them. Other apps can use the same allowance. Select **Refresh** to check again.
+- **Workspace usage** counts the calls and tokens that KodoKuru recorded. Choose the last 24 hours, the last 7 days or all time. Select a workspace to see each agent and engine. A Codex or Claude Code run can include multiple calls. A rewind keeps previous usage in the totals. Missing counts are marked. Members see only their own workspaces.
+
+### ChatGPT safeguards
+
+Safeguards are off by default. As an administrator, select your workspace or agent in **Engine usage**. Open **ChatGPT safeguards**, choose an action and save it. The action applies to new ChatGPT runs, including helpers, below 5% or when Codex reports a limit. It does not interrupt a run.
+
+- **Pause** stops the new run. Send a message when you want to try again.
+- **Wait** checks the allowance again at reset. Work resumes only if Codex confirms that usage is available. The workspace wait limit still applies. You can stop the wait.
+- **Use a local engine** sends the conversation and tool results to the model you select for that run. Check the model and address before you save. Use only a server you trust. Review this choice again if the host, address or model changes.
+
+If KodoKuru cannot verify the allowance, a protected run pauses. The allowance check uses the existing Codex sign-in. It opens no listening port. KodoKuru keeps the reading in memory and saves your choice in the workspace settings.
+
 ## Agents
 
 As an administrator, select **+** beside **Agents**. Give the agent a name, choose a chat model and set its instructions. Open the agent from the sidebar. You can rename or pause it in **Agent settings**. A pause stops agent runs. Machine checks have separate switches.
