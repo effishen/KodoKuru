@@ -28,6 +28,7 @@ if (( EUID == 0 )); then export PATH=/usr/sbin:/usr/bin:/sbin:/bin; fi
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT="$(dirname "$SELF")"
+LAUNCH_DIR="$PWD"
 BIN="${KODOKURU_BIN:-$ROOT/target/release/kodokuru}"
 MIN_RUST="1.89"
 NODE_MAJOR="22"
@@ -178,7 +179,7 @@ apt_line() { printf '[%(%s)T] %s\n' -1 "$*"; }
 # and APT's measured rate. Only APT's own network timeout can stop a transfer.
 apt_progress() {
   local step=$1 start=$SECONDS line="" chunk status seen=0
-  local reading last="" printed="" sample=-5 changed=$SECONDS waited=-10 network=0 other=0
+  local reading last="" printed="" sample=-5 changed=$SECONDS waited=-10 network=0 other=0 issue=0
   while :; do
     status=0
     IFS= read -r -t 10 chunk || status=$?
@@ -214,6 +215,8 @@ apt_progress() {
       *)
         apt_line "APT $line"
         case "$line" in
+          *": dpkg was interrupted,"*) issue=76 ;;
+          *": Could not get lock "*|*": Unable to acquire the dpkg frontend lock "*) issue=77 ;;
           "E: Failed to fetch "*|"Error: Failed to fetch "*)
             case "$line" in
               *"timed out"*|*"Connection failed"*|*"Connection refused"*|*"Connection reset"*|\
@@ -230,6 +233,7 @@ apt_progress() {
     line=""
   done
   # Signal a recoverable transfer error only after draining all output.
+  if (( issue )); then return "$issue"; fi
   if (( network && !other )); then return 75; fi
   return 0
 }
@@ -246,12 +250,15 @@ apt_admin() {
 apt_run() {
   local step=$1 start=$SECONDS
   shift
-  local -a result
+  local -a result options=()
+  if [[ $1 == apt-get ]]; then
+    options=(-o APT::Color=0 -o Dpkg::Use-Pty=0 -o Dpkg::Progress-Fancy=0 -o quiet=0
+      -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=0)
+    if [[ ! -x /usr/bin/python3 ]]; then options+=(-o DPkg::Lock::Timeout=120); fi
+  fi
   # Keep passwords on the terminal. Convert APT redraws into lines and redact
   # credentials before printing or logging any repository messages.
-  if apt_admin "$step" env DEBIAN_FRONTEND=noninteractive LC_ALL=C COLUMNS=200 "$@" \
-      -o APT::Color=0 -o Dpkg::Use-Pty=0 -o Dpkg::Progress-Fancy=0 -o quiet=0 \
-      -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=0 2>&1 |
+  if apt_admin "$step" env DEBIAN_FRONTEND=noninteractive LC_ALL=C COLUMNS=200 "$@" "${options[@]}" 2>&1 |
       stdbuf -o0 tr '\r' '\n' |
       sed -u -E 's/\x1b\[[0-9;?]*[[:alpha:]]//g; s/[[:cntrl:]]/ /g; s/ +$//; s/  +/ /g;
                  s#(://)[^/[:space:]]+@#\1[redacted]@#g;
@@ -261,6 +268,7 @@ apt_run() {
   else
     result=("${PIPESTATUS[@]}")
     if [[ ${result[*]} == "100 0 0 75" && $step == "apt-get install" ]]; then return 75; fi
+    if [[ ${result[*]} == "100 0 0 76" || ${result[*]} == "100 0 0 77" ]]; then return "${result[3]}"; fi
     if (( result[0] == 0 )); then
       apt_line "ERROR Could not read progress from $step."
     else
@@ -270,9 +278,65 @@ apt_run() {
   fi
 }
 
+apt_wait() {
+  local status=0
+  if [[ ! -x /usr/bin/python3 ]]; then
+    apt_line "WARN No system Python. Use APT's own lock wait. Cancellation unavailable."
+    return 0
+  fi
+  apt_line "CHECK Read package lock owners from /proc/locks."
+  /usr/bin/python3 -ISB "$ROOT/assets/apt_guard.py" "$SELF" || status=$?
+  case $status in
+    0) ;;
+    10|11) need_check=1 ;;
+    *) return 1 ;;
+  esac
+}
+
+apt_verify() {
+  local audit answer
+  apt_line "CHECK Run dpkg --audit."
+  audit="$(apt_admin "package check" env LC_ALL=C dpkg --audit)" || return 1
+  if [[ -n $audit || $1 == 76 ]]; then
+    if ! can_ask; then
+      apt_line "STOP Package setup is incomplete. Run the launcher in a terminal to review the repair."
+      return 1
+    fi
+    apt_line "ACTION REQUIRED Package setup is incomplete. Type REPAIR and press Enter to configure all pending packages. Press Enter alone to quit."
+    if ! read -r answer || [[ $answer != REPAIR ]]; then
+      apt_line "STOP No package repair requested. Check sudo dpkg --audit before retrying."
+      return 1
+    fi
+    apt_wait || return 1
+    apt_line "RUN dpkg --configure --pending"
+    apt_run "dpkg --configure --pending" dpkg --configure --pending || return 1
+    apt_line "CHECK Run dpkg --audit again."
+    audit="$(apt_admin "package check" env LC_ALL=C dpkg --audit)" || return 1
+    if [[ -n $audit ]]; then
+      apt_line "ERROR Packages still need attention. Check sudo dpkg --audit."
+      return 1
+    fi
+  fi
+  apt_line "CHECK Verify package dependencies."
+  apt_run "apt-get check" apt-get check || {
+    apt_line "ERROR Review the package errors above before restarting setup."
+    return 1
+  }
+}
+
 apt_step() {
-  apt_line "RUN apt-get $*"
-  apt_run "apt-get $1" apt-get "$@"
+  local need_check=0 status=0 attempt
+  for ((attempt=1; attempt<=2; attempt++)); do
+    apt_wait || return 1
+    if (( need_check )); then apt_verify "$status" || return 1; fi
+    apt_line "RUN apt-get $*"
+    apt_run "apt-get $1" apt-get "$@" && return 0
+    status=$?
+    if (( status != 76 && status != 77 )); then return "$status"; fi
+    need_check=1
+  done
+  apt_line "ERROR APT is still busy or interrupted. Check the package manager before retrying."
+  return 1
 }
 
 # Ask APT for the files still missing from its cache. Use the original index
@@ -429,6 +493,7 @@ ensure_kvm() {
   if [ -z "${KODOKURU_KVM_REEXEC:-}" ] && have sg && grep -q '^kvm:' /etc/group; then
     say "re-running with kvm group access (no logout needed)"
     export KODOKURU_KVM_REEXEC=1
+    cd "$LAUNCH_DIR"
     exec sg kvm -c "$(printf '%q ' "$SELF" "${ORIG_ARGS[@]}")"
   fi
   say "note: log out and back in so the kvm group takes effect"
@@ -526,6 +591,7 @@ update_checkout() {
     say "updated $(git log --oneline "$before..$after" | wc -l | tr -d ' ') commit(s)"
     if ! git diff --quiet "$before" "$after" -- kodokuru.sh; then
       say "the launcher itself changed; restarting it"
+      cd "$LAUNCH_DIR"
       exec "$SELF" "${ORIG_ARGS[@]}"
     fi
   fi
@@ -634,10 +700,13 @@ prepare() { # install what's missing and build what changed
   ensure_kvm
   build_web
   build_rust
+  # Resolve a relative --home against the directory the user started in.
+  cd "$LAUNCH_DIR"
 }
 
 if [ $HEAVY -eq 0 ]; then
   [ -x "$BIN" ] || { install_packages; build_web; build_rust; }
+  cd "$LAUNCH_DIR"
   for a in "${PASS[@]}"; do
     if [ "$a" = "-h" ] || [ "$a" = "--help" ]; then
       cat <<USAGE

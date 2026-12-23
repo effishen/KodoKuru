@@ -727,8 +727,19 @@ impl Runtime {
         template_id: &str,
         owner: &str,
     ) -> Result<Arc<Workspace>> {
+        self.create_workspace_with_folder(name, template_id, owner, None)
+            .await
+    }
+
+    pub async fn create_workspace_with_folder(
+        self: &Arc<Self>,
+        name: &str,
+        template_id: &str,
+        owner: &str,
+        folder: Option<&str>,
+    ) -> Result<Arc<Workspace>> {
         let w = self
-            .create_workspace_in(&self.home.workspaces_dir(), name, template_id)
+            .build_workspace(&self.home.workspaces_dir(), name, template_id, folder)
             .await?;
         if !owner.is_empty() {
             w.update_manifest(|m| m.owner = owner.to_string())?;
@@ -790,6 +801,16 @@ impl Runtime {
         name: &str,
         template_id: &str,
     ) -> Result<Arc<Workspace>> {
+        self.build_workspace(parent, name, template_id, None).await
+    }
+
+    async fn build_workspace(
+        self: &Arc<Self>,
+        parent: &std::path::Path,
+        name: &str,
+        template_id: &str,
+        folder: Option<&str>,
+    ) -> Result<Arc<Workspace>> {
         anyhow::ensure!(!name.trim().is_empty(), "workspace needs a name");
         let (template, _) = self
             .home
@@ -798,8 +819,9 @@ impl Runtime {
             .find(|(t, _)| t.id == template_id)
             .with_context(|| format!("unknown template {template_id:?}"))?;
         let skills: Vec<Skill> = self.home.skills()?.into_iter().map(|(s, _)| s).collect();
-        std::fs::create_dir_all(parent)?;
-        let dir = kk_store::WorkspaceDir::create(parent, name, &template, &skills)?;
+        let dir = kk_store::WorkspaceDir::create_in_folder(
+            parent, name, &template, &skills, None, folder,
+        )?;
         let w = Workspace::new(self.clone(), dir);
         w.initialize(&template).await?;
         Ok(w)

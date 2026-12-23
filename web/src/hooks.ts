@@ -143,26 +143,3 @@ export function useGlobalLive(onLocked: () => void, onWorkspaces: () => void) {
   }, [onLocked, onWorkspaces]);
   return { health, setHealth, connected, vmChecked };
 }
-
-export function useLocalStorage<T>(key: string, initial: T): [T, (v: T) => void] {
-  const [v, setV] = useState<T>(() => {
-    try {
-      const s = localStorage.getItem(key);
-      return s ? (JSON.parse(s) as T) : initial;
-    } catch {
-      return initial;
-    }
-  });
-  const set = useCallback(
-    (nv: T) => {
-      setV(nv);
-      try {
-        localStorage.setItem(key, JSON.stringify(nv));
-      } catch {
-        /* storage unavailable */
-      }
-    },
-    [key],
-  );
-  return [v, set];
-}

@@ -6,11 +6,11 @@ import {
   useMonitoring,
 } from "./components/Agents";
 import { Inspector, Ledger } from "./components/Panels";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, live } from "./api";
 import { confirmDialog, noticeDialog } from "./components/Dialog";
 import { ReferencesEditor, type RefDraft } from "./components/References";
-import { useGlobalLive, useLocalStorage, useWorkspace } from "./hooks";
+import { useGlobalLive, useWorkspace } from "./hooks";
 import type {
   AppState,
   Template,
@@ -47,11 +47,13 @@ import { Explorer, ExplorerWindow } from "./components/Explorer";
 import { defaultChat, type EnginesInfo } from "./components/Engines";
 
 function NewWorkspace({
+  home,
   onClose,
   onCreated,
   workspaces,
   me,
 }: {
+  home: string;
   onClose: () => void;
   onCreated: (id: string) => void;
   workspaces: WorkspaceSummary[];
@@ -61,6 +63,22 @@ function NewWorkspace({
   const [templates, setTemplates] = useState<Template[]>([]);
   const [tpl, setTpl] = useState("general");
   const [name, setName] = useState("");
+  const [folder, setFolder] = useState<string | null>(null);
+  // Match kk_core::slugify. The server reserves the folder at creation.
+  const suggested =
+    name
+      .replace(/[^a-zA-Z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .toLowerCase()
+      .slice(0, 48) || (name.trim() ? "untitled" : "");
+  const selected = folder ?? suggested;
+  const valid =
+    folder === null ||
+    (/^[\p{L}\p{N}._ -]+$/u.test(folder) &&
+      !folder.startsWith(".") &&
+      folder === folder.trim() &&
+      new TextEncoder().encode(folder).length <= 128);
+  const canCreate = !!name.trim() && valid;
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [engines, setEngines] = useState<EnginesInfo | null>(null);
@@ -72,10 +90,13 @@ function NewWorkspace({
     api.get<EnginesInfo>("/engines").then(setEngines);
   }, []);
   const create = async () => {
+    if (busy || !canCreate) return;
+    setErr(null);
     setBusy(true);
     try {
       const r = await api.post<{ id: string }>("/workspaces", {
         name,
+        folder,
         template: tpl,
         engine: engine || null,
         references: refs,
@@ -96,20 +117,70 @@ function NewWorkspace({
           </button>
         </div>
         <p className="muted small">
-          Each workspace is a separate folder with its own agent, skills, files,
-          VMs and history. To move a workspace to a different machine, copy its
-          folder.
+          Each workspace has its own folder for files, skills, VMs and history.
         </p>
         <label className="form">
           Name
           <input
             autoFocus
             value={name}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => {
+              setName(e.target.value);
+              setErr(null);
+            }}
             placeholder="For example: Router firmware analysis"
             onKeyDown={(e) => e.key === "Enter" && name && create()}
           />
         </label>
+        <div className="form workspace-folder">
+          <div className="folder-label">
+            <label htmlFor="new-folder">Folder name</label>
+            {folder !== null && (
+              <button
+                className="btn small"
+                onClick={() => {
+                  setFolder(null);
+                  setErr(null);
+                }}
+              >
+                Use suggested name
+              </button>
+            )}
+          </div>
+          <input
+            id="new-folder"
+            value={selected}
+            placeholder="Use the workspace name"
+            spellCheck={false}
+            aria-invalid={!valid}
+            aria-describedby="folder-preview"
+            onChange={(e) => {
+              setFolder(e.target.value);
+              setErr(null);
+            }}
+            onKeyDown={(e) => e.key === "Enter" && create()}
+          />
+          <div id="folder-preview" className="small">
+            {valid ? (
+              <>
+                <code>
+                  {home}/workspaces/{selected || "<name>"}/
+                </code>
+                {folder === null && (
+                  <div className="muted">
+                    If the folder exists, KodoKuru adds a number.
+                  </div>
+                )}
+              </>
+            ) : (
+              <span className="error">
+                Use one name up to 128 bytes. Use letters, numbers, spaces,
+                dots, dashes or underscores. Do not start with a dot or use
+                spaces at either end.
+              </span>
+            )}
+          </div>
+        </div>
         <div className="templates">
           {templates.map((t) => (
             <button
@@ -164,7 +235,7 @@ function NewWorkspace({
         <div className="row-actions">
           <button
             className="btn primary"
-            disabled={!name.trim() || busy}
+            disabled={!canCreate || busy}
             onClick={create}
           >
             {busy ? "Creating…" : "Create workspace"}
@@ -176,6 +247,10 @@ function NewWorkspace({
 }
 
 type UiPrefs = {
+  workspace?: string | null;
+  panel?: boolean;
+  tab?: PanelTab;
+  internal?: boolean;
   /** Workspace ids in the user's order, for each group. */
   ws_order?: Record<string, string[]>;
   group_order?: string[];
@@ -319,11 +394,89 @@ const dotClass = (s: WorkspaceStatus) =>
       ? "waiting"
       : s.state;
 
+function useUiPrefs() {
+  const [ui, saveUi] = useState<UiPrefs>({});
+  const [loaded, setLoaded] = useState(false);
+  const lastQueued = useRef<UiPrefs | null>(null);
+  const writes = useRef(Promise.resolve());
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    let active = true;
+    api
+      .get<UiPrefs>("/me/ui")
+      .then((prefs) => {
+        if (!active) return;
+        // Import older browser choices only if this account has no saved value.
+        lastQueued.current = prefs;
+        const initial = { ...prefs };
+        try {
+          for (const [key, field] of Object.entries({
+            "kk.ws": "workspace",
+            "kk.panel": "panel",
+            "kk.tab": "tab",
+            "kk.internal": "internal",
+          })) {
+            const value = localStorage.getItem(key);
+            if (value !== null && !(field in prefs)) {
+              const v = JSON.parse(value);
+              const flag = field === "panel" || field === "internal";
+              if (typeof v === (flag ? "boolean" : "string"))
+                Object.assign(initial, { [field]: v });
+            }
+          }
+        } catch {
+          /* Browser storage may be disabled. */
+        }
+        saveUi(initial);
+      })
+      .catch(() => {
+        if (active)
+          void noticeDialog(
+            "Could not load your layout",
+            "Changes to your layout will stay in this tab until you reload.",
+          );
+      })
+      .finally(() => {
+        if (active) setLoaded(true);
+      });
+    return () => {
+      mounted.current = false;
+      active = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (
+      !loaded ||
+      !lastQueued.current ||
+      JSON.stringify(ui) === JSON.stringify(lastQueued.current)
+    )
+      return;
+    lastQueued.current = ui;
+    // Do not let a slow request overwrite a newer selection.
+    writes.current = writes.current
+      .then(async () => {
+        if (mounted.current) await api.put("/me/ui", ui);
+      })
+      .catch(() => {
+        void noticeDialog("Could not save your layout");
+      });
+  }, [loaded, ui]);
+  return { ui, saveUi, loaded };
+}
+
 function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
-  const [wsId, setWsId] = useLocalStorage<string | null>("kk.ws", null);
-  const [panel, setPanel] = useLocalStorage<boolean>("kk.panel", true);
-  const [savedTab, setTab] = useLocalStorage<PanelTab>("kk.tab", "checklist");
+  const { ui, saveUi, loaded } = useUiPrefs();
+  const wsId = ui.workspace ?? null;
+  const setWsId = useCallback(
+    (workspace: string | null) => saveUi((prev) => ({ ...prev, workspace })),
+    [],
+  );
+  const panel = ui.panel ?? true;
+  const setPanel = (panel: boolean) => saveUi((prev) => ({ ...prev, panel }));
+  const savedTab = ui.tab ?? "checklist";
+  const setTab = (tab: PanelTab) => saveUi((prev) => ({ ...prev, tab }));
   // A tab saved by an older version may no longer exist.
   const tab = PANEL_TABS.includes(savedTab) ? savedTab : "checklist";
   // Narrow screens: the sidebar and the side panel open as overlays on demand.
@@ -331,10 +484,9 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const [nav, setNav] = useState(false);
   const [panelOverlay, setPanelOverlay] = useState(false);
   const panelOpen = narrow ? panelOverlay : panel;
-  const [showInternal, setShowInternal] = useLocalStorage<boolean>(
-    "kk.internal",
-    true,
-  );
+  const showInternal = ui.internal ?? true;
+  const setShowInternal = (internal: boolean) =>
+    saveUi((prev) => ({ ...prev, internal }));
   const [editor, setEditor] = useState<WorkspaceSummary | "new" | null>(null);
   const [expanded, expand] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -434,19 +586,6 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
         })),
     ];
   }, [ordinary, me?.id]);
-  // The user's own layout of the sidebar (saved on the server).
-  const [ui, setUi] = useState<UiPrefs>({});
-  useEffect(() => {
-    if (!me?.id) return;
-    api
-      .get<UiPrefs>("/me/ui")
-      .then(setUi)
-      .catch(() => {});
-  }, [me?.id]);
-  const saveUi = (u: UiPrefs) => {
-    setUi(u);
-    api.put("/me/ui", u).catch(() => {});
-  };
   // The admin's own group stays first; other users' groups can move.
   const mineGroup = groups.find((g) => !g.key.startsWith("u:"));
   const orderedGroups = useMemo(
@@ -536,9 +675,13 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
     />
   );
   useEffect(() => {
-    if (workspaces.length && (!wsId || !workspaces.some((w) => w.id === wsId)))
+    if (
+      loaded &&
+      workspaces.length &&
+      (!wsId || !workspaces.some((w) => w.id === wsId))
+    )
       setWsId(workspaces[0].id);
-  }, [workspaces, wsId, setWsId]);
+  }, [loaded, workspaces, wsId, setWsId]);
 
   const deleteWorkspace = async (id: string) => {
     const w = workspaces.find((x) => x.id === id);
@@ -1049,6 +1192,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
       )}
       {creating && (
         <NewWorkspace
+          home={app.home_label ?? app.home}
           workspaces={ordinary}
           me={me}
           onClose={() => setCreating(false)}
@@ -1095,7 +1239,7 @@ export function App() {
   if (state.setup_required) return <Setup onDone={load} />;
   if (!state.authenticated)
     return <Login locked={state.locked} onDone={load} />;
-  return <Main app={state} onLocked={onLocked} />;
+  return <Main key={state.user?.id} app={state} onLocked={onLocked} />;
 }
 
 /** True on screens too narrow for the three-column layout (matches the CSS breakpoint). */
