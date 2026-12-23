@@ -3,6 +3,7 @@
 # Kido. Edit only the JSON between the first two delimiter lines.
 # KIDO NATIVE 1
 case "${1:-}" in
+    --move-data) ;; # Run the KodoKuru migration hook without a build or startup.
     ""|--install-service|--uninstall-service|menu|--menu|kido-status|kido-version|kido-source-id|launcher-check|launcher-update|install|install-start|uninstall|purge|service-install|service-remove|enable|disable|backup|restore) ;;
     *)
 # Explicit CLI and app-specific build operations.
@@ -734,6 +735,7 @@ if [ $HEAVY -eq 0 ]; then
       cat <<USAGE
 kodokuru.sh options (besides the kodokuru commands below):
   $0                   open the Kido application menu without making changes
+  $0 --move-data       review and move the previous data home to ~/KodoKuruData
   $0 host              interactive host service menu (also available at startup)
   $0 --update          pull and build the newest version (the running one keeps running)
   $0 --force-restart   stop everything cleanly and start again
@@ -1923,15 +1925,28 @@ def source_id():
 
 
 # KIDO PROBE 1
+def web_service_args(data):
+    args = ["--home", str(data), "--no-doctor", "--no-update", "start", "--foreground"]
+    if os.getenv("USER") == "kodokuru":
+        args += ["--bind", "127.0.0.1"]
+    return args
+
+
 def inspect_app(app):
     old = Path(os.environ.get("XDG_DATA_HOME") or app.home / ".local/share") / "kodokuru"
+    target = app.home / "KodoKuruData"
     if os.environ.get("KODOKURU_HOME"):
         app.data = Path(os.environ["KODOKURU_HOME"]).absolute()
-    elif (old / "kodokuru.toml").exists():
+    elif os.path.lexists(old / "kodokuru.toml"):
         if os.path.lexists(app.data):
             app.reason = f"Two data locations. Check {old} and {app.data}."
         else:
             app.data = old
+            marker = old / "kodokuru.toml"
+            if (not old.is_absolute() or old.resolve() != old or not marker.is_file()
+                    or marker.is_symlink() or marker.stat().st_uid != os.getuid()
+                    or old.stat().st_uid != os.getuid()):
+                app.reason = f"Check the previous data folder and settings file at {marker}."
     if app.data.is_symlink():
         app.reason = f"Check the data link {app.data} before starting."
     app.purge_marker = app.data / "kodokuru.toml" if app.data == app.home / "KodoKuruData" else None
@@ -1940,6 +1955,9 @@ def inspect_app(app):
     app.extra = "Host helper      " + ("Installed" if check_binary(Path("/usr/local/sbin/kodokuru-host")) else "Not installed")
     app.hooks = {"host": ["host"], "install": ["--kido-build"], "start": ["--kido-start"],
                  "update": ["--kido-prepare"], "update-restart": ["--kido-activate"]}
+    if app.data == old and not os.environ.get("KODOKURU_HOME") and not app.reason:
+        app.hooks["move-data"] = ["--move-data"]
+        app.extra += f"   Move data to {target}."
     if os.getuid() == 0:
         app.reason = "Run the web app as a regular user. Select 7 then H for Host management."
     if os.getenv("KODOKURU_BIN"):
@@ -1954,13 +1972,14 @@ def inspect_app(app):
         app.binaries = [app.binary, releases / "SOURCE", releases / "VERSION"]
         if releases.is_symlink() or any(p.is_symlink() for p in app.binaries):
             app.reason = f"Check the program links in {releases}."
-        if not app.binary.exists() and app.source.is_file():
+        if not app.binary.exists() and app.source.is_file() and "move-data" not in app.hooks:
             app.extra += "   Select 3 then 6 to install the program in " + str(releases) + "."
-    app.cfg["service_args"] = ["--home", str(app.data), "--no-doctor", "--no-update", "start", "--foreground"]
-    if os.getenv("USER") == "kodokuru":
-        app.cfg["service_args"] += ["--bind", "127.0.0.1"]
+    app.cfg["service_args"] = web_service_args(app.data)
     lockfile = app.data / "run/kodokuru.lock"
-    if lockfile.exists():
+    if (lockfile.parent.is_symlink() or lockfile.is_symlink() or
+            (lockfile.exists() and (not lockfile.is_file() or lockfile.stat().st_uid != os.getuid()))):
+        app.reason = f"Check the application lock at {lockfile}."
+    elif lockfile.exists():
         with lockfile.open("rb") as handle:
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1989,6 +2008,152 @@ def inspect_app(app):
         app.version = cargo_version() + " (source)"
     if app.unit_file.is_file() and not app.pid and not app.reason:
         app.binary = app.service_binary
+
+
+def move_no_replace(source, target):
+    # Like the Rust startup offer, use Linux RENAME_NOREPLACE. Even an
+    # empty directory created during the confirmation must survive.
+    import ctypes
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    require(rename, "This system cannot move the folder without risking an overwrite.")
+    log(f"MOVE {source} to {target}")
+    if rename(-100, os.fsencode(source), -100, os.fsencode(target), 1):
+        raise Problem(f"Cannot move {source} to {target}. {os.strerror(ctypes.get_errno())}.")
+
+
+@contextlib.contextmanager
+def stopped_home(root):
+    # The monitor receiver shares the directory lock. The daemon holds
+    # run/kodokuru.lock. No application or receiver may write during a move.
+    path = root / "run/kodokuru.lock"
+    if not os.path.lexists(path):
+        yield
+        return
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        meta = os.fstat(fd)
+        require(stat.S_ISREG(meta.st_mode) and meta.st_uid == os.getuid(),
+                f"Check the application lock at {path}.")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Problem(f"KodoKuru still holds {path}. Stop it before moving.") from None
+        require(os.path.samestat(meta, path.lstat()), f"The lock changed at {path}. Try again.")
+        yield
+    finally:
+        os.close(fd)
+
+
+def move_installation(app):
+    import copy
+    require(app.can_move, app.reason or app.recovery or
+            "No previous default home to move. Check KODOKURU_HOME and the data path.")
+    require(sys.stdin.isatty() and sys.stdout.isatty(), "Run ./kodokuru.sh --move-data in a terminal.")
+    old = app.data
+    target = app.home / "KodoKuruData"
+    marker = old / "kodokuru.toml"
+    check_location(old, "previous data")
+    check_location(target, "new data")
+    require(not overlaps(old, target) and not overlaps(old, SRC) and not overlaps(target, SRC),
+            f"Keep {old}, {target} and the checkout at {SRC} separate.")
+    require(not os.path.lexists(target), f"Preserving existing {target}.")
+    require(not os.getenv("KODOKURU_BIN") or not overlaps(old, app.binary.resolve()),
+            "Unset KODOKURU_BIN before moving the installed program.")
+    require(not app.running or (app.installed and app.pid and app.service == app.active),
+            "Stop the application with 5 before moving this installation.")
+    original = old.lstat()
+    settings = fingerprint(marker)
+    require(original.st_dev == target.parent.stat().st_dev,
+            f"{old} and {target} must be on the same file system.")
+    unit = app.unit_file
+    log(f"CHECK Settings at {marker}. Stop any separate monitoring receiver before the move.")
+    log(f"PLAN Move the entire folder from {old} to {target}, including workspaces, keys and releases.")
+    if app.service:
+        # Only a byte-for-byte match to our known unit can be rewritten.
+        before = app.unit_text().encode()
+        require(owned_file(unit) == before, f"Check the registration at {unit}.")
+        moved = copy.copy(app)
+        moved.data = target
+        moved.cfg = dict(app.cfg, service_args=web_service_args(target))
+        if app.build_dir:
+            moved.service_binary = target / "releases/kodokuru"
+        after = moved.unit_text().encode()
+        log(f"PLAN Update {unit}. Keep the current start-at-boot setting.")
+    if app.running:
+        log("PLAN Stop KodoKuru and its VMs before the move. Restart KodoKuru afterwards.")
+    else:
+        log("KEEP KodoKuru will stay stopped.")
+    confirm("Move this installation? Enter cancels.")
+    app.check_changes()
+
+    def check_source():
+        require(os.path.samestat(original, old.lstat()) and fingerprint(marker) == settings
+                and old.resolve() == old and not os.path.lexists(target),
+                f"The folders or settings changed. Check {old} and {target} before retrying.")
+
+    check_source()
+    log(f"CHECK Exclusive access to {old}. A separate monitoring receiver must be stopped.")
+    with lock(old):
+        check_source()
+        if app.running:
+            app.stop()
+        stopped = App(dict(app.cfg))
+        require(stopped.can_move and not stopped.running and stopped.data == old and
+                stopped.service == app.service and stopped.boot == app.boot,
+                "Installation status changed. Refresh and check the service before moving.")
+        with stopped_home(old):
+            check_source()
+            move_no_replace(old, target)
+            try:
+                require(os.path.samestat(original, target.lstat()) and
+                        fingerprint(target / marker.name) == settings,
+                        f"Check the moved data at {target}.")
+                if app.service:
+                    require(owned_file(unit) == before, f"The registration changed at {unit}.")
+                    write_file(unit, after, replace=True)
+                    app.service_command("daemon-reload")
+                    require(owned_file(unit) == after, f"Cannot verify {unit}.")
+            except (Problem, OSError, subprocess.SubprocessError, KeyboardInterrupt):
+                if os.path.samestat(original, target.lstat()):
+                    log("RECOVER The move did not finish. Restore the previous location.")
+                    move_no_replace(target, old)
+                    if app.service and owned_file(unit) == after:
+                        write_file(unit, before, replace=True)
+                        app.service_command("daemon-reload")
+                raise
+    current = App(dict(app.cfg))
+    require(current.data == target and not current.reason and not current.recovery
+            and current.installed == app.installed and current.boot == app.boot
+            and current.service == app.service, f"Data moved to {target}. Check installation status.")
+    log(f"VERIFY Moved {old} to {target}.")
+    if app.running:
+        if not app.service:
+            current.hooks["start"] = app.resume
+        current.start()
+        log(f"VERIFY KodoKuru is running from {target}.")
+    elif not current.installed:
+        log(f"NEXT Choose 3 then 6 to build the program at {current.binary}.")
+
+
+# Both Kido menu entries call this hook with the home lock already held.
+# The direct command takes the same lock. Keep this in the application
+# section so updates to the shared Kido engine preserve the operation.
+if sys.argv[1:2] == ["--move-data"]:
+    try:
+        require(len(sys.argv) == 2 and os.getuid() != 0,
+                "Run ./kodokuru.sh --move-data as the regular application user without other options.")
+        menu = os.environ.get("KIDO_ACTION") == "move-data"
+        with contextlib.nullcontext() if menu else lock(Path.home()):
+            move_installation(App(config(APP_BYTES)))
+    except (Back, Quit):
+        log("CANCEL Data and service unchanged.")
+    except KeyboardInterrupt:
+        log("CANCEL Interrupted. Check installation status before retrying.")
+        sys.exit(130)
+    except (Problem, OSError, ValueError, subprocess.SubprocessError) as exc:
+        log(f"ERROR {exc}")
+        sys.exit(1)
+    sys.exit(0)
 # END PROBE 1
 
 def transfer(app, action, archive, yes=False):
