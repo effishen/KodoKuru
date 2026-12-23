@@ -1,3 +1,4 @@
+import { effortLabel, effortLevels } from "./ModelPicker";
 import { useEffect, useState } from "react";
 import { api, live } from "../api";
 import { MonitoringSettings } from "./Agents";
@@ -1168,6 +1169,16 @@ function WorkspaceSettingsView({
     api.get<EnginesInfo>("/engines").then(setEngines);
   }, [wsId, isAdmin]);
   if (!s) return null;
+  const chatEngines = engineList(engines).filter(
+    (e) => (e.kind ?? "chat") === "chat",
+  );
+  const levelsFor = (id: string) =>
+    effortLevels(
+      chatEngines.find(
+        (e) => e.id === (id || defaultChat(engines) || chatEngines[0]?.id),
+      ),
+    );
+  const levels = levelsFor(s.default_engine);
   const dirty = JSON.stringify(s) !== saved;
   const set = (k: keyof WorkspaceSettings, v: any) => (
     setS({ ...s, [k]: v }),
@@ -1295,25 +1306,43 @@ function WorkspaceSettingsView({
                 hint="The model that the agent of this workspace uses. You can also change it in the chat box."
                 info={engines}
                 value={s.default_engine}
-                onChange={(v) => set("default_engine", v)}
+                onChange={(v) => {
+                  setS({
+                    ...s,
+                    default_engine: v,
+                    thinking:
+                      s.thinking && levelsFor(v).includes(s.thinking)
+                        ? s.thinking
+                        : null,
+                  });
+                  setMsg(null);
+                }}
                 emptyLabel={`Default engine (${defaultChat(engines) || "none"})`}
               />
               <Field
                 label="Thinking level"
-                hint="How much the model thinks before it replies. More thinking is slower, but better for hard tasks. Engines without this level use the nearest level (Claude has no Minimal; other engines stop at High). You can also change it in the chat box."
+                hint="This overrides the engine setting in this workspace. If a helper model does not support the level, it keeps its own setting."
               >
                 <select
-                  value={s.thinking ?? ""}
+                  aria-label="Thinking level"
+                  disabled={!levels.length}
+                  value={
+                    s.thinking && levels.includes(s.thinking) ? s.thinking : ""
+                  }
                   onChange={(e) => set("thinking", e.target.value || null)}
                 >
                   <option value="">The engine's own setting</option>
-                  <option value="minimal">Minimal</option>
-                  <option value="low">Low</option>
-                  <option value="medium">Medium</option>
-                  <option value="high">High</option>
-                  <option value="xhigh">Extra high (Claude)</option>
-                  <option value="max">Max (Claude)</option>
+                  {levels.map((level) => (
+                    <option key={level} value={level}>
+                      {effortLabel(level)}
+                    </option>
+                  ))}
                 </select>
+                {!levels.length && (
+                  <span className="muted small">
+                    This model has no reasoning effort control.
+                  </span>
+                )}
               </Field>
               <EngineSelect
                 label="Helper engine"

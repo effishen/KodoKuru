@@ -2,6 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { confirmDialog } from "./Dialog";
 import { Check, Field } from "./Field";
+import {
+  effortLabel,
+  ModelPicker,
+  selectedModel,
+  useModelCatalog,
+} from "./ModelPicker";
 import type { EngineHealth } from "../types";
 
 /** An engine as stored in engines.toml (only the fields the UI uses). */
@@ -17,6 +23,7 @@ export interface EngineEntry {
   max_concurrent?: number;
   context_window?: number;
   reasoning_effort?: string | null;
+  supported_efforts?: string[] | null;
   /** Members (non-admin users) may use it. */
   shared?: boolean;
   [k: string]: unknown;
@@ -80,9 +87,6 @@ const PROVIDERS: { name: string; url: string }[] = [
   { name: "OpenRouter", url: "https://openrouter.ai/api/v1" },
   { name: "Other", url: "" },
 ];
-
-const CLAUDE_MODELS = ["", "opus", "sonnet", "haiku"];
-const EFFORTS = ["", "low", "medium", "high", "xhigh", "max"];
 
 export function typeOf(e: EngineEntry): EngineType {
   if (e.backend === "claude_code")
@@ -181,7 +185,7 @@ export function Engines({ health }: { health: EngineHealth[] }) {
                   <>
                     Claude Code{e.model ? ` · ${e.model}` : ""}
                     {e.reasoning_effort
-                      ? ` · effort ${e.reasoning_effort}`
+                      ? ` · effort ${effortLabel(e.reasoning_effort)}`
                       : ""}
                     {st?.claude &&
                       ` · ${st.claude.signed_in ? (st.claude.method === "api_key" ? "API key" : `signed in${st.claude.plan ? ` (${st.claude.plan})` : ""}`) : "not signed in"}`}
@@ -244,6 +248,7 @@ export function Engines({ health }: { health: EngineHealth[] }) {
       </div>
       {edit ? (
         <EngineForm
+          key={edit.entry?.id ?? ""}
           entry={edit.entry}
           existing={engines.map((e) => e.id)}
           isDefault={!!edit.entry && edit.entry.id === def}
@@ -342,17 +347,18 @@ function EngineForm({
   const [shared, setShared] = useState(!!entry?.shared);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const hasKey = !!entry?.api_key;
   const claude = type === "claude_sub" || type === "claude_key";
   const codex = type === "chatgpt_sub";
   // An agent program (Claude Code, Codex): no server address or context.
   const agentProgram = claude || codex;
   // New Claude engines go step by step: install Claude Code, sign in (for a
   // subscription), then name and settings.
-  const [cc, setCc] = useState<{
+  const [status, setStatus] = useState<{
+    type: EngineType;
     installed: boolean;
     signedIn: boolean;
   } | null>(null);
+  const cc = status?.type === type ? status : null;
   const [signInLater, setSignInLater] = useState(false);
   const needSignIn = type === "claude_sub" || codex;
   const ccStep =
@@ -366,48 +372,68 @@ function EngineForm({
             ? 2
             : 3;
   const showRest = ccStep === 0 || ccStep === 3;
-  // The server's models, fetched once an address (and key) is filled in.
-  const [models, setModels] = useState<{
-    state: "idle" | "loading" | "ok" | "error";
-    list: { id: string; context?: number | null }[];
-    error?: string;
-  }>({ state: "idle", list: [] });
-  const [typeModel, setTypeModel] = useState(false);
-  const [modelsTry, setModelsTry] = useState(0);
-  useEffect(() => {
-    if (agentProgram || !/^https?:\/\/[^/]+/.test(url.trim())) {
-      setModels({ state: "idle", list: [] });
-      return;
-    }
-    let gone = false;
-    setModels((m) => ({ ...m, state: "loading" }));
-    const t = window.setTimeout(() => {
-      api
-        .post<{ models: { id: string; context?: number | null }[] }>(
-          "/engines/models",
-          { base_url: url, key: key || null, engine: isNew ? null : id },
-        )
-        .then(
-          (r) => !gone && setModels({ state: "ok", list: r.models }),
-          (e) =>
-            !gone &&
-            setModels({ state: "error", list: [], error: String(e.message) }),
-        );
-    }, 600);
-    return () => {
-      gone = true;
-      window.clearTimeout(t);
-    };
-  }, [url, key, agentProgram, isNew, id, modelsTry]);
-  const listed = models.list.find((m) => m.id === model);
-  const pickType = (t: EngineType) => {
-    setType(t);
-    if (isNew) {
-      setId(suggestId(t, existing));
-      setSlots(t === "provider" ? 4 : 1);
-      if (t === "provider" && !url) setUrl(PROVIDERS[0].url);
-    }
+  const backend = codex ? "codex" : claude ? "claude_code" : "openai";
+  const address = (v: string) => v.trim().replace(/\/+$/, "");
+  const sameAddress =
+    agentProgram || address(url) === address(entry?.base_url ?? "");
+  const hasKey = !!entry?.api_key && sameAddress;
+  const needsKey =
+    type === "claude_key" ||
+    type === "provider" ||
+    (!!entry?.api_key && !sameAddress);
+  const waitForKey = needsKey && !key.trim() && !hasKey;
+  const catalog = useModelCatalog(
+    backend,
+    entry?.id,
+    agentProgram ? "" : address(url),
+    key,
+    showRest &&
+      !waitForKey &&
+      (agentProgram || /^https?:\/\/[^/]+/.test(url.trim())),
+    needSignIn && !!cc?.signedIn,
+  );
+  const listed = selectedModel(catalog.list, model);
+  // Reuse the last saved levels during an outage, only for this same model.
+  const levels =
+    listed?.efforts ??
+    (catalog.state !== "ok" && sameAddress && !key && model === entry?.model
+      ? entry?.supported_efforts
+      : null);
+  const chooseModel = (value: string) => {
+    setModel(value);
+    if (
+      value !== model &&
+      !selectedModel(catalog.list, value)?.efforts?.includes(effort)
+    )
+      setEffort("");
   };
+  const changeServer = (value: string) => {
+    if (address(value) !== address(url)) {
+      setKey("");
+      setModel("");
+      setEffort("");
+    }
+    setUrl(value);
+  };
+  const pickType = (t: EngineType) => {
+    if (!isNew || t === type) return;
+    setType(t);
+    setStatus(null);
+    setSignInLater(false);
+    setErr(null);
+    setKey("");
+    setModel("");
+    setEffort("");
+    setUrl(t === "provider" ? PROVIDERS[0].url : "");
+    setId(suggestId(t, existing));
+    setSlots(t === "provider" ? 4 : 1);
+  };
+  const programState = (x: CodexState | ClaudeState) =>
+    setStatus({
+      type,
+      installed: !!x.installed,
+      signedIn: !!x.auth?.signed_in,
+    });
   const save = async () => {
     setErr(null);
     const nul = (v: string | number | null | undefined) =>
@@ -418,20 +444,18 @@ function EngineForm({
         id,
         kind: "chat",
         backend: "codex",
-        model: model || null,
-        reasoning_effort: nul(effort),
+        model: model.trim() || null,
         notes: notes || null,
         cost: "subscription",
         shared: shared || null,
-        api_key: null,
+        ...(isNew ? { api_key: null } : {}),
       };
     } else if (claude) {
       fields = {
         id,
         kind: "chat",
         backend: "claude_code",
-        model: model || null,
-        reasoning_effort: nul(effort),
+        model: model.trim() || null,
         notes: notes || null,
         cost: type === "claude_key" ? "paid" : "subscription",
         shared: shared || null,
@@ -443,19 +467,19 @@ function EngineForm({
         kind: "chat",
         backend: null,
         base_url: url.trim(),
-        model: model || null,
+        model: model.trim() || null,
         notes: notes || null,
         max_concurrent: slots,
         context_window: ctx ? Number(ctx) : null,
-        reasoning_effort: nul(effort),
         cost: type === "provider" ? "paid" : "local",
         shared: shared || null,
       };
     }
-    if (type === "claude_key" && !key && !hasKey)
-      return setErr("Paste the Anthropic API key.");
-    if (type === "provider" && !key && !hasKey)
-      return setErr("Paste the provider's API key.");
+    if (waitForKey) return setErr("Enter the API key for this server.");
+    if (effort && levels && !levels.includes(effort))
+      return setErr("Choose an effort for this model.");
+    fields.reasoning_effort = nul(effort);
+    fields.supported_efforts = levels ?? null;
     if (!agentProgram && !url.trim())
       return setErr("The server address is required.");
     setBusy(true);
@@ -524,25 +548,13 @@ function EngineForm({
             })}
           </ol>
           {codex ? (
-            <CodexPanel
-              embedded
-              onState={(x) =>
-                setCc({
-                  installed: !!x.installed,
-                  signedIn: !!x.auth?.signed_in,
-                })
-              }
-            />
+            <CodexPanel embedded onState={programState} />
           ) : (
             <ClaudeCodePanel
+              key={type}
               signIn={needSignIn}
               embedded
-              onState={(x) =>
-                setCc({
-                  installed: !!x.installed,
-                  signedIn: !!x.auth?.signed_in,
-                })
-              }
+              onState={programState}
             />
           )}
           {ccStep === 2 && (
@@ -570,7 +582,7 @@ function EngineForm({
             <Field label="Provider" hint="The service that runs the model.">
               <select
                 value={PROVIDERS.find((p) => p.url === url)?.url ?? ""}
-                onChange={(e) => setUrl(e.target.value)}
+                onChange={(e) => changeServer(e.target.value)}
               >
                 {PROVIDERS.map((p) => (
                   <option key={p.name} value={p.url}>
@@ -587,151 +599,12 @@ function EngineForm({
             >
               <input
                 value={url}
+                aria-label="Server address"
                 placeholder="http://10.0.0.20:8000/v1"
-                onChange={(e) => setUrl(e.target.value)}
+                onChange={(e) => changeServer(e.target.value)}
               />
             </Field>
           )}
-          {claude ? (
-            <Field
-              label="Model"
-              hint="The Claude model that Claude Code uses. The default of Claude Code changes when Anthropic changes it."
-            >
-              <select
-                value={CLAUDE_MODELS.includes(model) ? model : "custom"}
-                onChange={(e) =>
-                  setModel(
-                    e.target.value === "custom"
-                      ? model || "claude-"
-                      : e.target.value,
-                  )
-                }
-              >
-                {CLAUDE_MODELS.map((m) => (
-                  <option key={m} value={m}>
-                    {m || "Claude Code's default"}
-                  </option>
-                ))}
-                <option value="custom">A specific model name…</option>
-              </select>
-              {!CLAUDE_MODELS.includes(model) && (
-                <input
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                />
-              )}
-            </Field>
-          ) : codex ? (
-            <Field
-              label="Model"
-              hint="The model that Codex uses. Empty: the default of Codex."
-            >
-              <input
-                value={model}
-                placeholder="For example gpt-5-codex"
-                onChange={(e) => setModel(e.target.value)}
-              />
-            </Field>
-          ) : models.state === "ok" &&
-            models.list.length > 0 &&
-            !typeModel &&
-            (!model || listed) ? (
-            <Field
-              label="Model"
-              hint="The model on the server. The list comes from the server. Its context size shows if the server gives it."
-            >
-              <select value={model} onChange={(e) => setModel(e.target.value)}>
-                <option value="">The default of the server</option>
-                {models.list.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.id}
-                    {m.context
-                      ? ` · context ${m.context.toLocaleString()}`
-                      : ""}
-                  </option>
-                ))}
-              </select>
-              <span className="muted small">
-                {models.list.length} model{models.list.length === 1 ? "" : "s"}{" "}
-                on this server.{" "}
-                <button
-                  className="link small"
-                  onClick={() => setTypeModel(true)}
-                >
-                  Type a name
-                </button>
-              </span>
-            </Field>
-          ) : (
-            <Field
-              label="Model"
-              hint="The name of the model, as the server lists it. Empty: the default of the server."
-            >
-              <input
-                value={model}
-                placeholder={
-                  type === "provider"
-                    ? "For example gpt-5"
-                    : "As the server lists it"
-                }
-                onChange={(e) => setModel(e.target.value)}
-              />
-              <span className="muted small models-hint">
-                {models.state === "loading" ? (
-                  "KodoKuru gets the list of models from the server…"
-                ) : models.state === "error" ? (
-                  <>
-                    {models.error}
-                    {type !== "local" && !key && !hasKey
-                      ? " (type the API key below first)"
-                      : ""}{" "}
-                    <button
-                      className="link small"
-                      onClick={() => setModelsTry((n) => n + 1)}
-                    >
-                      Try again
-                    </button>
-                  </>
-                ) : models.state === "ok" && models.list.length ? (
-                  <button
-                    className="link small"
-                    onClick={() => setTypeModel(false)}
-                  >
-                    Choose from the server's {models.list.length} model
-                    {models.list.length === 1 ? "" : "s"}
-                  </button>
-                ) : models.state === "ok" ? (
-                  "The server lists no models. Type the name."
-                ) : (
-                  "Type the server address, then select one of its models."
-                )}
-              </span>
-            </Field>
-          )}
-          <Field
-            label="Reasoning effort"
-            hint={
-              agentProgram
-                ? "How much the model thinks before it replies. A workspace can change this with its thinking level."
-                : "How much the model thinks before it replies. Only for models that support it; other servers ignore it. A workspace can change this with its thinking level."
-            }
-          >
-            <select
-              value={effort ?? ""}
-              onChange={(e) => setEffort(e.target.value)}
-            >
-              {(claude
-                ? EFFORTS
-                : codex
-                  ? ["", "minimal", "low", "medium", "high", "xhigh"]
-                  : ["", "low", "medium", "high"]
-              ).map((x) => (
-                <option key={x} value={x}>
-                  {x || "Default"}
-                </option>
-              ))}
-            </select>
-          </Field>
           {(type === "claude_key" ||
             type === "provider" ||
             type === "local") && (
@@ -743,6 +616,7 @@ function EngineForm({
               }
             >
               <input
+                aria-label="API key"
                 type="password"
                 autoComplete="off"
                 value={key}
@@ -753,6 +627,17 @@ function EngineForm({
               />
             </Field>
           )}
+          <ModelPicker
+            key={type}
+            catalog={catalog}
+            backend={backend}
+            model={model}
+            effort={effort}
+            onModel={chooseModel}
+            onEffort={setEffort}
+            levels={levels}
+            waitForKey={waitForKey}
+          />
           {!agentProgram && (
             <>
               <Field
@@ -810,13 +695,21 @@ function EngineForm({
         </div>
       )}
       {claude && !isNew && (
-        <ClaudeCodePanel signIn={type === "claude_sub"} embedded />
+        <ClaudeCodePanel
+          signIn={type === "claude_sub"}
+          embedded
+          onState={programState}
+        />
       )}
-      {codex && !isNew && <CodexPanel embedded />}
+      {codex && !isNew && <CodexPanel embedded onState={programState} />}
       {err && <div className="error small">{err}</div>}
       <div className="row-actions">
         {showRest && (
-          <button className="btn primary" disabled={busy || !id} onClick={save}>
+          <button
+            className="btn primary"
+            disabled={busy || !id || catalog.state === "loading"}
+            onClick={save}
+          >
             {busy ? "Saving…" : isNew ? "Add engine" : "Save"}
           </button>
         )}

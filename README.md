@@ -127,7 +127,8 @@ The launcher handles the `host` menu and commands. It sends the remaining argume
 After that, you do all other steps in the web interface, in **Settings → Engines → Add engine**. Select the type of engine:
 
 - **Your own model server** (oMLX, llama.cpp, vLLM, Ollama and others): enter its address, for example `http://192.168.1.50:8000/v1`, and the model. Add an API key only if the server needs one. The form shows a plain `http://` address on your network as **unencrypted**, because prompts and code go across the LAN as readable text. If you serve the model over HTTPS (for example, behind a reverse proxy on the Mac), you get TLS. You get post-quantum TLS if the proxy supports ML-KEM.
-- **Claude, with your Claude subscription:** select the model (Opus, Sonnet, Haiku or the default of Claude Code). Then use the **Claude Code** box below the engines:
+- **ChatGPT with your plan**. Install Codex and sign in. KodoKuru asks Codex for its models and the reasoning levels of each model.
+- **Claude with your subscription**. Use the **Claude Code** box to install the program and sign in. Then select a model from Claude Code.
   1. **Install Claude Code.** KodoKuru downloads the official program from Anthropic, checks its published checksum and keeps it in the KodoKuru folder.
   2. **Sign in.** Open the Anthropic sign-in page, approve, and paste the code into KodoKuru. KodoKuru gives the code to the official program, which keeps the sign-in. KodoKuru does not keep it.
 
@@ -136,6 +137,14 @@ After that, you do all other steps in the web interface, in **Settings → Engin
 - **A different API provider** (OpenAI, OpenRouter or a different OpenAI-compatible service): enter the provider, the model and the API key.
 
 KodoKuru puts API keys directly into the encrypted vault. Agents never see them. One engine is the **default**.
+
+### Choose a model and reasoning effort
+
+When you add or edit a chat engine, enter the server address and API key if needed. Select **Model**. The list comes from the program or server. Select **Refresh** to check again. This does not send a chat message. If a name is missing, select **Type a name**.
+
+**Reasoning effort** changes with the model. **Default** leaves the choice to the engine. **None**, when listed, sends an explicit request for no reasoning. If the server gives no levels, the form marks the choices as manual. Use **Default** if you are unsure. If the model reports that it has no effort control, only **Default** is available.
+
+For an existing engine, select **Edit**, check the model and select **Save**. The chat menu and **Workspace settings → Engines** use the levels you saved. Repeat this after a provider changes its options.
 
 Each workspace has its own engines. You select them when you make the workspace, or later in its Workspace settings (right-click the workspace in the sidebar):
 - **Agent engine:** the model that the agent of the workspace uses.
