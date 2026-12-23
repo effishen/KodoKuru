@@ -256,9 +256,10 @@ apt_run() {
       -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=0)
     if [[ ! -x /usr/bin/python3 ]]; then options+=(-o DPkg::Lock::Timeout=120); fi
   fi
-  # Keep passwords on the terminal. Convert APT redraws into lines and redact
-  # credentials before printing or logging any repository messages.
-  if apt_admin "$step" env DEBIAN_FRONTEND=noninteractive LC_ALL=C COLUMNS=200 "$@" "${options[@]}" 2>&1 |
+  # APT can suspend its dpkg child when sudo gives it terminal input but
+  # output goes to a pipe. Keep this noninteractive job off stdin. sudo
+  # still reads its password from the controlling terminal.
+  if apt_admin "$step" env DEBIAN_FRONTEND=noninteractive LC_ALL=C COLUMNS=200 "$@" "${options[@]}" </dev/null 2>&1 |
       stdbuf -o0 tr '\r' '\n' |
       sed -u -E 's/\x1b\[[0-9;?]*[[:alpha:]]//g; s/[[:cntrl:]]/ /g; s/ +$//; s/  +/ /g;
                  s#(://)[^/[:space:]]+@#\1[redacted]@#g;

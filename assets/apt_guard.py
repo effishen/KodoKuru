@@ -1,7 +1,9 @@
 """Check Linux package locks for the interactive launcher. No persistent state."""
 
+import hashlib
 import os
 import shlex
+import stat
 import subprocess
 import sys
 import time
@@ -14,6 +16,19 @@ PACKAGES = set("curl git ca-certificates build-essential tar gzip bubblewrap "
 OPTIONS = ["-o", "APT::Color=0", "-o", "Dpkg::Use-Pty=0", "-o", "Dpkg::Progress-Fancy=0"]
 TRANSFER = ["-o", "quiet=0", "-o", "Acquire::http::Timeout=20",
             "-o", "Acquire::https::Timeout=20", "-o", "Acquire::Retries=0"]
+
+# Keep the SHA-256 of each supported kodokuru.sh when the launcher changes.
+# A new checkout at the same pathname cannot identify an old job.
+KNOWN_LAUNCHERS = {
+    "f903e407b893d5e83912542dc12d917ccffbff8976851ced2fbcdf1409402dcd",  # 4b4ece3
+    "31f73c68e59b134f4c92147909930c15eaa2f542056ddf1bf67f457809c6cb1a",  # 5bb8a68
+    "e0a2b0b4cd19878729406e260ff5751c7aa0f159caf32f6444f7d10bcf6ac9cb",  # 81d44ac
+    "b720e33a11ade6c3d26f5a368f8de4743f04b7d7bd5534c2c243cce0381dac04",  # separate APT stdin
+}
+
+
+class UnverifiedJob(Exception):
+    """A specific reason to decline cancellation, safe to display."""
 
 
 def log(message):
@@ -65,9 +80,14 @@ def arguments(pid):
     return (PROC / str(pid) / "cmdline").read_bytes().decode(errors="replace").rstrip("\0").split("\0")
 
 
+def script_identity(st):
+    return f"{st.st_dev}:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}"
+
+
 def source_launcher(parent, launcher):
-    # The earlier launcher did not mark APT jobs. Require a live ancestor in
-    # this exact checkout and account. Never infer ownership from package names.
+    # Bash holds its script open on fd 255. Pipeline subshells can have
+    # identical arguments but no script, so continue to the original Bash.
+    # Never resolve cwd through a replacement checkout.
     for _ in range(12):
         if parent <= 1:
             break
@@ -75,17 +95,44 @@ def source_launcher(parent, launcher):
         if name != "bash" or uid != os.getuid():
             continue
         argv = arguments(pid)
-        if len(argv) > 1 and not argv[1].startswith("-"):
-            source = PROC / str(pid) / "cwd" / argv[1]
-            if source.resolve(strict=True) == launcher:
-                return pid, start
-    return None
+        if len(argv) < 2 or argv[1].startswith("-"):
+            continue
+        script = PROC / str(pid) / "fd/255"
+        try:
+            st = script.stat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        identity = script_identity(st)
+        digest = None
+        if st.st_nlink == 0:
+            if os.readlink(script) != f"{launcher} (deleted)":
+                continue
+            if st.st_size > 128 * 1024:
+                raise UnverifiedJob("The deleted launcher is larger than any supported version.")
+            # Read only the unlinked script, as the calling user. Never run it.
+            fd = os.open(script, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
+            try:
+                if script_identity(os.fstat(fd)) != identity:
+                    raise UnverifiedJob("The open launcher changed during verification.")
+                digest = hashlib.sha256(os.pread(fd, st.st_size, 0)).hexdigest()
+            finally:
+                os.close(fd)
+            if digest not in KNOWN_LAUNCHERS:
+                raise UnverifiedJob("The deleted launcher does not match a known KodoKuru version.")
+        elif not os.path.samestat(st, launcher.stat()):
+            continue
+        return pid, start, identity, digest
+    raise UnverifiedJob("Cannot verify an open KodoKuru script in the original Bash process.")
 
 
 def candidate(owner, launcher):
     pid, parent, _, state, name, uid = owner
-    if name != "apt-get" or state != "T" or uid not in (0, os.getuid()):
-        return None
+    if name != "apt-get" or state != "T":
+        raise UnverifiedJob("The lock owner is not a stopped apt-get process.")
+    if uid not in (0, os.getuid()):
+        raise UnverifiedJob("The install belongs to another user.")
     argv = arguments(pid)
     args = argv[1:]
     if args[:8] == OPTIONS + ["install", "-y"]:
@@ -95,12 +142,10 @@ def candidate(owner, launcher):
         if packages[:1] == ["--no-install-recommends"]:
             packages = packages[1:]
     else:
-        return None
+        raise UnverifiedJob("The apt-get options do not match a KodoKuru install.")
     if not packages or not set(packages) <= PACKAGES:
-        return None
+        raise UnverifiedJob("The package list does not match KodoKuru dependencies.")
     ancestor = source_launcher(parent, launcher)
-    if not ancestor:
-        return None
     members = [owner]
     parents = set()
     for entry in PROC.iterdir():
@@ -113,10 +158,10 @@ def candidate(owner, launcher):
         parents.add(child[1])
         if child[1] == pid:
             if child[3:] != ("T", "apt-get", uid) or arguments(child[0]) != argv:
-                return None
+                raise UnverifiedJob(f"Child PID {child[0]} is not a stopped copy of this apt-get job.")
             members.append(child)
     if any(job[0] in parents for job in members[1:]):
-        return None  # More than one level of children is not a known job.
+        raise UnverifiedJob("An apt-get child has started another process.")
     return ancestor, sorted(members), packages
 
 
@@ -124,31 +169,39 @@ def candidate(owner, launcher):
 # The privileged process reads no Python files from the checkout. Bind handles
 # before rechecking the lock, the launcher, every child and each start time.
 CANCEL = r"""
-import os, signal, sys
+import os, signal, sys, time
 from pathlib import Path
-def require(valid):
+def require(valid, reason):
     if not valid:
-        sys.exit("The job changed or its identity could not be verified.")
+        sys.exit(f"[{int(time.time())}] STOP {reason} No process was signalled.")
 def fields(pid):
     return Path('/proc', str(pid), 'stat').read_bytes().rsplit(b') ',1)[1].split()
 owner, ancestor, start, uid = map(int, sys.argv[1:5])
 keys = set(sys.argv[5].split(','))
-jobs = [tuple(map(int, job.split(':'))) for job in sys.argv[6:]]
+script_id = sys.argv[6]
+jobs = [tuple(map(int, job.split(':'))) for job in sys.argv[7:]]
 handles = {pid:os.pidfd_open(pid) for pid, _, _ in jobs}
-require(owner in handles)
+require(owner in handles, "The lock owner is missing from the selected processes.")
 for pid, parent, birth in jobs:
     path = Path('/proc',str(pid))
     info = fields(pid)
-    require(info[0] == b'T' and int(info[1]) == parent and int(info[19]) == birth)
-    require(path.stat().st_uid == os.geteuid() and (path/'exe').samefile('/usr/bin/apt-get'))
+    require(info[0] == b'T' and int(info[1]) == parent and int(info[19]) == birth,
+            f"PID {pid} changed or resumed.")
+    require(path.stat().st_uid == os.geteuid() and (path/'exe').samefile('/usr/bin/apt-get'),
+            f"Cannot verify the executable or owner of PID {pid}.")
     if os.geteuid() != uid:
-        require(('SUDO_UID=' + str(uid)).encode() in (path/'environ').read_bytes().split(b'\0'))
+        require(('SUDO_UID=' + str(uid)).encode() in (path/'environ').read_bytes().split(b'\0'),
+                f"Cannot confirm which sudo user started PID {pid}.")
 p = owner
 for _ in range(12):
     p = int(fields(p)[1])
     if p == ancestor:
         break
-require(p == ancestor and int(fields(p)[19]) == start and Path('/proc',str(p)).stat().st_uid == uid)
+require(p == ancestor and int(fields(p)[19]) == start and Path('/proc',str(p)).stat().st_uid == uid,
+        "Cannot confirm the original Bash process.")
+st = Path('/proc',str(ancestor),'fd/255').stat()
+require(f"{st.st_dev}:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}" == script_id,
+        "The open launcher changed after confirmation.")
 for path in Path('/proc').iterdir():
     if not path.name.isdecimal():
         continue
@@ -157,11 +210,12 @@ for path in Path('/proc').iterdir():
     except (FileNotFoundError, ProcessLookupError):
         continue
     if parent in handles:
-        require(int(path.name) in handles)
+        require(int(path.name) in handles, "The install has a new child process.")
 locks = [line.split() for line in Path('/proc/locks').read_text().splitlines()]
-require(keys == {row[5] for row in locks if row[1]!='->' and row[4]==str(owner) and row[5] in keys})
+require(keys == {row[5] for row in locks if row[1]!='->' and row[4]==str(owner) and row[5] in keys},
+        "The package locks changed after confirmation.")
 for pid in handles:
-    require(fields(pid)[0] == b'T')
+    require(fields(pid)[0] == b'T', f"PID {pid} resumed.")
 for sig in (signal.SIGTERM, signal.SIGCONT):
     for pid in sorted(handles,key=lambda p:p==owner):
         try:
@@ -173,11 +227,16 @@ for sig in (signal.SIGTERM, signal.SIGCONT):
 
 def stop_job(owner, paths, locks, launcher):
     match = candidate(owner, launcher)
-    if not match or not hasattr(os, "pidfd_open") or not sys.stdin.isatty() or not sys.stderr.isatty():
-        log("ACTION REQUIRED Check the original terminal. No process was signalled. Run the launcher again after the lock clears.")
+    if not hasattr(os, "pidfd_open"):
+        log("STOP Python cannot open process handles on this system. No process was signalled. Check the original terminal.")
+        return False
+    if not sys.stdin.isatty() or not sys.stderr.isatty():
+        log("STOP Cancellation needs an interactive terminal. No process was signalled. Run the launcher in a terminal.")
         return False
     ancestor, jobs, packages = match
     ids = ", ".join(str(job[0]) for job in jobs)
+    if ancestor[3]:
+        log(f"VERIFY The original {launcher} was deleted. The script still open in Bash PID {ancestor[0]} matches a known KodoKuru version.")
     log(f"CHECK Suspended KodoKuru install from {launcher}. PIDs {ids}. Packages {' '.join(packages)}")
     answer = f"CANCEL {owner[0]}"
     log(f"ACTION REQUIRED To end this stopped install, type {answer} and press Enter. Press Enter alone to quit.")
@@ -188,7 +247,7 @@ def stop_job(owner, paths, locks, launcher):
         log("ERROR Lock or process changed. No cancellation attempted.")
         return False
     command = ["/usr/bin/python3", "-ISB", "-c", CANCEL, str(owner[0]), str(ancestor[0]),
-               str(ancestor[1]), str(os.getuid()), ",".join(locks[owner[0]])]
+               str(ancestor[1]), str(os.getuid()), ",".join(locks[owner[0]]), ancestor[2]]
     command += [f"{pid}:{parent}:{start}" for pid, parent, start, *_ in jobs]
     if owner[5] != os.geteuid():
         command = ["/usr/bin/sudo", "-p", f"[{int(time.time())}] ACTION REQUIRED Enter your sudo password and press Enter. "] + command
@@ -244,8 +303,15 @@ def check(launcher):
 if __name__ == "__main__":
     try:
         sys.exit(check(Path(sys.argv[1]).resolve(strict=True)))
-    except (OSError, ValueError, IndexError, KeyError, subprocess.SubprocessError):
-        log("ERROR Cannot verify the package manager state. Check the installer and retry.")
+    except UnverifiedJob as exc:
+        log(f"STOP {exc} No process was signalled. Check the original terminal.")
+        sys.exit(1)
+    except OSError as exc:
+        location = f" at {exc.filename!r}" if exc.filename else ""
+        log(f"ERROR Package check failed{location}. {exc.strerror or type(exc).__name__}. Check the original terminal.")
+        sys.exit(1)
+    except (ValueError, IndexError, KeyError, subprocess.SubprocessError) as exc:
+        log(f"ERROR Cannot read APT settings or Linux lock records ({type(exc).__name__}). Check the package manager.")
         sys.exit(1)
     except KeyboardInterrupt:
         log("CANCELLED Package check stopped.")

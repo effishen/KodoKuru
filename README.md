@@ -49,7 +49,11 @@ The binary then installs Lima into the cache, does the prerequisite check, and s
 
 **During package setup**, the launcher shows progress and the transfer rate when APT reports it. If the reading stays the same for 10 seconds, you see a wait message. Enter your password only at the sudo prompt. The launcher prints the log path. The default is `~/.cache/kodokuru/apt-install.log`.
 
-If another installer holds a package lock, the launcher shows the process ID (PID) and waits up to two minutes. It never deletes a lock file. If the launcher can identify a suspended KodoKuru install from the same checkout, it shows the packages and asks before cancelling. Press Enter to leave it alone or type `CANCEL` followed by a space and the PID shown. The launcher checks the job again before it sends any signal. If it cannot verify the job, check the original terminal.
+The launcher keeps APT input separate from the terminal so the package install can run while you see its progress. You still enter your sudo password at the terminal. If another installer holds a package lock, the launcher shows the process ID (PID) and waits up to two minutes for active work to finish. It never deletes a lock file.
+
+If a KodoKuru install is suspended, run `./kodokuru.sh --update` as your usual user. If you replaced the checkout at the same path, the launcher checks the original script that Bash still has open against known KodoKuru versions. If verification fails, it tells you why and leaves the job alone.
+
+Check the PIDs and packages shown. Press Enter to leave the job alone. To cancel it, type `CANCEL`, a space and the PID in the prompt. The launcher checks the job again before it sends any signal.
 
 After the lock clears, the launcher checks the package database. If setup was interrupted, it can ask you to type `REPAIR` to finish configuring all pending packages on the machine. It checks the result and dependencies before it retries. Cancellation and repair need an interactive terminal. On a system without Python 3, the launcher uses APT's own lock wait.
 
