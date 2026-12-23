@@ -51,6 +51,8 @@ jobs:
 
   publish:
     needs: review
+    outputs:
+      revision: ${{ steps.push.outputs.revision }}
     if: needs.review.outputs.digest != '' && github.ref == 'refs/heads/main'
     permissions:
       contents: write
@@ -59,6 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - name: Reproduce the tested file and fast-forward main
+        id: push
         env:
           EXPECTED: ${{ needs.review.outputs.digest }}
         run: |
@@ -74,3 +77,14 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git commit -m "Update the Kido launcher"
           git push origin HEAD:refs/heads/main
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  # A push with GITHUB_TOKEN does not start another push workflow.
+  release:
+    needs: publish
+    if: needs.publish.outputs.revision != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/source-release.yml
+    with:
+      revision: ${{ needs.publish.outputs.revision }}

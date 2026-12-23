@@ -1,5 +1,11 @@
 # How to release KodoKuru
 
+## Automatic source releases
+
+Each push to `main`, including a Kido update, publishes a GitHub prerelease tagged `source-v<version>-<commit>`. It includes the source archive and its SHA-256 digest. The workflow verifies the published tag, notes and download. To retry a failed publication, rerun the job for that commit. The launcher uses Git for source updates.
+
+## Signed binary releases
+
 A running KodoKuru installs a downloaded release **only** if all these conditions are true:
 
 - Its `release-manifest.json` has a valid **Ed25519** signature and a valid **ML-DSA-65** signature. The two signatures are necessary.
@@ -27,7 +33,7 @@ If no key is set up, a build trusts no keys, and it never updates itself from do
 1. Increase `version` in `Cargo.toml` and commit.
 2. Push a tag `v<version>`.
 
-The release workflow builds the static binaries. It signs one manifest for all of them, verifies the manifest and publishes all files. If the secret is missing, the workflow fails. Thus GitHub never gets a release without signatures.
+The release workflow builds the static binaries. It signs one manifest for all of them, verifies the manifest and publishes all files. If the secret is missing, the workflow fails. The workflow publishes binaries only after it verifies both signatures.
 
 ## How to replace or revoke a key
 

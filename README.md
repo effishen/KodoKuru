@@ -43,6 +43,8 @@ The menu compares **Source version** with **Installed version**. The short ID be
 
 ### Update the application
 
+For a running source installation, open `./kodokuru.sh` and choose **3 → 3**. This updates the checkout, builds the app and restarts it. GitHub also publishes a [source prerelease](https://github.com/effishen/KodoKuru/releases) for each update to `main`. Its tag includes the commit ID. The launcher gets the source from Git. You do not need to download the archive.
+
 The menu shows only available actions. The numbers stay the same. Choose **3** for updates.
 
 After a successful check, **3** shows the time and result of the last Git fetch for this branch. Opening the menu stays offline. Choose **3** then **1** to check again and pull source changes. A rebuild or restart can still be necessary after a pull.
