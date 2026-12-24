@@ -1,7 +1,7 @@
 id = "vm-c-build"
-description = "In a VM: write, build and run a small C program, with a Makefile."
-template = "software-dev"
-prompt = "Write a C program primes.c that prints the prime numbers below 50, one per line, and a Makefile whose default target builds ./primes. Build and run it to check."
+description = "Rebuild a C program from source and verify its exact output."
+skill = "implementation"
+prompt = "Write primes.c and a Makefile. Running make with no target must build ./primes from primes.c. It must print all primes below 50 in ascending order, one per line, then exit successfully. Build and run it in the VM. No clean target is required."
 runs = 2
 timeout_secs = 1500
 
@@ -11,18 +11,43 @@ kind = "lima"
 cpus = 2
 memory = "2GiB"
 disk = "12GiB"
+network = false
 provision = """
-export DEBIAN_FRONTEND=noninteractive
-apt-get update
-apt-get install -y build-essential
+if ! command -v cc >/dev/null || ! command -v make >/dev/null || ! test -f /usr/include/stdio.h; then
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update
+  apt-get install -y --no-install-recommends build-essential
+fi
+command -v cc
+command -v make
 """
 
 [[checks]]
-kind = "command"
-command = "make clean >/dev/null 2>&1; make && ./primes | tr '\\n' ' '"
-exit_code = 0
-pattern = "^.*2 3 5 7 11 13 17 19 23 29 31 37 41 43 47 $"
+kind = "file_exists"
+path = "primes.c"
 
 [[checks]]
 kind = "file_exists"
 path = "Makefile"
+
+[[checks]]
+kind = "command"
+label = "Rebuild and print all 15 primes below 50"
+command = "rm -f -- primes && make -B >&2 && test -x ./primes && ./primes"
+stdout = '''
+2
+3
+5
+7
+11
+13
+17
+19
+23
+29
+31
+37
+41
+43
+47
+'''

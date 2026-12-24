@@ -645,13 +645,13 @@ fn instructions(
     read_only: bool,
 ) -> String {
     let settings = ws.settings();
+    let commands = crate::prompt::program_eval_context(ws, agent).map(|rules| format!("Use KodoKuru MCP tools to read and edit files. Your own patch tool cannot write. {rules}")).unwrap_or_else(|| "Your tools are KodoKuru's (the `kodokuru` MCP server). You have no local shell and the files are read-only to your own patch tool: read files with `read_file`, `list_files` and `search_text`, change them with `write_file` and `edit_file`, and run commands with `run_command` (they run inside this workspace's VMs). If the work needs a VM that doesn't exist yet, propose one with `propose_environments`. Some actions require user approval.".into());
     let mut s = format!(
         "## KodoKuru\n\
          You are {} in KodoKuru, a self-hosted system of isolated project workspaces; this is workspace \"{}\".\n\
-         - Your tools are KodoKuru's (the `kodokuru` MCP server). You have no local shell and the files are read-only to your own patch tool: read files with `read_file`, `list_files` and `search_text`, change them with `write_file` and `edit_file`, and run commands with `run_command` (they run inside this workspace's VMs). If the work needs a VM that doesn't exist yet, propose one with `propose_environments`.\n\
+         - {commands}\n\
          - Files: the workspace files are at /workspace (the same path inside the VMs). /inputs holds read-only material from the user. /outputs holds saved long outputs.\n\
          - Keep a step-by-step checklist with KodoKuru's `update_checklist` (the user sees it, and KodoKuru reminds you of open items). Record lasting requirements, constraints, decisions, known failures and regression tests with `ledger_record`; search them with `ledger_search`. Load a skill's instructions with `use_skill` when one fits.\n\
-         - Some actions wait for the user's approval in KodoKuru. A denial comes back as an error: don't retry it unchanged.\n\
          - Messages starting with [KodoKuru] come from the harness (completion checks, independent reviews, reminders), not from the user.\n\
          - Git: commit as the user. Never add AI attribution (no Co-Authored-By or \"Generated with\" lines) to commits, PRs or files.\n",
         if agent.is_main() { "the workspace's agent" } else { "a helper" },

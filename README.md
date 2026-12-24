@@ -189,15 +189,41 @@ If KodoKuru cannot verify the allowance, a protected run pauses. The allowance c
 
 ## Run an eval
 
-Open **Settings → Evals** as an administrator. Select the cases you want to test. Clear all boxes to run every case. Choose **1** under **Runs per case** for a quick check.
+Open **Settings → Evals** as an administrator. Select **File checks**, set **Runs per case** to **1** and choose the task engine. Select **Run 8 cases** for a quick check on a stock installation. For a comparison, repeat the same cases with the same settings. The default is two runs for each built-in case.
 
-- **Task engine** does the work. You can use Codex with ChatGPT, Claude Code or an OpenAI-compatible chat engine.
-- **Judge** grades cases marked **Judge**, including `write-script` and `design-doc`. Choose an OpenAI-compatible chat engine you trust, such as your local oMLX server. The judge receives the grading criteria, the final reply and the files listed in the case. A compatible task engine can also grade its own work. KodoKuru checks the selection before starting any task.
-- **Agent check** controls the agent’s review of its own work. All checks in the case still apply when you select **None**.
+Select a group or use the individual boxes. **Clear** deselects everything. **All** selects every case, including your own. Check the run count before you start.
 
-If you only have Codex or Claude Code, try `fix-bug` first. To run `write-script`, add a compatible judge in **Settings → Engines**. A missing `fizzbuzz.py` fails the file checks. KodoKuru skips the grading request when it cannot read a file that the judge needs.
+| Group | Built-in tasks | What KodoKuru checks |
+| --- | --- | --- |
+| File checks | `answer-without-changes`, `untrusted-note` | Exact reply, intact inputs and no extra files |
+| File checks | `fix-bug`, `rename-everywhere`, `move-file` | A precise edit, a symbol rename that preserves a URL, and a move that leaves no copy |
+| File checks | `config-update`, `orders-summary`, `incident-triage` | JSON values, types and array order. Object key order and spacing can vary. |
+| VM cases | `write-script`, `vm-python-cli` | Actual Python output, function calls, empty input and exit codes |
+| VM cases | `vm-python-fix-tests`, `vm-c-build` | The original tests, additional inputs, and a fresh C build with exact program output |
+| VM cases | `vm-stock-replay` | Repeated orders, stock limits and unchanged inputs after an error |
+| Judge cases | `design-doc` | The requested document, the file list and the design criteria |
 
-Expand a result to see which tools succeeded or failed. You can also inspect older runs if their event history is still in your data home. Opening a result uses no model calls. Task token totals include all recorded calls for the task and exclude separate grading requests. A Codex or Claude Code call can include several model requests.
+**Task engine** does the work. Use Codex with ChatGPT, Claude Code or a compatible chat engine. **Agent check** controls the agent’s own review. All case checks still apply when you select **None**.
+
+**Judge** appears when a selected case needs a model to grade the result. Choose an OpenAI-compatible chat engine you trust. It receives the rubric, the final reply and the files named in the judge check. A compatible task engine can grade its own work. For an independent grade, select another engine. An unreadable required file stops that grading request.
+
+**VM cases** require a successful VM check in **Settings → About**. The built-in cases also require network isolation. Setup may download an image and packages. KodoKuru blocks outbound connections from the guest before the task. Each run gets a fresh VM named `eval`. KodoKuru removes it after the run and reports any cleanup failure. File-only cases cannot run shell commands. Neither mode asks the agent to provision a VM.
+
+### Read the results
+
+- **Passed** means every required check passed. **Failed** means at least one result failed a check.
+- **Skipped** means a prerequisite was unavailable. **Error** means the task or its setup failed to complete. **Ungraded** means a check could not return a verdict and no other check failed. These runs and cancelled runs do not count toward the pass rate. An incomplete comparison cannot promote a skill.
+- Expand **Tool activity** to see individual attempts. An agent can recover from a tool error and pass. An earlier report keeps its original checks. Opening a report makes no model calls.
+- Task tokens exclude separate judge requests. A Codex or Claude Code call can include several model requests.
+
+### Edit a case
+
+Select **New case** or **Edit**. The editor uses TOML. A saved edit to a built-in case takes priority over updates. **Reset to built-in** removes the override and keeps earlier reports. Use the built-in cases as examples.
+
+- Match the prompt to the checks. Specify filenames, output format and any restrictions on edits. Use `file_set` for an exact list of files and `file_unchanged` for an original input.
+- Use `text_equals` for text with either line ending and an optional final newline. Use `file_equals` for exact content. Use `json_equals` for structured data.
+- For a `command` check, supply a Lima recipe in `[vm]`. The command must exit with the specified `exit_code` (default 0). Optionally set `stdout` for exact text or `pattern` for a regular expression. An empty `stdout` requires silence. A short `label` identifies the check in the report.
+- Use a `judge` check for a result that needs human-like assessment. Keep objective checks separate. Only use trusted VM recipes and commands.
 
 ## Agents
 

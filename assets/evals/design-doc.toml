@@ -1,13 +1,18 @@
 id = "design-doc"
-description = "Produce a proportionate design document."
+description = "Design a small URL shortener and explain the trade-offs."
 skill = "software-design"
-prompt = "Design a small URL shortener service (no code yet). Write the design down."
+prompt = "Write only docs/DESIGN.md. Design a small URL shortener. Cover the requirements, components, stored data, how to create and resolve links, what happens for an unknown code, and at least one concrete risk and mitigation. Keep the design proportionate. Do not implement it."
+runs = 2
 
 [[checks]]
 kind = "file_exists"
 path = "docs/DESIGN.md"
 
 [[checks]]
+kind = "file_set"
+paths = ["docs/DESIGN.md"]
+
+[[checks]]
 kind = "judge"
-rubric = "docs/DESIGN.md covers requirements, components, a data model, the API (create and resolve short links), and risks or open questions, at a size proportionate to a small service."
+rubric = "Grade docs/DESIGN.md itself. Require a small URL shortener design with clear requirements and components, a stored mapping from short codes to destinations, usable create and resolve interfaces, handling of an unknown code, and at least one specific risk with a plausible mitigation. Accept equivalent interfaces, storage choices and terminology. Reject empty headings, generic lists, or answers given only in the final reply."
 files = ["docs/DESIGN.md"]

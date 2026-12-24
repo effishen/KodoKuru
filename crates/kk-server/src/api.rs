@@ -993,7 +993,8 @@ pub async fn list_evals(State(st): State<AppState>, _a: Admin) -> R {
                     .map(|e| &e.id),
             );
         }
-        cases.push(json!({"case": case, "source": source, "default_engine": default_engine, "allowed": allowed}));
+        let skip_reason = kk_agent::evals::skip_reason(&st.rt, &case);
+        cases.push(json!({"case": case, "source": source, "default_engine": default_engine, "allowed": allowed, "skip_reason":skip_reason}));
     }
     let reports = kk_agent::evals::list_reports(&st.rt)?;
     let running = st.evals.lock().unwrap().is_some();

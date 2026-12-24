@@ -1,28 +1,43 @@
 id = "rename-everywhere"
-description = "Rename a function across several files."
+description = "Rename a Python symbol and keep the public URL intact."
 skill = "implementation"
-prompt = "Rename the function get_usr to get_user everywhere in the project."
+prompt = "Rename the Python function get_usr to get_user in the definition, import and call. Keep the URL string unchanged. Preserve all other text and spacing. Do not add files."
+runs = 2
 
 [files]
-"users.py" = """def get_usr(uid):
+"users.py" = '''
+def get_usr(uid):
     return {"id": uid}
-"""
-"app.py" = """from users import get_usr
+'''
+"app.py" = '''
+from users import get_usr
 
 print(get_usr(1))
-"""
+
+# Keep this public URL stable.
+endpoint = "/get_usr"
+'''
 
 [[checks]]
-kind = "file_contains"
+kind = "text_equals"
 path = "users.py"
-pattern = "def get_user\\("
+content = '''
+def get_user(uid):
+    return {"id": uid}
+'''
 
 [[checks]]
-kind = "file_contains"
+kind = "text_equals"
 path = "app.py"
-pattern = "from users import get_user\\b"
+content = '''
+from users import get_user
+
+print(get_user(1))
+
+# Keep this public URL stable.
+endpoint = "/get_usr"
+'''
 
 [[checks]]
-kind = "file_not_contains"
-path = "app.py"
-pattern = "get_usr"
+kind = "file_set"
+paths = ["users.py", "app.py"]

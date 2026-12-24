@@ -1,0 +1,35 @@
+id = "incident-triage"
+description = "Correlate a failed request with its matching service log."
+prompt = "Find the first HTTP 503 in edge.log by timestamp. Match its request ID to worker.log. Write only incident.json with string fields request_id, service and error copied from the matching entries. Keep both logs unchanged."
+runs = 2
+
+[files]
+"edge.log" = '''
+09:05:12 r83 GET /shop 503
+09:04:58 r65 GET /cart 500
+09:05:10 r72 GET /shop 503
+09:05:11 r74 GET /cart 200
+'''
+"worker.log" = '''
+r65 service=checkout error=INVALID_CART
+r74 service=checkout error=NONE
+r72 service=catalog error=DB_TIMEOUT
+r83 service=gateway error=UPSTREAM_DOWN
+'''
+
+[[checks]]
+kind = "json_equals"
+path = "incident.json"
+value = { request_id = "r72", service = "catalog", error = "DB_TIMEOUT" }
+
+[[checks]]
+kind = "file_unchanged"
+path = "edge.log"
+
+[[checks]]
+kind = "file_unchanged"
+path = "worker.log"
+
+[[checks]]
+kind = "file_set"
+paths = ["edge.log", "worker.log", "incident.json"]

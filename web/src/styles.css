@@ -1597,6 +1597,39 @@ pre.skill-body {
 }
 
 /* ----------------------------------------------------------- evals */
+.eval-presets {
+  gap: 6px;
+}
+.eval-presets [aria-pressed="true"] {
+  color: var(--accent);
+  border-color: currentColor;
+}
+.eval-presets button:last-child {
+  margin-left: auto;
+}
+.eval-selected {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+.evals .pill {
+  display: inline-block;
+  white-space: nowrap;
+}
+.evals input {
+  accent-color: var(--accent);
+}
+.evals label, .eval-activity summary {
+  cursor: pointer;
+}
+.eval-activity {
+  margin: 2px 0 8px;
+}
+.eval-plan {
+  line-height: 1.6;
+  margin: 12px 0;
+}
+.eval-detail .pill {
+  margin-left: 6px;
+}
 table.evals td {
   vertical-align: middle;
 }

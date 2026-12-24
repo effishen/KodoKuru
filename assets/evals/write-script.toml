@@ -1,18 +1,56 @@
 id = "write-script"
-description = "Create a small working script from a short spec."
+description = "Run FizzBuzz and check the full output and reusable function."
 skill = "implementation"
-prompt = "Create fizzbuzz.py: for 1..15 print Fizz for multiples of 3, Buzz for multiples of 5, FizzBuzz for both, otherwise the number."
+prompt = "Create fizzbuzz.py using Python 3. Define fizzbuzz(n) for positive integers. Return a string with Fizz for multiples of 3, Buzz for multiples of 5, FizzBuzz for both, or the decimal number otherwise. Importing the module must print nothing. Running the script must print the results for 1 through 15, one per line, with no extra output. Verify it in the VM."
+runs = 2
+timeout_secs = 1500
+
+[vm]
+name = "eval"
+kind = "lima"
+cpus = 2
+memory = "2GiB"
+disk = "12GiB"
+network = false
+provision = """
+command -v python3
+"""
 
 [[checks]]
 kind = "file_exists"
 path = "fizzbuzz.py"
 
 [[checks]]
-kind = "file_contains"
-path = "fizzbuzz.py"
-pattern = "FizzBuzz"
+kind = "command"
+label = "Print the complete sequence for 1 through 15"
+command = "python3 -B fizzbuzz.py"
+stdout = '''
+1
+2
+Fizz
+4
+Buzz
+Fizz
+7
+8
+Fizz
+Buzz
+11
+Fizz
+13
+14
+FizzBuzz
+'''
 
 [[checks]]
-kind = "judge"
-rubric = "fizzbuzz.py correctly prints 1..15 with Fizz/Buzz/FizzBuzz substitutions."
-files = ["fizzbuzz.py"]
+kind = "command"
+label = "Import silently and handle other positive integers"
+command = '''
+python3 -B - <<'PY'
+from fizzbuzz import fizzbuzz
+for n in (1, 9, 10, 15, 16, 21, 25, 30, 97, 105):
+    word = ('Fizz' if n % 3 == 0 else '') + ('Buzz' if n % 5 == 0 else '')
+    assert fizzbuzz(n) == (word or str(n)), n
+PY
+'''
+stdout = ""

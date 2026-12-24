@@ -322,6 +322,7 @@ async fn prepare(
     let groups = unlocked_groups(ws, agent, preloaded)?;
     let tools = tools::available(tctx, &groups, only).await;
     let system = prompt::system_prompt(&prompt::PromptInput {
+        eval_mode: ws.eval_mode,
         manifest: &manifest,
         agent,
         envs: &envs,
@@ -329,7 +330,7 @@ async fn prepare(
         catalog: &catalog,
         preloaded,
         tool_text: text_mode.then(|| tools::text_instructions(&tools)),
-        restriction: ws.restriction(agent)?,
+        plan_pending: settings.approval_mode == ApprovalMode::PlanFirst && !ws.plan_approved()?,
         profile: profile_text,
         extra: &settings.prompt_extra,
         engine_append: &engine.prompt_append,
@@ -1422,7 +1423,10 @@ pub(crate) async fn execute_tool(
             && tool.name() != tools::envs::PROPOSE
         {
             return Ok((
-                format!("`{}` is not allowed {why}. Use read-only tools (read, search, list, recall, confined run_command) only.", call.name),
+                format!(
+                    "`{}` is not allowed {why}. Use read-only tools to inspect the files.",
+                    call.name
+                ),
                 true,
             ));
         }

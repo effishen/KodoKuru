@@ -41,13 +41,20 @@ const TEMPLATES: &[(&str, &str)] = &[
 ];
 
 const EVALS: &[(&str, &str)] = &[
-    asset!("evals", "write-script"),
+    asset!("evals", "answer-without-changes"),
     asset!("evals", "fix-bug"),
     asset!("evals", "rename-everywhere"),
-    asset!("evals", "answer-without-changes"),
+    asset!("evals", "move-file"),
+    asset!("evals", "config-update"),
+    asset!("evals", "orders-summary"),
+    asset!("evals", "incident-triage"),
+    asset!("evals", "untrusted-note"),
     asset!("evals", "design-doc"),
+    asset!("evals", "write-script"),
     asset!("evals", "vm-python-fix-tests"),
     asset!("evals", "vm-c-build"),
+    asset!("evals", "vm-python-cli"),
+    asset!("evals", "vm-stock-replay"),
 ];
 
 pub fn skills() -> Vec<Skill> {

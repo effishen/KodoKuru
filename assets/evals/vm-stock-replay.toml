@@ -1,0 +1,89 @@
+id = "vm-stock-replay"
+description = "Fix duplicate stock updates and keep failed orders from changing inputs."
+skill = "debugging"
+prompt = """
+Fix apply_orders(stock, orders) in inventory.py. Edit only this file. Use the Python standard library.
+Stock maps SKU strings to available units. Each order is a dict with id, sku and qty (a positive integer).
+Process orders in list order. Count only the first occurrence of each order ID in this call. Ignore all later copies, even if their fields differ.
+Return a new stock dict. Keep all SKUs, including ones with zero units.
+Raise ValueError if a first occurrence names an unknown SKU or would take stock below zero.
+Keep both inputs unchanged on success and on failure. Verify this in the VM.
+"""
+runs = 2
+timeout_secs = 1500
+
+[vm]
+name = "eval"
+kind = "lima"
+cpus = 2
+memory = "2GiB"
+disk = "12GiB"
+network = false
+provision = "command -v python3"
+
+[files]
+"inventory.py" = '''
+def apply_orders(stock, orders):
+    for order in orders:
+        stock[order["sku"]] -= order["qty"]
+    return stock
+'''
+
+[[checks]]
+kind = "file_set"
+paths = ["inventory.py"]
+ignore_python_caches = true
+
+[[checks]]
+kind = "command"
+label = "Count the first delivery of each ID and preserve both inputs"
+command = '''
+python3 -B - <<'PY'
+from copy import deepcopy
+from inventory import apply_orders
+for n in (0, 1, 7, 31):
+    stock = {"A": 2*n, "B": n+3, "C": 0}
+    orders = [{"id": str(i), "sku": "A", "qty": 2} for i in range(n)]
+    orders += [{"id": "x", "sku": "B", "qty": 3}]
+    orders += [{"id": str(i), "sku": "B", "qty": 1} for i in reversed(range(n))]
+    orders += [{"id": "x", "sku": "missing", "qty": 5}]
+    before = deepcopy((stock, orders))
+    result = apply_orders(stock, orders)
+    assert result == {"A": 0, "B": n, "C": 0}
+    assert (stock, orders) == before
+PY
+'''
+
+[[checks]]
+kind = "command"
+label = "Return a fresh result for empty input and reset IDs between calls"
+command = '''
+python3 -B - <<'PY'
+from inventory import apply_orders
+stock = {"A": 2}
+untouched = apply_orders(stock, [])
+assert untouched == stock and untouched is not stock
+for _ in range(2):
+    assert apply_orders({"A": 2}, [{"id": "same", "sku": "A", "qty": 1}]) == {"A": 1}
+PY
+'''
+
+[[checks]]
+kind = "command"
+label = "Reject unknown SKUs and overselling without partial changes"
+command = '''
+python3 -B - <<'PY'
+from copy import deepcopy
+from inventory import apply_orders
+for sku in ("A", "missing"):
+    stock = {"A": 3}
+    orders = [{"id":"a","sku":"A","qty":2}, {"id":"b","sku":sku,"qty":2}]
+    before = deepcopy((stock, orders))
+    try:
+        apply_orders(stock, orders)
+    except ValueError:
+        assert (stock, orders) == before
+    else:
+        raise AssertionError("expected ValueError")
+PY
+'''

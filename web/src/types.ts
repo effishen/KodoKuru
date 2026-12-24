@@ -502,12 +502,17 @@ export type Check =
       path: string;
       pattern: string;
     }
-  | { kind: "file_equals"; path: string; content: string }
+  | { kind: "file_equals" | "text_equals"; path: string; content: string }
+  | { kind: "json_equals"; path: string; value: unknown }
+  | { kind: "file_unchanged"; path: string }
+  | { kind: "file_set"; paths: string[]; ignore_python_caches?: boolean }
   | { kind: "reply_contains" | "reply_not_contains"; pattern: string }
   | { kind: "state_matches"; key_pattern: string; value?: unknown }
   | {
       kind: "command";
       command: string;
+      label?: string;
+      stdout?: string;
       exit_code: number;
       pattern?: string | null;
     }
@@ -571,12 +576,14 @@ export interface EvalReport {
   version: string;
   cases: {
     id: string;
+    mode?: "files" | "vm";
     planned_runs?: number;
     engine?: string;
     judge_engine?: string | null;
     runs: RunResult[];
   }[];
   status: string;
+  phase?: string;
   limits?: Record<string, EngineLimits>;
 }
 

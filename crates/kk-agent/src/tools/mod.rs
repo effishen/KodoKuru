@@ -205,6 +205,14 @@ pub async fn available(
 ) -> Vec<Arc<dyn Tool>> {
     let mut out = Vec::new();
     for t in all() {
+        // Also applies to helpers and the MCP tools for agent programs.
+        if let Some(mode) = ctx.ws.eval_mode {
+            if t.group() == "env"
+                || (mode == kk_core::eval::EvalMode::Files && t.group() == "shell")
+            {
+                continue;
+            }
+        }
         if ctx.ws.monitors()
             && !matches!(
                 t.name(),

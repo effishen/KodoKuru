@@ -83,7 +83,7 @@ impl Tool for UseSkill {
             skill.name,
             skill.body.trim()
         );
-        if !skill.tools.is_empty() {
+        if ctx.ws.eval_mode.is_none() && !skill.tools.is_empty() {
             out.push_str(&format!("\n\n(Tools unlocked: {})", skill.tools.join(", ")));
         }
         Ok(out)
