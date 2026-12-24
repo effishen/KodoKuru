@@ -182,8 +182,58 @@ fn regex_ok(p: &str) -> Result<(), String> {
 pub struct CheckResult {
     pub check: Check,
     pub passed: bool,
+    /// No verdict, for example when the judge could not read a required file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ungraded: bool,
     #[serde(default)]
     pub detail: String,
+}
+
+/// Only known tool names and counts. Never include arguments, paths or output.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ToolActivity {
+    pub succeeded: u32,
+    pub failed: u32,
+    pub checklist_blocked: u32,
+}
+
+pub type EvalActions = std::collections::BTreeMap<String, ToolActivity>;
+
+pub fn record_action(actions: &mut EvalActions, name: &str, failed: bool, output: &str) {
+    let name = match name {
+        "write_file"
+        | "edit_file"
+        | "apply_patch"
+        | "move_path"
+        | "delete_path"
+        | "read_file"
+        | "list_files"
+        | "search_text"
+        | "run_command"
+        | "shell"
+        | "propose_environments"
+        | "update_plan"
+        | "update_checklist"
+        | "Write"
+        | "Edit"
+        | "MultiEdit"
+        | "Read"
+        | "Bash" => name,
+        _ => return,
+    };
+    let counts = actions.entry(name.into()).or_default();
+    // Older Codex builds could omit the MCP error flag on a denied write.
+    let blocked = output.starts_with(&format!(
+        "`{name}` is not allowed before you write your checklist for this request"
+    ));
+    if failed || blocked {
+        counts.failed += 1;
+        if blocked {
+            counts.checklist_blocked += 1;
+        }
+    } else {
+        counts.succeeded += 1;
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -203,6 +253,8 @@ pub struct RunResult {
     pub prefill_ms: Option<u64>,
     pub llm_calls: u32,
     pub tool_calls: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<EvalActions>,
     pub helpers: u32,
     pub skills_loaded: Vec<String>,
     #[serde(default)]
@@ -218,6 +270,12 @@ pub struct RunResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CaseResult {
     pub id: String,
+    #[serde(default)]
+    pub planned_runs: u32,
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default)]
+    pub judge_engine: Option<String>,
     pub runs: Vec<RunResult>,
 }
 
@@ -239,6 +297,9 @@ pub struct EvalOptions {
     /// Chat engine override (empty = workspace default).
     #[serde(default)]
     pub engine: String,
+    /// Empty uses the task engine, only when it supports single chat calls.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub judge_engine: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification: Option<crate::Verification>,
     /// Only these case ids (empty = all).

@@ -524,16 +524,31 @@ export interface EvalCase {
   vm?: EnvRecipe | null;
 }
 
+export type EvalActions = Record<
+  string,
+  {
+    succeeded: number;
+    failed: number;
+    checklist_blocked: number;
+  }
+>;
+
 export interface RunResult {
   run: number;
   passed: boolean;
-  checks: { check: Check; passed: boolean; detail: string }[];
+  checks: {
+    check: Check;
+    passed: boolean;
+    ungraded?: boolean;
+    detail: string;
+  }[];
   duration_ms: number;
   prompt_tokens?: number | null;
   completion_tokens?: number | null;
   prefill_ms?: number | null;
   llm_calls: number;
   tool_calls: number;
+  actions?: EvalActions;
   helpers: number;
   skills_loaded: string[];
   error?: string | null;
@@ -547,13 +562,20 @@ export interface EvalReport {
   finished_at?: string | null;
   options: {
     engine: string;
+    judge_engine?: string;
     verification?: Verification | null;
     cases: string[];
     runs: number;
     label: string;
   };
   version: string;
-  cases: { id: string; runs: RunResult[] }[];
+  cases: {
+    id: string;
+    planned_runs?: number;
+    engine?: string;
+    judge_engine?: string | null;
+    runs: RunResult[];
+  }[];
   status: string;
   limits?: Record<string, EngineLimits>;
 }

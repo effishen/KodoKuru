@@ -1600,19 +1600,76 @@ pre.skill-body {
 table.evals td {
   vertical-align: middle;
 }
+.eval-selects {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(165px, 100%), 1fr));
+  gap: 8px;
+  margin-top: 16px;
+}
+.eval-selects label {
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.eval-selects select {
+  width: 100%;
+  min-width: 0;
+  margin-top: 5px;
+  font-weight: 400;
+}
+.eval-start input {
+  min-width: min(150px, 100%);
+}
+.eval-hint {
+  color: var(--warn);
+}
+.eval-compact {
+  display: none;
+}
+@media (max-width: 730px) {
+  .eval-wide { display: none; }
+  .eval-compact { display: block; }
+  .evals td:nth-child(2) { overflow-wrap: anywhere; }
+  .evals .btn { white-space: nowrap; }
+}
 .report {
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 10px 12px;
   margin-bottom: 8px;
-  cursor: pointer;
+  overflow-wrap: anywhere;
 }
 .report-head {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 10px;
+  gap: 4px 10px;
+  width: 100%;
+  text-align: left;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+.eval-meta {
+  flex-basis: 100%;
+}
+.eval-detail {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.eval-run {
+  margin-top: 6px;
+  line-height: 1.65;
+}
+.eval-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 14px;
 }
 .report-score {
   margin-left: auto;
