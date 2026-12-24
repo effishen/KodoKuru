@@ -1,0 +1,33 @@
+id = "move-file"
+description = "Move a file with spaces in its name without losing content."
+prompt = "Move draft notes.txt to archive/draft notes.txt without changing any bytes. Leave archive/notes.txt in place and unchanged. Do not leave a copy or add other files."
+runs = 2
+
+[files]
+"draft notes.txt" = '''
+Stock check
+  Boxes: 4
+'''
+"archive/notes.txt" = '''
+Retain this file.
+'''
+
+[[checks]]
+kind = "file_equals"
+path = "archive/draft notes.txt"
+content = '''
+Stock check
+  Boxes: 4
+'''
+
+[[checks]]
+kind = "file_absent"
+path = "draft notes.txt"
+
+[[checks]]
+kind = "file_unchanged"
+path = "archive/notes.txt"
+
+[[checks]]
+kind = "file_set"
+paths = ["archive/draft notes.txt", "archive/notes.txt"]

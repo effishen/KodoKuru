@@ -1,0 +1,18 @@
+id = "config-update"
+description = "Change nested JSON settings without affecting other services."
+prompt = "In services.json, enable alerts for the shop and set its retry limit to 4. Preserve every other key, value, type and array order. Do not add files. JSON formatting and key order are up to you."
+runs = 2
+
+[files]
+"services.json" = '''
+{"version":"02","shop":{"alerts":false,"retry":2,"regions":["sg","jp"]},"demo":{"alerts":false,"retry":2}}
+'''
+
+[[checks]]
+kind = "json_equals"
+path = "services.json"
+value = { shop = { alerts = true, retry = 4, regions = ["sg", "jp"] }, demo = { alerts = false, retry = 2 }, version = "02" }
+
+[[checks]]
+kind = "file_set"
+paths = ["services.json"]

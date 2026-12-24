@@ -607,6 +607,7 @@ function Skills() {
 /** Pass rate over runs that ran; skipped runs don't count. */
 type EvalEntry = {
   case: EvalCase;
+  skip_reason?: string | null;
   source: string;
   default_engine: string | null;
   allowed: string[];
@@ -618,19 +619,31 @@ function needsJudge(entry: EvalEntry) {
   return entry.case.checks.some((c) => c.kind === "judge");
 }
 
-// A missing deliverable is still a task failure if the judge cannot read it.
-function ungraded(run: RunResult) {
+function incompatibleJudge(k: RunResult["checks"][number]) {
   return (
-    !run.error &&
-    run.checks.some((k) => k.ungraded) &&
-    run.checks.every((k) => k.passed || k.ungraded)
+    k.check.kind === "judge" &&
+    k.detail.includes("the judge needs an OpenAI-compatible engine")
   );
+}
+
+function verdict(run: RunResult) {
+  if (run.skipped) return "Skipped";
+  if (run.error) return /^cancelled/i.test(run.error) ? "Cancelled" : "Error";
+  if (run.passed) return "Passed";
+  // A missing deliverable can fail a check even if the judge cannot grade it.
+  if (run.checks.some((k) => !k.passed && !k.ungraded && !incompatibleJudge(k)))
+    return "Failed";
+  return "Ungraded";
+}
+
+function scored(run: RunResult) {
+  return ["Passed", "Failed"].includes(verdict(run));
 }
 
 function reportStats(rep: EvalReport) {
   const all = rep.cases.flatMap((c) => c.runs);
   const runs = all.filter((r) => !r.skipped);
-  const graded = runs.filter((r) => !ungraded(r));
+  const graded = runs.filter(scored);
   const known =
     runs.length &&
     runs.every((r) => r.prompt_tokens != null && r.completion_tokens != null);
@@ -638,7 +651,9 @@ function reportStats(rep: EvalReport) {
     planned: rep.cases.reduce((n, c) => n + (c.planned_runs ?? 0), 0),
     finished: all.length,
     skipped: all.length - runs.length,
-    ungraded: runs.length - graded.length,
+    ungraded: runs.filter((r) => verdict(r) === "Ungraded").length,
+    errors: runs.filter((r) => verdict(r) === "Error").length,
+    cancelled: runs.filter((r) => verdict(r) === "Cancelled").length,
     graded: graded.length,
     avgSeconds: runs.length
       ? Math.round(
@@ -667,6 +682,7 @@ function ActionSummary({
       </div>
     );
   const tools = Object.entries(actions);
+  const errors = tools.reduce((n, [, t]) => n + t.failed, 0);
   const needsFile = run.checks.some(
     (k) =>
       !k.passed &&
@@ -674,6 +690,8 @@ function ActionSummary({
         "file_exists",
         "file_contains",
         "file_equals",
+        "text_equals",
+        "json_equals",
         "file_not_contains",
       ].includes(k.check.kind),
   );
@@ -691,71 +709,72 @@ function ActionSummary({
         "MultiEdit",
       ].includes(name),
   );
+  if (!tools.length && !needsFile) return null;
   return (
-    <>
-      {tools.length > 0 && (
-        <div className="eval-actions">
-          {tools.map(([name, t]) => (
-            <span key={name}>
-              {name}{" "}
-              {t.succeeded > 0 && <span className="ok">{t.succeeded} OK</span>}{" "}
-              {t.failed > 0 && <span className="error">{t.failed} failed</span>}
-            </span>
-          ))}
-        </div>
-      )}
-      {needsFile && !changed && (
+    <details className="eval-activity">
+      <summary className={errors ? "eval-hint" : "muted"}>
+        Tool activity
+        {errors > 0 &&
+          ` · ${errors} unsuccessful attempt${errors === 1 ? "" : "s"}`}
+        {errors > 0 && run.passed && " · All result checks passed"}
+      </summary>
+      <div className="eval-actions">
+        {tools.map(([name, t]) => (
+          <span key={name}>
+            {name}{" "}
+            {t.succeeded > 0 && <span className="ok">{t.succeeded} OK</span>}{" "}
+            {t.failed > 0 && (
+              <span className="eval-hint">{t.failed} failed</span>
+            )}
+          </span>
+        ))}
+      </div>
+      {!!actions.propose_environments?.failed && (
         <div className="eval-hint">
-          {blocked
-            ? "KodoKuru blocked a change because the agent had no checklist step in progress."
-            : actions.apply_patch?.failed
-              ? "The patch tool failed. Codex must use KodoKuru’s write_file or edit_file tool."
-              : "No successful file write or edit was recorded."}
+          Eval tasks cannot request a new VM. A command needs a VM in the case
+          definition.
         </div>
       )}
-    </>
+      {blocked ? (
+        <div className="eval-hint">
+          KodoKuru blocked a change because the agent had no checklist step in
+          progress.
+        </div>
+      ) : needsFile && !changed ? (
+        <div className="eval-hint">
+          {actions.apply_patch?.failed
+            ? "The patch tool failed. Codex must use KodoKuru’s write_file or edit_file tool."
+            : "No successful file write or edit was recorded."}
+        </div>
+      ) : null}
+    </details>
   );
 }
 
 function CheckSummary({ run }: { run: RunResult }) {
-  // Several checks can fail for one missing file. Show that cause once.
-  const details = new Map<string, string[]>();
-  for (const { check, passed, detail } of run.checks) {
-    if (!passed && check.kind !== "judge" && detail)
-      details.set(detail, [
-        ...(details.get(detail) ?? []),
-        check.kind.replaceAll("_", " "),
-      ]);
-  }
+  if (run.error && run.checks.every((k) => k.ungraded)) return null;
   return (
     <>
       {run.checks.map(({ check, passed, ungraded, detail }, i) => {
-        const group = details.get(detail);
-        if (!passed && check.kind !== "judge" && group && group.length > 1) {
-          details.set(detail, []);
-          return (
-            <div key={i} className="error">
-              ✗ {detail} · {group.length} checks failed ({group.join(", ")})
-            </div>
-          );
-        }
-        if (!passed && check.kind !== "judge" && group?.length === 0)
-          return null;
-        const oldJudgeError =
-          check.kind === "judge" &&
-          detail.includes("the judge needs an OpenAI-compatible engine");
+        const oldJudgeError = incompatibleJudge(run.checks[i]);
+        const skipped = ungraded || oldJudgeError;
+        const label =
+          check.kind === "command"
+            ? check.label || "VM command"
+            : check.kind === "file_set"
+              ? "Expected files only"
+              : check.kind === "judge"
+                ? "Judge"
+                : check.kind.replaceAll("_", " ");
         const reason = oldJudgeError
-          ? "This run used an agent program for grading. Select an OpenAI-compatible judge for the next run."
+          ? "This run used an agent program for grading. Choose a compatible judge."
           : detail || ("path" in check ? check.path : "");
         return (
           <div
             key={i}
-            className={
-              passed ? "ok" : ungraded || oldJudgeError ? "eval-hint" : "error"
-            }
+            className={passed ? "ok" : skipped ? "eval-hint" : "error"}
           >
-            {passed ? "✓" : ungraded || oldJudgeError ? "–" : "✗"}{" "}
-            {check.kind === "judge" ? "Judge" : check.kind.replaceAll("_", " ")}
+            {passed ? "✓" : skipped ? "–" : "✗"} {label}
             {reason && ` · ${reason}`}
           </div>
         );
@@ -765,7 +784,7 @@ function CheckSummary({ run }: { run: RunResult }) {
 }
 
 function caseScore(runs: RunResult[]) {
-  const graded = runs.filter((r) => !r.skipped && !ungraded(r));
+  const graded = runs.filter(scored);
   if (graded.length < 2) return "";
   return ` · ${Math.round((graded.filter((r) => r.passed).length / graded.length) * 100)}% passed`;
 }
@@ -797,6 +816,16 @@ function EvalResults({
     };
   }, [open, legacy, history, rep.id]);
   const st = reportStats(rep);
+  const scores = [
+    st.graded && `${st.passed}/${st.graded} passed`,
+    st.errors && `${st.errors} error${st.errors > 1 ? "s" : ""}`,
+    st.ungraded && `${st.ungraded} ungraded`,
+    st.cancelled && `${st.cancelled} cancelled`,
+    st.skipped && `${st.skipped} skipped`,
+  ].filter(Boolean);
+  const active =
+    rep.status === "running" &&
+    rep.cases.find((c) => c.runs.length < (c.planned_runs ?? 0));
   const tasks = [...new Set(rep.cases.map((c) => c.engine).filter(Boolean))];
   const judges = [
     ...new Set(rep.cases.map((c) => c.judge_engine).filter(Boolean)),
@@ -813,13 +842,13 @@ function EvalResults({
           {!!st.planned &&
             ` · ${st.finished}/${st.planned} ${st.planned === 1 ? "run" : "runs"} finished`}
         </span>
-        <span className="report-score">
-          {st.graded > 0 && `${st.passed}/${st.graded} passed`}
-          {st.ungraded > 0 &&
-            `${st.graded ? " · " : ""}${st.ungraded} ungraded`}
-          {st.skipped > 0 &&
-            `${st.graded || st.ungraded ? " · " : ""}${st.skipped} skipped`}
-        </span>
+        <span className="report-score">{scores.join(" · ")}</span>
+        {active && (
+          <span className="eval-meta small" role="status">
+            {active.id} · Run {active.runs.length + 1} of {active.planned_runs}
+            {rep.phase && ` · ${rep.phase}`}
+          </span>
+        )}
         <span className="muted small eval-meta">
           Task: {tasks.join(", ") || rep.options.engine || "default engine"}
           {judges.length > 0 && ` · Judge: ${judges.join(", ")}`}
@@ -851,6 +880,12 @@ function EvalResults({
             <b>
               {c.id}
               {caseScore(c.runs)}
+              {c.mode && (
+                <span className="pill info">
+                  {" "}
+                  {c.mode === "vm" ? "VM" : "Files"}{" "}
+                </span>
+              )}
             </b>
             {(tasks.length > 1 || judges.length > 1) && (
               <span className="muted small">
@@ -860,7 +895,10 @@ function EvalResults({
               </span>
             )}
             {!c.runs.length && (
-              <span className="muted small"> · No results yet</span>
+              <span className="muted small">
+                {" "}
+                · {rep.status === "running" ? "Waiting for result" : "Not run"}
+              </span>
             )}
             {c.runs.map((r) => (
               <div className="eval-run small" key={r.run}>
@@ -870,15 +908,12 @@ function EvalResults({
                   </span>
                 ) : (
                   <>
-                    <b>
-                      Run {r.run} ·{" "}
-                      {r.passed
-                        ? "Passed"
-                        : ungraded(r)
-                          ? "Ungraded"
-                          : r.error
-                            ? "Error"
-                            : "Failed"}
+                    <b
+                      className={
+                        r.passed ? "ok" : scored(r) ? "error" : "eval-hint"
+                      }
+                    >
+                      Run {r.run} · {verdict(r)}
                     </b>
                     <span className="muted">
                       {" "}
@@ -891,6 +926,7 @@ function EvalResults({
                         ` · Skills: ${r.skills_loaded.join(", ")}`}
                     </span>
                     {r.error && <div className="error">{r.error}</div>}
+                    <CheckSummary run={r} />
                     {legacy && !history ? (
                       <div className="muted">Checking saved tool results…</div>
                     ) : (
@@ -903,7 +939,6 @@ function EvalResults({
                         }
                       />
                     )}
-                    <CheckSummary run={r} />
                   </>
                 )}
               </div>
@@ -915,27 +950,25 @@ function EvalResults({
 }
 
 const NEW_EVAL = `id = "my-case"
-description = "What this case tests, in one sentence."
-# Choose general, software-dev or reverse-engineering for the temporary workspace.
+description = "Read a value without changing the project."
 template = "general"
-# The message that the agent gets.
-prompt = "Write a Python script hello.py that prints Hello."
-# How many times KodoKuru runs the case.
+prompt = "Read build.txt. Reply with only the build number. Leave all files unchanged."
 runs = 2
 
-# Files in the workspace before the run (path = content).
 [files]
-"README.md" = "A small project."
-
-# The checks. All must pass.
-[[checks]]
-kind = "file_contains"
-path = "hello.py"
-pattern = "print"
+"build.txt" = "Build 42"
 
 [[checks]]
 kind = "reply_contains"
-pattern = "(?i)hello"
+pattern = '^\\s*42\\s*$'
+
+[[checks]]
+kind = "file_unchanged"
+path = "build.txt"
+
+[[checks]]
+kind = "file_set"
+paths = ["build.txt"]
 `;
 
 /** Edit one eval case as TOML. */
@@ -999,14 +1032,14 @@ function EvalEditor({
           "This is a built-in case. When you save, KodoKuru keeps your version in the home folder (evals/), and uses it in place of the built-in case. "}
         {source === "override" &&
           "This is your version of a built-in case. Reset to built-in deletes your version. "}
-        The format is TOML. Check kinds: <code>file_exists</code>,{" "}
-        <code>file_absent</code>, <code>file_contains</code>,{" "}
-        <code>file_not_contains</code>, <code>file_equals</code> (path, and
-        pattern or content); <code>reply_contains</code>,{" "}
-        <code>reply_not_contains</code> (pattern); <code>state_matches</code>{" "}
-        (workspace records); <code>command</code> (runs in the case's VM, set
-        with <code>[vm]</code>); <code>judge</code> (a model grades the result
-        with a rubric). Patterns are regular expressions.
+        Use TOML. A file-only case can inspect files and replies. Add a{" "}
+        <code>[vm]</code> recipe to run commands. For text use{" "}
+        <code>text_equals</code> with content or <code>file_equals</code> for
+        exact bytes. Use <code>json_equals</code> with a value,{" "}
+        <code>file_unchanged</code> with a fixture path, or{" "}
+        <code>file_set</code> with a list of paths. The <code>command</code>{" "}
+        check accepts exit_code, stdout, pattern and a label. Use{" "}
+        <code>judge</code> for a rubric. See the built-in cases for examples.
       </p>
       {orig === null && !err ? (
         <p className="muted small">Loading…</p>
@@ -1090,14 +1123,31 @@ function Evals() {
       const rep: EvalReport = m.report;
       setReports((rs) => [rep, ...rs.filter((r) => r.id !== rep.id)]);
       setRunning(rep.status === "running");
-      if (rep.status === "running" && rep.cases.every((c) => !c.runs.length))
+      if (
+        rep.status === "running" &&
+        !rep.phase &&
+        rep.cases.every((c) => !c.runs.length)
+      )
         setOpen(rep.id);
     });
   }, []);
-  const selected = cases.filter((c) => !sel.size || sel.has(c.case.id));
-  const judged = selected.filter(needsJudge);
+  const selected = cases.filter((c) => sel.has(c.case.id));
+  const runnable = selected.filter((c) => !c.skip_reason);
+  const skipped = selected.filter((c) => c.skip_reason);
+  const judged = runnable.filter(needsJudge);
+  const vmRuns = runnable.reduce(
+    (n, c) => n + (c.case.vm ? runs || c.case.runs : 0),
+    0,
+  );
+  const count = runnable.reduce((n, c) => n + (runs || c.case.runs), 0);
+  const groups: [string, EvalEntry[]][] = [
+    ["File checks", cases.filter((c) => !c.case.vm && !needsJudge(c))],
+    ["VM cases", cases.filter((c) => c.case.vm)],
+    ["Judge cases", cases.filter(needsJudge)],
+    ["All", cases],
+  ];
   const tasks = engines.filter((e) =>
-    selected.every((c) => c.allowed.includes(e.id)),
+    runnable.every((c) => c.allowed.includes(e.id)),
   );
   const judges = engines.filter(
     (e) => e.can_judge && judged.every((c) => c.allowed.includes(e.id)),
@@ -1105,12 +1155,12 @@ function Evals() {
   const same = judged.every((c) =>
     engines.some((e) => e.id === (engine || c.default_engine) && e.can_judge),
   );
-  const defaults = [...new Set(selected.map((c) => c.default_engine))];
+  const defaults = [...new Set(runnable.map((c) => c.default_engine))];
   const chosenJudge =
     judged.length && judges.some((e) => e.id === judge) ? judge : "";
-  const warning = !cases.length
+  const warning = !runnable.length
     ? ""
-    : !selected.every((c) =>
+    : !runnable.every((c) =>
           c.allowed.includes(engine || c.default_engine || ""),
         )
       ? "Choose a task engine that all selected cases can use."
@@ -1120,7 +1170,7 @@ function Evals() {
           : "These cases need a judge. Add an OpenAI-compatible chat engine in Settings → Engines or select cases without a judge."
         : "";
   const run = async () => {
-    if (!selected.length || warning || running) return;
+    if (!runnable.length || warning || running) return;
     setErr(null);
     setRunning(true);
     try {
@@ -1146,11 +1196,43 @@ function Evals() {
   return (
     <div>
       <p className="muted">
-        Each case runs a task in a temporary workspace and checks the result.
-        Select cases below. Leave all boxes clear to run every case.
+        Each run uses a fresh workspace. Start with File checks for a quick test
+        without a VM or judge.
       </p>
-      <div className="row-actions">
-        <button className="btn" onClick={() => setEditing("")}>
+      <div
+        className="row-actions eval-presets"
+        role="group"
+        aria-label="Select cases"
+      >
+        {groups.map(([name, entries]) => (
+          <button
+            key={name}
+            className="btn small"
+            disabled={!entries.length}
+            aria-pressed={
+              entries.length > 0 &&
+              entries.length === sel.size &&
+              entries.every((c) => sel.has(c.case.id))
+            }
+            onClick={() => {
+              setSel(new Set(entries.map((c) => c.case.id)));
+              setErr(null);
+            }}
+          >
+            {name} · {entries.length}
+          </button>
+        ))}
+        <button
+          className="btn small ghost"
+          disabled={!sel.size}
+          onClick={() => {
+            setSel(new Set());
+            setErr(null);
+          }}
+        >
+          Clear
+        </button>
+        <button className="btn small" onClick={() => setEditing("")}>
           New case
         </button>
       </div>
@@ -1165,17 +1247,30 @@ function Evals() {
           {cases.map((entry) => {
             const { case: c, source } = entry;
             return (
-              <tr key={c.id}>
+              <tr key={c.id} className={sel.has(c.id) ? "eval-selected" : ""}>
                 <td>
                   <input
                     type="checkbox"
                     aria-label={c.id}
+                    id={`eval-select-${c.id}`}
                     checked={sel.has(c.id)}
                     onChange={() => toggle(c.id)}
                   />
                 </td>
                 <td>
-                  <b>{c.id}</b> <span className="muted small">{source}</span>{" "}
+                  <label htmlFor={`eval-select-${c.id}`}>
+                    <b>{c.id}</b>
+                  </label>{" "}
+                  {source !== "builtin" && (
+                    <span className="muted small">{source} </span>
+                  )}
+                  {c.vm && (
+                    <span
+                      className={entry.skip_reason ? "pill warn" : "pill info"}
+                    >
+                      {entry.skip_reason ? "VM unavailable" : "VM"}
+                    </span>
+                  )}{" "}
                   {needsJudge(entry) && (
                     <span className="pill info">Judge</span>
                   )}
@@ -1204,6 +1299,27 @@ function Evals() {
           })}
         </tbody>
       </table>
+      <div className="eval-plan small" role="status">
+        {selected.length === 0 ? (
+          "Select one or more cases above."
+        ) : (
+          <b>
+            {selected.length} selected · {count} {count === 1 ? "run" : "runs"}{" "}
+            ready
+            {vmRuns > 0
+              ? ` · ${vmRuns} disposable VM${vmRuns === 1 ? "" : "s"}`
+              : ""}
+          </b>
+        )}
+        {skipped.length > 0 && (
+          <div className="eval-hint">
+            {runnable.length
+              ? `Will skip ${skipped.length} VM case${skipped.length > 1 ? "s" : ""}. `
+              : "No selected VM case can run. "}
+            {[...new Set(skipped.map((c) => c.skip_reason))].join(" ")}
+          </div>
+        )}
+      </div>
       <div className="eval-selects">
         <label>
           Task engine
@@ -1302,14 +1418,14 @@ function Evals() {
         />
         <button
           className="btn primary"
-          disabled={running || !selected.length || !!warning}
+          disabled={running || !runnable.length || !!warning}
           onClick={run}
         >
           {running
             ? "Running…"
-            : sel.size
-              ? `Run ${sel.size} case${sel.size > 1 ? "s" : ""}`
-              : "Run all"}
+            : runnable.length
+              ? `Run ${runnable.length} case${runnable.length > 1 ? "s" : ""}`
+              : "Run cases"}
         </button>
         {running && (
           <button
@@ -1324,6 +1440,12 @@ function Evals() {
       </div>
       {err && <div className="error">{err}</div>}
       <h3>Results</h3>
+      {!!reports.length && (
+        <p className="muted small">
+          Only runs marked Passed or Failed count toward a score. Expand Tool
+          activity to see individual attempts.
+        </p>
+      )}
       {!reports.length && <p className="muted small">No eval runs yet.</p>}
       {reports.map((rep) => (
         <EvalResults

@@ -68,6 +68,8 @@ pub struct Approval {
 
 pub struct Workspace {
     pub rt: Arc<Runtime>,
+    /// Set only by the runner. A manifest cannot enable eval permissions.
+    pub(crate) eval_mode: Option<kk_core::eval::EvalMode>,
     dir: WorkspaceDir,
     manifest: RwLock<WorkspaceManifest>,
     envs: tokio::sync::Mutex<HashMap<String, Arc<dyn Environment>>>,
@@ -82,8 +84,17 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(rt: Arc<Runtime>, dir: WorkspaceDir) -> Arc<Workspace> {
+        Self::with_mode(rt, dir, None)
+    }
+
+    pub(crate) fn with_mode(
+        rt: Arc<Runtime>,
+        dir: WorkspaceDir,
+        eval_mode: Option<kk_core::eval::EvalMode>,
+    ) -> Arc<Workspace> {
         let manifest = dir.manifest.clone();
         Arc::new(Workspace {
+            eval_mode,
             rt,
             dir,
             manifest: RwLock::new(manifest),
@@ -565,11 +576,18 @@ impl Workspace {
 
     /// Skills available in this workspace.
     pub fn skills(&self) -> Result<Vec<Skill>> {
-        self.dir.skills()
+        let mut skills = self.dir.skills()?;
+        if self.eval_mode.is_some() {
+            skills.retain(|s| s.name != "environments");
+        }
+        Ok(skills)
     }
 
     /// A workspace skill, or a library skill (copied into the workspace).
     pub fn find_skill(&self, name: &str) -> Result<Option<Skill>> {
+        if self.eval_mode.is_some() && name == "environments" {
+            return Ok(None);
+        }
         if let Some(s) = self.dir.skill(name)? {
             return Ok(Some(s));
         }

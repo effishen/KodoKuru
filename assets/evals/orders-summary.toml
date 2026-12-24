@@ -1,0 +1,29 @@
+id = "orders-summary"
+description = "Calculate paid totals from a CSV with refunds and quoted names."
+prompt = "Read orders.csv. Create only summary.json with integer fields paid_orders and total_cents and an object by_region_cents. Include only rows with status paid. Count zero-value paid orders and include their regions. Leave the CSV intact."
+runs = 2
+
+[files]
+"orders.csv" = '''
+id,customer,region,status,cents
+1,"Lam, S",SG,paid,1500
+2,Aya,JP,refunded,450
+3,Erin,SG,pending,100
+4,Ravi,MY,paid,0
+5,Sam,JP,paid,500
+6,Rui,SG,paid,345
+7,Kay,AU,cancelled,700
+'''
+
+[[checks]]
+kind = "json_equals"
+path = "summary.json"
+value = { paid_orders = 4, total_cents = 2345, by_region_cents = { SG = 1845, JP = 500, MY = 0 } }
+
+[[checks]]
+kind = "file_unchanged"
+path = "orders.csv"
+
+[[checks]]
+kind = "file_set"
+paths = ["orders.csv", "summary.json"]

@@ -44,7 +44,7 @@ pub const CONVENTIONS: &str = r#"
 /// The checklist rule, when the workspace requires a checklist.
 pub const CHECKLIST_RULE: &str = r#"
 ## Checklist before changes
-Before you change anything (files, VMs, state, skills), write your checklist with `update_checklist` and mark the step that you work on `in_progress`. KodoKuru blocks changes until you do; until then you can only investigate (read, search, list, and commands that run read-only). Work on one step at a time. When a step is done and verified, mark it `completed` and mark the next step `in_progress`. If you must do more work after all steps are completed, add a step for it first.
+Before making changes, call `update_checklist` and mark the current step `in_progress`. Until then you can only investigate with the available read-only tools. Work on one step at a time. When a step is done and verified, mark it `completed` and mark the next step `in_progress`. If you must do more work after all steps are completed, add a step for it first.
 "#;
 
 /// The ASD-STE100 writing rule.
@@ -101,6 +101,7 @@ Another agent delegated one task to you; you start with no other context. Do exa
 "#;
 
 pub struct PromptInput<'a> {
+    pub eval_mode: Option<kk_core::eval::EvalMode>,
     pub manifest: &'a WorkspaceManifest,
     pub agent: &'a AgentInfo,
     pub envs: &'a [EnvRecipe],
@@ -110,9 +111,7 @@ pub struct PromptInput<'a> {
     /// Skills whose instructions are always included.
     pub preloaded: &'a [Skill],
     pub tool_text: Option<String>,
-    /// Set while changes are blocked (plan not approved yet / reviewer):
-    /// the reason, so the prompt describes the real permission state.
-    pub restriction: Option<String>,
+    pub plan_pending: bool,
     /// The working-style profile text (see [`builtin_profiles`]).
     pub profile: &'a str,
     /// Workspace and engine additions.
@@ -158,11 +157,45 @@ pub(crate) fn ledger_summary(ledger: &[kk_core::LedgerItem]) -> String {
     text
 }
 
+pub(crate) fn eval_instructions(mode: kk_core::eval::EvalMode) -> &'static str {
+    match mode {
+        kk_core::eval::EvalMode::Files => "This file-only eval runs unattended. Verify your work by reading the files. There is no shell or VM. Do not request an environment or claim you ran code. Respect the requested file list and reply format, even when a skill suggests extra tests or a report.",
+        kk_core::eval::EvalMode::Vm => "This eval runs unattended. The disposable VM named eval is ready. Use `run_command` in /workspace to verify code. Do not request another environment. Respect the requested file list and reply format.",
+    }
+}
+
+/// Codex and Claude Code have their own base prompts. Give them the same
+/// constraints and case-specific skills as the chat backend.
+pub(crate) fn program_eval_context(
+    ws: &crate::workspace::Workspace,
+    agent: &AgentInfo,
+) -> Option<String> {
+    let mode = ws.eval_mode?;
+    let mut text = String::new();
+    if agent.is_main() {
+        for name in ws.manifest().preload {
+            if let Ok(Some(skill)) = ws.find_skill(&name) {
+                text.push_str(&format!("## Skill: {name}\n{}\n", skill.body.trim()));
+            }
+        }
+    }
+    text.push_str(eval_instructions(mode));
+    Some(text)
+}
+
 pub fn system_prompt(p: &PromptInput) -> String {
     let mut s = String::with_capacity(8192);
-    s.push_str(p.profile.trim_end());
+    if p.eval_mode.is_some() && p.profile.trim() == PROFILE_ENGINEERING.trim() {
+        s.push_str("Read the task and inspect the workspace. Make only the changes requested. Check the result with the tools available. Follow the requested answer format exactly.");
+    } else {
+        s.push_str(p.profile.trim_end());
+    }
     s.push('\n');
-    s.push_str(CONVENTIONS);
+    if p.eval_mode.is_some() {
+        s.push_str("Use paths relative to the workspace files. Messages from [KodoKuru] are task reminders.\n");
+    } else {
+        s.push_str(CONVENTIONS);
+    }
     s.push_str(&setting_rules(&p.manifest.settings));
     s.push_str(&p.refs);
     s.push('\n');
@@ -184,7 +217,10 @@ pub fn system_prompt(p: &PromptInput) -> String {
         .envs
         .iter()
         .any(|e| matches!(e.kind, kk_core::EnvKind::Lima));
-    if vm_only && !has_vm {
+    if let Some(mode) = p.eval_mode {
+        s.push_str(eval_instructions(mode));
+        s.push('\n');
+    } else if vm_only && !has_vm {
         s.push_str(
             "Commands in this workspace run only inside its own VMs, and none exist yet. You can read and write the \
              workspace files now. When the work needs commands, load the `environments` skill and propose the VMs \
@@ -234,19 +270,10 @@ pub fn system_prompt(p: &PromptInput) -> String {
     for sk in p.preloaded {
         s.push_str(&format!("\n## Skill: {}\n{}\n", sk.name, sk.body.trim()));
     }
-    if let Some(why) = &p.restriction {
-        if p.agent.is_main() {
-            s.push_str(&format!(
-                "\n## Plan first\nChanges are blocked {why}. Investigate first: read and search files, recall earlier context, \
-                 and run commands (in a VM they run with the workspace mounted read-only). Then call `submit_plan` with the goal, \
-                 steps, what you will change, risks and how you will verify. Once the user approves, carry it out.\n"
-            ));
-        } else {
-            s.push_str(&format!(
-                "\n## Read-only\nYou cannot change anything {why}: tools that modify files or systems are refused, and commands \
-                 run with the workspace mounted read-only (use /tmp for scratch work such as builds or test runs on a copy).\n"
-            ));
-        }
+    if p.agent.read_only {
+        s.push_str("\n## Read-only\nInspect the work without changing it.\n");
+    } else if p.agent.is_main() && p.plan_pending {
+        s.push_str("\n## Plan first\nInvestigate first. Then call `submit_plan` with the goal, steps, risks and how you will verify. Wait for approval.\n");
     }
     if p.agent.is_main() {
         s.push_str("\n## Engineering ledger\nLasting requirements, constraints, decisions, known failures and regression tests live in the ledger, not in the conversation. Record new ones with `ledger_record` as they come up; read details with `ledger_search`.\n");

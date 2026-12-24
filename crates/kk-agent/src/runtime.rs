@@ -796,16 +796,6 @@ impl Runtime {
         Ok(w)
     }
 
-    /// Create a workspace in `parent` without registering it (used by evals).
-    pub async fn create_workspace_in(
-        self: &Arc<Self>,
-        parent: &std::path::Path,
-        name: &str,
-        template_id: &str,
-    ) -> Result<Arc<Workspace>> {
-        self.build_workspace(parent, name, template_id, None).await
-    }
-
     async fn build_workspace(
         self: &Arc<Self>,
         parent: &std::path::Path,
@@ -820,12 +810,25 @@ impl Runtime {
             .into_iter()
             .find(|(t, _)| t.id == template_id)
             .with_context(|| format!("unknown template {template_id:?}"))?;
+        self.instantiate(parent, name, &template, folder, None)
+            .await
+    }
+
+    /// Eval workspaces use the template checked at launch and stay out of the sidebar.
+    pub(crate) async fn instantiate(
+        self: &Arc<Self>,
+        parent: &std::path::Path,
+        name: &str,
+        template: &Template,
+        folder: Option<&str>,
+        eval_mode: Option<kk_core::eval::EvalMode>,
+    ) -> Result<Arc<Workspace>> {
         let skills: Vec<Skill> = self.home.skills()?.into_iter().map(|(s, _)| s).collect();
         let dir = kk_store::WorkspaceDir::create_in_folder(
-            parent, name, &template, &skills, None, folder,
+            parent, name, template, &skills, None, folder,
         )?;
-        let w = Workspace::new(self.clone(), dir);
-        w.initialize(&template).await?;
+        let w = Workspace::with_mode(self.clone(), dir, eval_mode);
+        w.initialize(template).await?;
         Ok(w)
     }
 

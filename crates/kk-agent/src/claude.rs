@@ -694,13 +694,13 @@ fn system_append(
     read_only: bool,
 ) -> String {
     let settings = ws.settings();
+    let commands = crate::prompt::program_eval_context(ws, agent).unwrap_or_else(|| "You have no local shell. Run commands with KodoKuru's `run_command` tool: they run inside this workspace's VMs. If the work needs a VM that doesn't exist yet, propose one with `propose_environments`. Some actions require user approval.".into());
     let mut s = format!(
         "## KodoKuru\n\
          You are {} in KodoKuru, a self-hosted system of isolated project workspaces; this is workspace \"{}\".\n\
          - Files: the workspace files are at /workspace (the same path inside the workspace's VMs). /inputs holds read-only material from the user. /outputs holds saved long outputs.\n\
-         - You have no local shell. Run commands with KodoKuru's `run_command` tool: they run inside this workspace's VMs. If the work needs a VM that doesn't exist yet, propose one with `propose_environments`.\n\
+         - {commands}\n\
          - Keep a step-by-step checklist with KodoKuru's `update_checklist` (the user sees it, and KodoKuru reminds you of open items). Record lasting requirements, constraints, decisions, known failures and regression tests with `ledger_record`; search them with `ledger_search`.\n\
-         - Some actions wait for the user's approval in KodoKuru. A denial comes back as an error: don't retry it unchanged.\n\
          - Messages starting with [KodoKuru] come from the harness (completion checks, independent reviews, reminders), not from the user.\n\
          - Git: commit as the user. Never add AI attribution (no Co-Authored-By or \"Generated with\" lines) to commits, PRs or files.\n",
         if agent.is_main() { "the workspace's agent" } else { "a helper" },

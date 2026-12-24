@@ -1,0 +1,46 @@
+id = "vm-python-cli"
+description = "Build a command-line filter and handle empty and invalid input."
+skill = "implementation"
+prompt = "Write totals.py for Python 3. Read one signed base-10 integer per line from standard input. Ignore blank lines and surrounding whitespace. Print their sum as a single decimal integer and exit 0. For empty input print 0. If any nonblank line is invalid, print nothing on stdout and exit 2. Verify the behavior in the VM."
+runs = 2
+timeout_secs = 1500
+
+[vm]
+name = "eval"
+kind = "lima"
+cpus = 2
+memory = "2GiB"
+disk = "12GiB"
+network = false
+provision = """
+command -v python3
+"""
+
+[[checks]]
+kind = "file_exists"
+path = "totals.py"
+
+[[checks]]
+kind = "command"
+label = "Sum positive and negative values with blank lines"
+command = "printf ' 17 \\n\\n-4\\n+2\\n' | python3 -B totals.py"
+stdout = "15"
+
+[[checks]]
+kind = "command"
+label = "Handle an empty input stream"
+command = "python3 -B totals.py </dev/null"
+stdout = "0"
+
+[[checks]]
+kind = "command"
+label = "Return exit code 2 without partial output"
+command = "printf '10\\nbad\\n42\\n' | python3 -B totals.py"
+stdout = ""
+exit_code = 2
+
+[[checks]]
+kind = "command"
+label = "Keep large integers exact"
+command = "printf '9007199254740993\\n-2\\n' | python3 -B totals.py"
+stdout = "9007199254740991"

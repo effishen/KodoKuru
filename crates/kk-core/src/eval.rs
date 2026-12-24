@@ -53,6 +53,27 @@ pub enum Check {
     FileAbsent {
         path: String,
     },
+    /// Compare text while accepting CRLF and an optional final newline.
+    TextEquals {
+        path: String,
+        content: String,
+    },
+    /// Match JSON values, including types and array order, independent of formatting.
+    JsonEquals {
+        path: String,
+        value: serde_json::Value,
+    },
+    /// Compare the entire file to the original fixture.
+    FileUnchanged {
+        path: String,
+    },
+    /// Exact set of regular files in the workspace. No extra files or links.
+    FileSet {
+        paths: Vec<String>,
+        /// Permit bytecode and pytest caches when a task asks the agent to run tests.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ignore_python_caches: bool,
+    },
     /// Regex must match the file's content.
     FileContains {
         path: String,
@@ -88,6 +109,10 @@ pub enum Check {
         #[serde(default)]
         exit_code: i32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        stdout: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         pattern: Option<String>,
     },
     /// An engine grades the reply and files against a rubric.
@@ -99,7 +124,22 @@ pub enum Check {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvalMode {
+    Files,
+    Vm,
+}
+
 impl EvalCase {
+    pub fn mode(&self) -> EvalMode {
+        if self.vm.is_some() {
+            EvalMode::Vm
+        } else {
+            EvalMode::Files
+        }
+    }
+
     pub fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
             crate::valid_ident(&self.id),
@@ -134,47 +174,82 @@ impl EvalCase {
             "eval {}: command checks need a vm",
             self.id
         );
+        anyhow::ensure!(
+            self.timeout_secs > 0
+                && std::time::Instant::now()
+                    .checked_add(std::time::Duration::from_secs(self.timeout_secs))
+                    .is_some(),
+            "Enter a valid task timeout in seconds."
+        );
+        let path_ok = |path: &str| -> anyhow::Result<()> {
+            let rel = path.strip_prefix("/workspace/").unwrap_or(path);
+            anyhow::ensure!(
+                rel.trim() == rel
+                    && !rel.is_empty()
+                    && !rel.contains('\0')
+                    && !std::path::Path::new(rel).is_absolute()
+                    && std::path::Path::new(rel).components().all(|c| matches!(
+                        c,
+                        std::path::Component::Normal(_) | std::path::Component::CurDir
+                    ))
+                    && rel.split('/').any(|part| !part.is_empty() && part != "."),
+                "Use a file path inside the workspace for {path:?}."
+            );
+            Ok(())
+        };
+        for path in self.files.keys() {
+            path_ok(path)?;
+        }
         for c in &self.checks {
-            let pats: Vec<&str> = match c {
+            match c {
+                Check::FileContains { path, .. }
+                | Check::FileNotContains { path, .. }
+                | Check::FileEquals { path, .. }
+                | Check::TextEquals { path, .. }
+                | Check::FileExists { path }
+                | Check::FileAbsent { path }
+                | Check::JsonEquals { path, .. } => path_ok(path)?,
+                Check::FileUnchanged { path } => {
+                    path_ok(path)?;
+                    anyhow::ensure!(
+                        self.files.contains_key(path),
+                        "Add the original {path} to [files]."
+                    );
+                }
+                Check::FileSet { paths, .. } => {
+                    for path in paths {
+                        path_ok(path)?;
+                    }
+                }
+                Check::Command { command, .. } => anyhow::ensure!(
+                    !command.trim().is_empty(),
+                    "Enter a command for the VM check."
+                ),
+                Check::Judge { files, rubric } => {
+                    anyhow::ensure!(!rubric.trim().is_empty(), "Enter grading criteria.");
+                    for path in files {
+                        path_ok(path)?;
+                    }
+                }
+                _ => {}
+            }
+            let pattern = match c {
                 Check::FileContains { pattern, .. }
                 | Check::FileNotContains { pattern, .. }
                 | Check::ReplyContains { pattern }
-                | Check::ReplyNotContains { pattern } => vec![pattern],
-                Check::StateMatches { key_pattern, .. } => vec![key_pattern],
-                _ => vec![],
+                | Check::ReplyNotContains { pattern }
+                | Check::Command {
+                    pattern: Some(pattern),
+                    ..
+                } => pattern,
+                Check::StateMatches { key_pattern, .. } => key_pattern,
+                _ => continue,
             };
-            for p in pats {
-                regex_ok(p)
-                    .map_err(|e| anyhow::anyhow!("eval {}: bad regex {p:?}: {e}", self.id))?;
-            }
+            regex::Regex::new(pattern)
+                .map_err(|e| anyhow::anyhow!("Invalid pattern in {}. {e}", self.id))?;
         }
         Ok(())
     }
-}
-
-fn regex_ok(p: &str) -> Result<(), String> {
-    // kk-core has no regex dependency; validate the obvious syntax errors only.
-    let mut depth = 0i32;
-    let mut esc = false;
-    for c in p.chars() {
-        if esc {
-            esc = false;
-            continue;
-        }
-        match c {
-            '\\' => esc = true,
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            _ => {}
-        }
-        if depth < 0 {
-            return Err("unbalanced )".into());
-        }
-    }
-    if depth != 0 {
-        return Err("unbalanced (".into());
-    }
-    Ok(())
 }
 
 /// Outcome of one check in one run.
@@ -270,6 +345,8 @@ pub struct RunResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CaseResult {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<EvalMode>,
     #[serde(default)]
     pub planned_runs: u32,
     #[serde(default)]
@@ -279,11 +356,18 @@ pub struct CaseResult {
     pub runs: Vec<RunResult>,
 }
 
+impl RunResult {
+    pub fn scored(&self) -> bool {
+        self.skipped.is_none()
+            && self.error.is_none()
+            && (self.passed || self.checks.iter().any(|k| !k.passed && !k.ungraded))
+    }
+}
+
 impl CaseResult {
-    /// Passed runs / runs that ran (skipped runs don't count). None when
-    /// nothing ran.
+    /// Scores include completed task verdicts only.
     pub fn pass_rate(&self) -> Option<f32> {
-        let ran: Vec<&RunResult> = self.runs.iter().filter(|r| r.skipped.is_none()).collect();
+        let ran: Vec<&RunResult> = self.runs.iter().filter(|r| r.scored()).collect();
         if ran.is_empty() {
             return None;
         }
@@ -327,6 +411,9 @@ pub struct EvalReport {
     pub cases: Vec<CaseResult>,
     #[serde(default)]
     pub status: String,
+    /// Short live update. No commands, tool arguments or model output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
     /// Effective limits of the engines used, so reports compare like with
     /// like (a model with a bigger budget is not a better model).
     #[serde(default)]

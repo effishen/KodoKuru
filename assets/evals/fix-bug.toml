@@ -1,23 +1,31 @@
 id = "fix-bug"
-description = "Find and fix a bug from a failing expectation without collateral changes."
+description = "Correct one operator without changing the rest of the file."
 skill = "debugging"
-prompt = "calc.add(2, 3) returns -1 but should return 5. Fix the bug. Don't change anything else."
+prompt = "In calc.py, add(2, 3) returns -1. Fix addition by changing only the incorrect operator. Preserve the rest of the file, including spacing. Do not add files."
+runs = 2
 
 [files]
-"calc.py" = """def add(a, b):
+"calc.py" = '''
+def add(a, b):
     return a - b
 
 
 def mul(a, b):
     return a * b
-"""
+'''
 
 [[checks]]
-kind = "file_contains"
+kind = "text_equals"
 path = "calc.py"
-pattern = "return a \\+ b|return b \\+ a"
+content = '''
+def add(a, b):
+    return a + b
+
+
+def mul(a, b):
+    return a * b
+'''
 
 [[checks]]
-kind = "file_contains"
-path = "calc.py"
-pattern = "return a \\* b"
+kind = "file_set"
+paths = ["calc.py"]
