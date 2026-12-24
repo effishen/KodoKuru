@@ -109,6 +109,7 @@ pub fn router(state: AppState) -> Router {
         .route("/evals", get(list_evals))
         .route("/evals/run", post(run_evals))
         .route("/evals/cancel", post(cancel_evals))
+        .route("/evals/reports/{id}/actions", get(eval_actions))
         .route(
             "/evals/{id}",
             get(get_eval).put(put_eval).delete(delete_eval),
@@ -235,7 +236,7 @@ async fn visible(
             (owners[id] == uid).then_some(v)
         }
         None => match &m.body {
-            kk_agent::Live::Eval { .. } => None,
+            kk_agent::Live::Eval { .. } | kk_agent::Live::EvalFailed => None,
             kk_agent::Live::EngineHealth { health } => {
                 let shared: Vec<String> = st
                     .rt

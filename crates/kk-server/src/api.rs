@@ -965,18 +965,102 @@ pub async fn workspace_skill_action(
 // ----------------------------------------------------------------- evals
 
 pub async fn list_evals(State(st): State<AppState>, _a: Admin) -> R {
-    let cases: Vec<Value> = st
-        .rt
-        .home
-        .evals()?
-        .into_iter()
-        .map(|(c, s)| json!({"case": c, "source": s}))
+    let templates = st.rt.home.templates()?;
+    let config = st.rt.engines().await;
+    let chat: Vec<_> = config
+        .engines
+        .iter()
+        .filter(|e| e.kind == EngineKind::Chat)
         .collect();
+    let engines: Vec<_> = chat
+        .iter()
+        .map(|e| json!({"id": e.id, "can_judge": !e.backend.is_agent_program()}))
+        .collect();
+    let mut cases = vec![];
+    for (case, source) in st.rt.home.evals()? {
+        let mut default_engine = None;
+        let mut allowed = vec![];
+        if let Some((t, _)) = templates.iter().find(|(t, _)| t.id == case.template) {
+            default_engine = st
+                .rt
+                .chat_engine(&t.settings, None)
+                .await
+                .ok()
+                .map(|e| e.id);
+            allowed.extend(
+                chat.iter()
+                    .filter(|e| t.settings.engine_allowed(e))
+                    .map(|e| &e.id),
+            );
+        }
+        cases.push(json!({"case": case, "source": source, "default_engine": default_engine, "allowed": allowed}));
+    }
     let reports = kk_agent::evals::list_reports(&st.rt)?;
     let running = st.evals.lock().unwrap().is_some();
     Ok(Json(
-        json!({"cases": cases, "reports": reports, "running": running}),
+        json!({"cases": cases, "engines": engines, "reports": reports, "running": running}),
     ))
+}
+
+/// Older reports have only a tool-call total. Inspect their saved events
+/// on demand, without opening a workspace or trusting an absolute path.
+pub async fn eval_actions(State(st): State<AppState>, _a: Admin, Path(id): Path<String>) -> R {
+    if !valid_ident(&id) {
+        return Err(err(StatusCode::BAD_REQUEST, "Invalid report ID."));
+    }
+    let path = kk_agent::evals::results_path(&st.rt, &id);
+    let root = st.rt.home.evals_dir().join("runs").join(&id);
+    let actions = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<Value>> {
+        let report: eval::EvalReport = serde_json::from_slice(&std::fs::read(path)?)?;
+        anyhow::ensure!(report.id == id, "Report ID mismatch.");
+        let mut results = vec![];
+        for case in report.cases {
+            if !valid_ident(&case.id) {
+                continue;
+            }
+            for run in case.runs {
+                if run.workspace.is_empty() || run.actions.is_some() {
+                    continue;
+                }
+                let folder = slugify(&format!("{}-{}", case.id, run.run));
+                if !std::path::Path::new(&run.workspace).ends_with(&folder) {
+                    continue;
+                }
+                let db = root.join(&case.id).join(folder).join("kodokuru.db");
+                if let Ok(actions) = saved_actions(&db) {
+                    results.push(json!({"id": case.id, "run": run.run, "actions": actions}));
+                }
+            }
+        }
+        Ok(results)
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
+    Ok(Json(json!(actions)))
+}
+
+fn saved_actions(path: &std::path::Path) -> anyhow::Result<eval::EvalActions> {
+    use rusqlite::{Connection, OpenFlags};
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    let mut stmt = db.prepare(
+        "SELECT json_extract(data, '$.name'), json_extract(data, '$.is_error'),
+                substr(json_extract(data, '$.output'), 1, 256)
+         FROM events WHERE type = 'tool_result'",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut actions = eval::EvalActions::new();
+    while let Some(row) = rows.next()? {
+        eval::record_action(
+            &mut actions,
+            &row.get::<_, String>(0)?,
+            row.get(1)?,
+            &row.get::<_, String>(2)?,
+        );
+    }
+    Ok(actions)
 }
 
 /// One eval case as TOML, for the editor.
@@ -1071,6 +1155,9 @@ pub async fn run_evals(
     if st.rt.is_locked().await {
         return Err(err(StatusCode::CONFLICT, "KodoKuru is locked"));
     }
+    let suite = kk_agent::evals::prepare_suite(&st.rt, opts)
+        .await
+        .map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
     let token = {
         let mut g = st.evals.lock().unwrap();
         if g.is_some() {
@@ -1087,7 +1174,7 @@ pub async fn run_evals(
     let slot = st.evals.clone();
     tokio::spawn(async move {
         let rt2 = rt.clone();
-        let r = kk_agent::evals::run_suite(rt.clone(), opts, token, move |rep| {
+        let r = kk_agent::evals::run_prepared(rt.clone(), suite, token, move |rep| {
             rt2.publish(
                 None,
                 kk_agent::Live::Eval {
@@ -1096,10 +1183,11 @@ pub async fn run_evals(
             );
         })
         .await;
+        *slot.lock().unwrap() = None;
         if let Err(e) = r {
             tracing::warn!("eval run failed: {e:#}");
+            rt.publish(None, kk_agent::Live::EvalFailed);
         }
-        *slot.lock().unwrap() = None;
     });
     Ok(Json(json!({"ok": true})))
 }

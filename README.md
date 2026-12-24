@@ -187,6 +187,18 @@ Safeguards are off by default. As an administrator, select your workspace or age
 
 If KodoKuru cannot verify the allowance, a protected run pauses. The allowance check uses the existing Codex sign-in. It opens no listening port. KodoKuru keeps the reading in memory and saves your choice in the workspace settings.
 
+## Run an eval
+
+Open **Settings → Evals** as an administrator. Select the cases you want to test. Clear all boxes to run every case. Choose **1** under **Runs per case** for a quick check.
+
+- **Task engine** does the work. You can use Codex with ChatGPT, Claude Code or an OpenAI-compatible chat engine.
+- **Judge** grades cases marked **Judge**, including `write-script` and `design-doc`. Choose an OpenAI-compatible chat engine you trust, such as your local oMLX server. The judge receives the grading criteria, the final reply and the files listed in the case. A compatible task engine can also grade its own work. KodoKuru checks the selection before starting any task.
+- **Agent check** controls the agent’s review of its own work. All checks in the case still apply when you select **None**.
+
+If you only have Codex or Claude Code, try `fix-bug` first. To run `write-script`, add a compatible judge in **Settings → Engines**. A missing `fizzbuzz.py` fails the file checks. KodoKuru skips the grading request when it cannot read a file that the judge needs.
+
+Expand a result to see which tools succeeded or failed. You can also inspect older runs if their event history is still in your data home. Opening a result uses no model calls. Task token totals include all recorded calls for the task and exclude separate grading requests. A Codex or Claude Code call can include several model requests.
+
 ## Agents
 
 As an administrator, select **+** beside **Agents**. Give the agent a name, choose a chat model and set its instructions. Open the agent from the sidebar. You can rename or pause it in **Agent settings**. A pause stops agent runs. Machine checks have separate switches.

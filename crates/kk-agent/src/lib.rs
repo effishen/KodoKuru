@@ -58,6 +58,7 @@ pub enum Live {
     Eval {
         report: Box<kk_core::eval::EvalReport>,
     },
+    EvalFailed,
     Lock {
         locked: bool,
     },

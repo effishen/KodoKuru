@@ -437,8 +437,9 @@ impl Stream {
                         let (name, args) = Self::tool_of(item).unwrap_or_default();
                         let failed = item["status"] == "failed" || !item["error"].is_null();
                         let text = mcp_result_text(item);
-                        let is_error =
-                            failed || item["result"]["isError"].as_bool().unwrap_or(false);
+                        let is_error = failed
+                            || item["result"]["isError"] == true
+                            || item["result"]["is_error"] == true;
                         self.result(&mut out, &id, name, args, text, is_error);
                     }
                     "command_execution" => {
@@ -665,6 +666,9 @@ fn instructions(
             )),
             _ => s.push_str("- `delegate` starts a fresh-context helper for a self-contained subtask; check what it reports.\n"),
         }
+    }
+    if !read_only && ws.settings().require_checklist {
+        s.push_str("- Before the first write, call the kodokuru MCP tool `update_checklist` with one item marked `in_progress`. Wait for it to succeed. Your built-in `update_plan` cannot unlock writes. Create requested files with the kodokuru MCP tool `write_file` using workspace-relative paths. Check its result and verify the saved file with `read_file` before you mark the step complete.\n");
     }
     if read_only {
         s.push_str("- You are read-only here: KodoKuru does not let you change files, and your commands run read-only.\n");
