@@ -38,6 +38,28 @@ pub fn managed_program(home_root: &Path) -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
+/// The program path has already been resolved by codex::program. Do not
+/// infer the layout of a custom command or a system npm wrapper.
+pub fn is_managed(home_root: &Path, program: &Path) -> bool {
+    managed_program(home_root)
+        .and_then(|p| p.canonicalize().ok())
+        .as_deref()
+        == Some(program)
+}
+
+pub fn has_code_mode_host(program: &Path) -> bool {
+    let host = program.with_file_name("codex-code-mode-host");
+    host.symlink_metadata().is_ok_and(|meta| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            meta.is_file() && meta.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(not(unix))]
+        meta.is_file()
+    })
+}
+
 /// The version suffix and the program's path inside the package.
 fn platform() -> Result<(&'static str, &'static str)> {
     anyhow::ensure!(

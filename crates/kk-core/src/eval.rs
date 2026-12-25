@@ -316,6 +316,10 @@ pub struct RunResult {
     pub run: u32,
     pub passed: bool,
     pub checks: Vec<CheckResult>,
+    /// Event used for reply checks. Zero means no answer. Older reports
+    /// omit this field. The text stays in the run's workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_seq: Option<i64>,
     pub duration_ms: u64,
     /// Tokens as reported by the server; None when any call did not report
     /// them (unknown, not zero).

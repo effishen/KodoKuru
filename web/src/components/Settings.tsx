@@ -758,6 +758,91 @@ function ActionSummary({
   );
 }
 
+type ReplyInfo = { reply: string | null; code_mode_blocked?: boolean };
+
+function SavedReply({ path }: { path: string }) {
+  const [data, setData] = useState<ReplyInfo>();
+  const [error, setError] = useState("");
+  const [escaped, setEscaped] = useState(false);
+  useEffect(() => {
+    let active = true;
+    api
+      .get<ReplyInfo>(path)
+      .then((result) => active && setData(result))
+      .catch(
+        (e) => active && setError(e.message || "Could not load the reply."),
+      );
+    return () => {
+      active = false;
+    };
+  }, [path]);
+  if (error)
+    return (
+      <div className="eval-hint" role="status">
+        {error}
+      </div>
+    );
+  if (!data) return <div role="status">Loading reply…</div>;
+  const { reply } = data;
+  return (
+    <>
+      {data.code_mode_blocked && (
+        <div className="eval-hint">
+          Codex could not start Code Mode in this run. Check Settings → Engines
+          and run the case again.
+        </div>
+      )}
+      {reply === null ? (
+        <div className="muted">No final reply was recorded.</div>
+      ) : reply === "" ? (
+        <div className="muted">The reply was empty.</div>
+      ) : (
+        <>
+          <pre className="eval-reply" tabIndex={0} dir="auto">
+            {escaped ? JSON.stringify(reply) : reply}
+          </pre>
+          <label className="muted">
+            <input
+              type="checkbox"
+              checked={escaped}
+              onChange={(e) => setEscaped(e.target.checked)}
+            />{" "}
+            Show as a JSON string to see spaces and line breaks
+          </label>
+        </>
+      )}
+    </>
+  );
+}
+
+function ReplyDetails({
+  reportId,
+  caseId,
+  run,
+}: {
+  reportId: string;
+  caseId: string;
+  run: RunResult;
+}) {
+  const [open, setOpen] = useState(false);
+  const graded = run.checks.some(
+    ({ check, ungraded }) =>
+      !ungraded && (check.kind.startsWith("reply_") || check.kind === "judge"),
+  );
+  const path = `/evals/reports/${encodeURIComponent(reportId)}/${encodeURIComponent(caseId)}/${run.run}/reply`;
+  return (
+    <details
+      className="eval-activity"
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
+      <summary className="muted">
+        {graded ? "View graded reply" : "View task reply"}
+      </summary>
+      {open && <SavedReply key={path} path={path} />}
+    </details>
+  );
+}
+
 function CheckSummary({ run }: { run: RunResult }) {
   if (run.error && run.checks.every((k) => k.ungraded)) return null;
   return (
@@ -765,6 +850,19 @@ function CheckSummary({ run }: { run: RunResult }) {
       {run.checks.map(({ check, passed, ungraded, detail }, i) => {
         const oldJudgeError = incompatibleJudge(run.checks[i]);
         const skipped = ungraded || oldJudgeError;
+        const number =
+          check.kind === "reply_contains" && !skipped
+            ? check.pattern.match(/^\^\\s\*(\d+)\\s\*\$$/)?.[1]
+            : undefined;
+        if (number) {
+          return (
+            <div key={i} className={passed ? "ok" : "error"}>
+              {passed ? "✓ Reply matched" : "✗ Expected only"}{" "}
+              <code>{number}</code>
+              {!passed && ". Surrounding whitespace is allowed."}
+            </div>
+          );
+        }
         const label =
           check.kind === "command"
             ? check.label || "VM command"
@@ -934,6 +1032,9 @@ function EvalResults({
                     </span>
                     {r.error && <div className="error">{r.error}</div>}
                     <CheckSummary run={r} />
+                    {r.workspace && (
+                      <ReplyDetails reportId={rep.id} caseId={c.id} run={r} />
+                    )}
                     {legacy && !history ? (
                       <div className="muted">Checking saved tool results…</div>
                     ) : (

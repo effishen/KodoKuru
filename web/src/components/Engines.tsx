@@ -971,7 +971,12 @@ export function ClaudeCodePanel({
 }
 
 interface CodexState {
-  installed: { path: string; managed: boolean; version: string | null } | null;
+  installed: {
+    path: string;
+    managed: boolean;
+    version: string | null;
+    direct_tools: boolean;
+  } | null;
   bubblewrap: boolean;
   job: {
     state: string;
@@ -1063,6 +1068,12 @@ export function CodexPanel({
               ? `Codex ${installed.version ?? ""} ${installed.managed ? "· installed by KodoKuru (it moves with the KodoKuru folder)" : `· ${installed.path}`}`
               : `Not installed${latest ? ` · the latest version is ${latest}` : ""}. KodoKuru downloads the official program of OpenAI (about 150 MB) and checks its checksum.`}
           </div>
+          {installed?.direct_tools && (
+            <div className="muted small">
+              This copy has no Code Mode helper. Codex uses KodoKuru’s tools
+              directly.
+            </div>
+          )}
           {s.job.state === "running" && (
             <div className="small">
               {s.job.message}

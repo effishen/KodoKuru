@@ -148,7 +148,6 @@ pub fn revision(s: &Skill) -> String {
 impl Runtime {
     pub async fn check_library_skill(&self, s: &Skill) -> Result<()> {
         use anyhow::ensure;
-        use std::sync::LazyLock;
         s.validate()?;
         ensure!(
             !self.is_locked().await,
@@ -166,7 +165,16 @@ impl Runtime {
         );
         let text = s.to_markdown();
         ensure!(text.len() <= 65536, "Keep shared skills under 64 KiB.");
+        ensure!(
+            !self.contains_credential(&text).await?,
+            "Sharing stopped. Remove credentials and use placeholders, then try again."
+        );
+        Ok(())
+    }
 
+    /// Check before sharing a skill or displaying a saved eval reply.
+    pub async fn contains_credential(&self, text: &str) -> Result<bool> {
+        use std::sync::LazyLock;
         static CREDENTIAL: LazyLock<regex::Regex> = LazyLock::new(|| {
             regex::Regex::new(
             r#"(?ix)
@@ -201,11 +209,7 @@ impl Runtime {
                 !e.api_key.starts_with("secret:") && has_value(&e.api_key)
             }
         });
-        ensure!(
-            !CREDENTIAL.is_match(&text) && !contains_secret && !contains_key,
-            "Sharing stopped. Remove credentials and use placeholders, then try again."
-        );
-        Ok(())
+        Ok(CREDENTIAL.is_match(text) || contains_secret || contains_key)
     }
 
     /// Caller holds skill_guard. Do not replace a different or unreadable file

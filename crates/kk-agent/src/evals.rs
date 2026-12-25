@@ -260,6 +260,7 @@ pub async fn run_prepared(
                 .await
                 .unwrap_or_else(|e| RunResult {
                     run,
+                    reply_seq: None,
                     passed: false,
                     checks: vec![],
                     duration_ms: 0,
@@ -294,6 +295,7 @@ pub async fn run_prepared(
 fn skipped(run: u32, why: &str) -> RunResult {
     RunResult {
         run,
+        reply_seq: None,
         passed: false,
         checks: vec![],
         duration_ms: 0,
@@ -452,6 +454,7 @@ async fn run_task(
     let events = ws.store().events_after(0, 1_000_000)?;
     let mut r = RunResult {
         run,
+        reply_seq: Some(0),
         passed: false,
         checks: vec![],
         duration_ms,
@@ -506,6 +509,7 @@ async fn run_task(
                     && cut_off.is_none()
                 {
                     reply = content.clone();
+                    r.reply_seq = Some(e.seq);
                 }
             }
             EventKind::ToolResult {
