@@ -110,7 +110,10 @@ function toolSummary(c: ToolCall): string {
     case "use_skill":
       return a.name ?? "";
     case "save_skill":
+    case "publish_skill":
       return a.name ?? "";
+    case "search_skills":
+      return a.query ?? "";
     case "board_update":
       return `${a.task_id} ${a.status ?? ""}`;
     case "state_set":
@@ -168,7 +171,9 @@ const TOOL_LABEL: Record<string, string> = {
   update_checklist: "Updated checklist",
   delegate: "Delegated",
   use_skill: "Loaded skill",
-  save_skill: "Saved skill",
+  save_skill: "Saved skill locally",
+  publish_skill: "Share skill",
+  search_skills: "Searched shared skills",
   board_update: "Updated board",
   board_create: "Added task",
   board_list: "Checked board",
@@ -409,6 +414,8 @@ function ApprovalCard({
     proposal?.environments ?? null,
   );
   const isPlan = ev.tool === "submit_plan";
+  const isPublish = ev.tool === "publish_skill";
+  const preview = isPublish ? parseArgs(ev.arguments).preview : null;
   const planText = isPlan
     ? (parseArgs(resolved?.arguments || ev.arguments).plan ?? "")
     : "";
@@ -438,7 +445,9 @@ function ApprovalCard({
             ? "The agent proposes VMs for this workspace"
             : isPlan
               ? "The agent asks you to approve its plan"
-              : "Approval needed"
+              : isPublish
+                ? "Review shared skill"
+                : "Approval needed"
           : resolved?.approved
             ? "Approved"
             : "Not approved"}
@@ -472,6 +481,17 @@ function ApprovalCard({
       ) : (
         <div className="approval-summary">{ev.summary}</div>
       )}
+      {isPublish && typeof preview === "string" && (
+        <>
+          <pre className="skill-body">{preview}</pre>
+          {pending && (
+            <p className="muted small">
+              Everyone with an account can use this skill. Check the
+              instructions, tool access and private information before sharing.
+            </p>
+          )}
+        </>
+      )}
       {pending && isPlan && (
         <p className="muted small">
           Until you approve, the agent can only investigate. KodoKuru itself
@@ -501,7 +521,9 @@ function ApprovalCard({
               ? `Create ${draft?.length === 1 ? "VM" : "VMs"}`
               : isPlan
                 ? "Approve plan"
-                : "Approve"}
+                : isPublish
+                  ? "Share skill"
+                  : "Approve"}
           </button>
           <button
             className="btn ghost"

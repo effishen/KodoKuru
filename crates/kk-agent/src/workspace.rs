@@ -143,6 +143,7 @@ impl Workspace {
     /// say (the host and its other workspaces belong to everyone).
     pub fn settings(&self) -> WorkspaceSettings {
         let mut s = self.manifest.read().unwrap().settings.clone();
+        s.skill_publishing = self.skill_publishing();
         if self.is_standing() {
             s.vm_only = true;
             s.allowed_engines = vec![s.default_engine.clone()];
@@ -160,6 +161,25 @@ impl Workspace {
             s.vm_only = true;
         }
         s
+    }
+
+    /// Members, monitors and temporary evals cannot change the shared library.
+    /// A copied or imported workspace must earn automatic publishing locally.
+    pub fn skill_publishing(&self) -> SkillPublishing {
+        if self.eval_mode.is_some() || self.monitors() || self.owned_by_member() {
+            return SkillPublishing::Disabled;
+        }
+        let m = self.manifest.read().unwrap();
+        match m.settings.skill_publishing {
+            SkillPublishing::Auto
+                if m.skill_publishing_on != self.rt.home.machine.machine_id
+                    || (m.standing.is_none()
+                        && !self.rt.user(&m.owner).is_some_and(|u| u.is_admin())) =>
+            {
+                SkillPublishing::Ask
+            }
+            policy => policy,
+        }
     }
 
     /// Id of the owning user (empty: admins only).
@@ -583,6 +603,17 @@ impl Workspace {
         Ok(skills)
     }
 
+    /// Shared additions and overrides only. Do not import them just to discover them.
+    pub(crate) fn shared_skills(&self) -> Result<Vec<Skill>> {
+        Ok(self
+            .rt
+            .home
+            .skills()?
+            .into_iter()
+            .filter_map(|(s, source)| (source != kk_home::Source::Builtin).then_some(s))
+            .collect())
+    }
+
     /// A workspace skill, or a library skill (copied into the workspace).
     pub fn find_skill(&self, name: &str) -> Result<Option<Skill>> {
         if self.eval_mode.is_some() && name == "environments" {
@@ -593,7 +624,7 @@ impl Workspace {
         }
         match self.rt.home.skill(name)? {
             Some(s) => {
-                self.dir.save_skill(&s)?;
+                self.save_skill(&s, Sender::Harness)?;
                 Ok(Some(s))
             }
             None => Ok(None),

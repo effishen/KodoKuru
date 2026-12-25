@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { HostManagement } from "./HostManagement";
 import { api } from "../api";
-import type { WorkspaceSummary } from "../types";
+import type { WorkspaceSettings, WorkspaceSummary } from "../types";
+import { Field } from "./Field";
 import { engineList, type EnginesInfo } from "./Engines";
 import { Activity, Brain, Close, Gear } from "./Icons";
 import { confirmDialog } from "./Dialog";
@@ -507,6 +508,42 @@ export function MonitoringSettings() {
   );
 }
 
+type Publishing = WorkspaceSettings["skill_publishing"];
+
+export function SkillPublishingField({
+  value,
+  onChange,
+}: {
+  value: Publishing;
+  onChange: (value: Publishing) => void;
+}) {
+  return (
+    <div className="publishing-field">
+      <Field
+        label="Publish skills to the shared library"
+        hint="Anyone with an account can use shared skills. Replacements and skills that add tools always need admin approval."
+      >
+        <select
+          aria-label="Publish skills to the shared library"
+          value={value}
+          onChange={(e) => onChange(e.target.value as Publishing)}
+        >
+          <option value="disabled">Disabled</option>
+          <option value="ask">Ask me</option>
+          <option value="auto">Automatic</option>
+        </select>
+      </Field>
+      <p className={value === "auto" ? "note small" : "small muted"}>
+        {value === "disabled"
+          ? "The agent can save skills here only. It can still use shared skills."
+          : value === "auto"
+            ? "Only for trusted work. Everyone can use new skills without review. Replacements and skills that add tools still need approval. Check for private data."
+            : "Review each skill before everyone can use it. Saving a local copy is a separate step."}
+      </p>
+    </div>
+  );
+}
+
 export function AgentEditor({
   item,
   feed,
@@ -535,6 +572,12 @@ export function AgentEditor({
       },
   );
   const [engine, pick] = useState(item?.agent_engine ?? "");
+  const [publishing, setPublishing] = useState<Publishing>(
+    item?.skill_publishing ?? "ask",
+  );
+  const [saving, setSaving] = useState<WorkspaceSettings["skill_policy"]>(
+    item?.skill_policy ?? "ask",
+  );
   const [info, engines] = useState<EnginesInfo | null>(null);
   const [error, fail] = useState(""),
     [busy, wait] = useState(false);
@@ -555,7 +598,14 @@ export function AgentEditor({
     wait(true);
     fail("");
     try {
-      const body = { name, engine, plan };
+      const body = {
+        name,
+        engine,
+        plan,
+        ...(!monitor
+          ? { skill_publishing: publishing, skill_policy: saving }
+          : {}),
+      };
       const r = item
         ? await api.put<{ id: string }>("/agents/" + item.id, body)
         : await api.post<{ id: string }>("/agents", body);
@@ -660,6 +710,25 @@ export function AgentEditor({
               onChange={(e) => update({ instructions: e.target.value })}
             />
           </label>
+          {!monitor && (
+            <fieldset className="ag-box">
+              <legend>Skills</legend>
+              <label>
+                Save new skills
+                <select
+                  value={saving}
+                  onChange={(e) => setSaving(e.target.value as typeof saving)}
+                >
+                  <option value="ask">Ask me each time</option>
+                  <option value="auto">Allow without asking</option>
+                </select>
+              </label>
+              <SkillPublishingField
+                value={publishing}
+                onChange={setPublishing}
+              />
+            </fieldset>
+          )}
           {monitor && (
             <fieldset className="ag-box">
               <legend>Machines</legend>

@@ -85,6 +85,8 @@ pub struct Runtime {
     /// Supplied by the server. The tool is read-only and takes no machine ID.
     pub monitor_read: std::sync::OnceLock<fn(&Workspace) -> Result<serde_json::Value>>,
     pub agent_guard: tokio::sync::Mutex<()>,
+    /// Serialise the final version check and library write across all workspaces.
+    pub skill_guard: tokio::sync::Mutex<()>,
     pub client: Client,
     engines: RwLock<EnginesFile>,
     vault: RwLock<Option<UnlockedVault>>,
@@ -128,6 +130,7 @@ impl Runtime {
             home,
             monitor_read: Default::default(),
             agent_guard: Default::default(),
+            skill_guard: Default::default(),
             client: Client::new(),
             engines: RwLock::new(engines),
             vault: RwLock::new(None),
@@ -761,6 +764,8 @@ impl Runtime {
         name: &str,
         engine: &str,
         standing: StandingAgent,
+        skill_policy: Policy,
+        skill_publishing: SkillPublishing,
     ) -> Result<Arc<Workspace>> {
         let mut template = builtin::templates()
             .into_iter()
@@ -771,6 +776,7 @@ impl Runtime {
         template.settings.allowed_engines = vec![engine.to_owned()];
         template.settings.command_policy = Policy::Ask;
         template.settings.vm_only = true;
+        template.settings.skill_policy = skill_policy;
         let monitoring = standing.plan.duty == Duty::Monitoring;
         if monitoring {
             template.skills.clear();
@@ -787,6 +793,11 @@ impl Runtime {
             Some(standing),
         )?;
         let w = Workspace::new(self.clone(), dir);
+        if !monitoring {
+            w.update_manifest(|m| {
+                m.set_skill_publishing(skill_publishing, &self.home.machine.machine_id)
+            })?;
+        }
         w.initialize(&template).await?;
         self.workspaces
             .write()

@@ -32,14 +32,13 @@ pub const SERVER: &str = "kodokuru";
 /// The permission gate's tool name.
 pub const PERMISSION_TOOL: &str = "permission";
 /// KodoKuru tools Claude Code doesn't get, because its own built-in tools do
-/// the same inside the sandbox (files) or Claude Code loads skills itself.
+/// the same inside the sandbox. The shared library needs MCP even with native skills.
 const NATIVE: &[&str] = &[
     "list_files",
     "read_file",
     "write_file",
     "edit_file",
     "search_text",
-    "use_skill",
 ];
 
 /// What one registered agent-program run (Claude Code, Codex) may act for.
@@ -48,7 +47,7 @@ pub struct McpSession {
     pub agent: AgentInfo,
     pub ctl: RunCtl,
     pub only: Option<&'static [&'static str]>,
-    /// Include KodoKuru's file tools and `use_skill` (Codex: it gets no shell
+    /// Include KodoKuru's file tools (Codex: it gets no shell
     /// and a read-only view of the files, so all reading and changing goes
     /// through KodoKuru). Claude Code uses its own file tools instead.
     pub all_tools: bool,
@@ -239,7 +238,12 @@ pub(crate) async fn tools_for_program(
     tools::available(ctx, &groups, only)
         .await
         .into_iter()
-        .filter(|t| all || !NATIVE.contains(&t.name()))
+        .filter(|t| {
+            all || match t.name() {
+                "use_skill" => ctx.ws.eval_mode.is_none(),
+                name => !NATIVE.contains(&name),
+            }
+        })
         .collect()
 }
 

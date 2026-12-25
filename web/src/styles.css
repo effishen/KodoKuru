@@ -20,10 +20,8 @@
   --info: #3a6ea5;
   --info-soft: #e5eef8;
   --sans:
-    ui-sans-serif, system-ui, -apple-system, "Segoe UI", Inter, Roboto,
-    sans-serif;
-  --serif:
-    "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, ui-serif, serif;
+    "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+    Roboto, sans-serif;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   --radius: 12px;
 }
@@ -66,6 +64,7 @@ body {
   background: var(--bg);
   color: var(--text);
   font: 14px/1.5 var(--sans);
+  font-optical-sizing: auto;
   -webkit-font-smoothing: antialiased;
 }
 button {
@@ -193,10 +192,9 @@ code {
   align-items: center;
   gap: 8px;
   padding: 16px 16px 10px;
-  font-family: var(--serif);
   font-size: 19px;
-  font-weight: 600;
-  letter-spacing: 0.2px;
+  font-weight: 650;
+  letter-spacing: -0.025em;
 }
 .side-scroll {
   flex: 1;
@@ -455,8 +453,8 @@ code {
   height: 100%;
 }
 .empty-main h2 {
-  font-family: var(--serif);
-  font-weight: 500;
+  font-weight: 600;
+  letter-spacing: -0.025em;
 }
 
 /* ------------------------------------------------------------------ chat */
@@ -483,8 +481,8 @@ code {
   text-align: center;
 }
 .welcome h2 {
-  font-family: var(--serif);
-  font-weight: 500;
+  font-weight: 600;
+  letter-spacing: -0.025em;
   font-size: 28px;
   margin: 0 0 10px;
 }
@@ -510,10 +508,11 @@ code {
 .who.right {
   text-align: right;
 }
-.row.assistant .md {
-  font-family: var(--serif);
+.row.assistant .md,
+.row.user .bubble {
   font-size: 16px;
-  line-height: 1.65;
+  line-height: 1.625;
+  letter-spacing: -0.01em;
 }
 .row.live .md {
   opacity: 0.92;
@@ -845,7 +844,7 @@ pre.plain {
   padding: 6px 0;
   max-height: 280px;
   box-shadow: none;
-  font-size: 15px;
+  font-size: 16px;
 }
 .composer-actions {
   display: flex;
@@ -1220,14 +1219,13 @@ pre.plain {
   display: flex;
   align-items: center;
   gap: 10px;
-  font-family: var(--serif);
   font-size: 24px;
   font-weight: 600;
   margin-bottom: 28px;
 }
 .auth h1 {
-  font-family: var(--serif);
-  font-weight: 500;
+  font-weight: 600;
+  letter-spacing: -0.025em;
   font-size: 26px;
   margin: 0 0 8px;
 }
@@ -1318,8 +1316,8 @@ label.check {
   align-items: center;
 }
 .modal h2 {
-  font-family: var(--serif);
-  font-weight: 500;
+  font-weight: 600;
+  letter-spacing: -0.025em;
   margin: 0;
 }
 .workspace-folder {
@@ -1377,8 +1375,8 @@ label.check {
   padding: 24px 24px 0;
 }
 .settings-head h1 {
-  font-family: var(--serif);
-  font-weight: 500;
+  font-weight: 600;
+  letter-spacing: -0.025em;
   margin: 0;
 }
 .settings .tabs {
@@ -1549,6 +1547,26 @@ textarea.code {
 }
 
 /* ---------------------------------------------------------- skills */
+.publishing-field label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.publishing-field p {
+  margin: 6px 0 0;
+}
+.approval-summary,
+.skill-card,
+.role-card {
+  overflow-wrap: anywhere;
+}
+.skills-panel .inline-form {
+  margin-bottom: 10px;
+}
+.skills-panel .inline-form select {
+  min-width: 0;
+}
+
 .skill-card {
   background: var(--card);
   border: 1px solid var(--border);
@@ -3810,7 +3828,6 @@ textarea.code-edit {
   overflow-wrap: anywhere;
 }
 .ag-panel-title > b {
-  font-family: var(--serif);
   font-size: 19px;
   font-weight: 500;
 }

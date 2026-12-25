@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { api, live } from "../api";
 import type {
   ChecklistItem,
   SkillReport,
@@ -385,6 +385,13 @@ function EnvLog({ lines }: { lines: string[] }) {
   );
 }
 
+type AvailableSkill = {
+  name: string;
+  description: string;
+  source: SkillReport["source"];
+  revision: string;
+};
+
 export function SkillsPanel({
   wsId,
   version,
@@ -396,9 +403,7 @@ export function SkillsPanel({
   canPromote?: boolean;
 }) {
   const [skills, setSkills] = useState<SkillReport[]>([]);
-  const [available, setAvailable] = useState<
-    { name: string; description: string }[]
-  >([]);
+  const [available, setAvailable] = useState<AvailableSkill[]>([]);
   const [open, setOpen] = useState<string | null>(null);
   const [add, setAdd] = useState("");
   const [err, setErr] = useState<string | null>(null);
@@ -406,24 +411,115 @@ export function SkillsPanel({
     api
       .get<{
         skills: SkillReport[];
-        available: { name: string; description: string }[];
+        available: AvailableSkill[];
       }>(`/workspaces/${wsId}/skills`)
       .then((r) => (setSkills(r.skills), setAvailable(r.available)))
       .catch((e) => setErr(e.message));
   useEffect(() => {
     load();
+    return live.subscribe((m) => {
+      if (m.live === "skills_changed" || m.live === "connected") load();
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wsId, version]);
-  const act = (name: string, action: string) =>
-    api
-      .post(`/workspaces/${wsId}/skills/${name}/${action}`)
-      .then(load, (e) => setErr(e.message));
+  const selected = available.find((s) => s.name === add);
+  const act = async (name: string, action: string) => {
+    const entry = skills.find((r) => r.skill.name === name);
+    const library =
+      entry?.library_revision ??
+      available.find((r) => r.name === name)?.revision ??
+      "";
+    if (action.includes("promote")) {
+      const replace = !!library;
+      if (
+        !(await confirmDialog({
+          title: replace
+            ? `Replace ${name} in the shared library?`
+            : `Share ${name} with everyone?`,
+          message:
+            "Everyone with an account can use this skill. Check the instructions for private data. Existing workspace copies stay unchanged.",
+          ok:
+            action === "evaluate-promote"
+              ? "Evaluate & promote"
+              : replace
+                ? "Replace shared skill"
+                : "Share skill",
+          danger: replace,
+        }))
+      )
+        return;
+    }
+    if (
+      action === "add" &&
+      entry &&
+      !(await confirmDialog({
+        title: `Replace the local copy of ${name}?`,
+        message:
+          "The library version will replace local instructions and tool permissions. KodoKuru keeps the previous version in this workspace’s history.",
+        ok: "Use library version",
+      }))
+    )
+      return;
+    setErr(null);
+    try {
+      await api.post(`/workspaces/${wsId}/skills/${name}/${action}`, {
+        local: entry?.revision ?? "",
+        library,
+      });
+      setAdd("");
+    } catch (e: any) {
+      setErr(e.message);
+    }
+    await load();
+  };
   return (
     <div className="skills-panel">
       <p className="muted small">
-        The agent sees the description of each skill. It loads the instructions
-        only when a task needs them.
+        The agent can find shared skills and load them on demand. Local copies
+        take priority.
       </p>
+      {available.length > 0 && (
+        <>
+          <div className="inline-form">
+            <select
+              aria-label="Add a skill from the library"
+              value={selected?.name ?? ""}
+              onChange={(e) => setAdd(e.target.value)}
+            >
+              <option value="">Add from library…</option>
+              {[true, false].map((shared) => {
+                const group = available.filter(
+                  (a) => (a.source !== "builtin") === shared,
+                );
+                return (
+                  group.length > 0 && (
+                    <optgroup
+                      key={String(shared)}
+                      label={shared ? "Shared skills" : "Built-in skills"}
+                    >
+                      {group.map((a) => (
+                        <option key={a.name} value={a.name}>
+                          {a.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )
+                );
+              })}
+            </select>
+            <button
+              className="btn small"
+              disabled={!selected}
+              onClick={() => selected && act(selected.name, "add")}
+            >
+              Add
+            </button>
+          </div>
+          {selected && (
+            <div className="small muted">{selected.description}</div>
+          )}
+        </>
+      )}
       {err && <div className="error small">{err}</div>}
       {skills.map((r) => (
         <div
@@ -464,6 +560,14 @@ export function SkillsPanel({
               </div>
               <pre className="skill-body">{r.skill.body}</pre>
               <div className="env-actions">
+                {r.flags.includes("differs from library") && (
+                  <button
+                    className="btn small"
+                    onClick={() => act(r.skill.name, "add")}
+                  >
+                    Use library version
+                  </button>
+                )}
                 {canPromote &&
                   (r.flags.includes("only in this workspace") ||
                     r.flags.includes("differs from library")) && (
@@ -492,7 +596,7 @@ export function SkillsPanel({
                     (await confirmDialog({
                       title: `Remove ${r.skill.name} from this workspace?`,
                       message:
-                        "The agent cannot use it in this workspace after this. The skill library keeps its own copy.",
+                        "This removes the local copy. If the library has this skill, the agent can load it again.",
                       ok: "Remove",
                       danger: true,
                     })) && act(r.skill.name, "remove")
@@ -505,25 +609,6 @@ export function SkillsPanel({
           )}
         </div>
       ))}
-      {available.length > 0 && (
-        <div className="inline-form">
-          <select value={add} onChange={(e) => setAdd(e.target.value)}>
-            <option value="">Add a skill from the library…</option>
-            {available.map((a) => (
-              <option key={a.name} value={a.name} title={a.description}>
-                {a.name}
-              </option>
-            ))}
-          </select>
-          <button
-            className="btn small"
-            disabled={!add}
-            onClick={() => act(add, "add").then(() => setAdd(""))}
-          >
-            Add
-          </button>
-        </div>
-      )}
     </div>
   );
 }

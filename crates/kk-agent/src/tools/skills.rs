@@ -11,14 +11,16 @@ use super::{s, str_list, Tool, ToolCtx, GROUPS};
 pub fn tools() -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(UseSkill),
+        Arc::new(SearchSkills),
         Arc::new(SaveSkill),
+        Arc::new(PublishSkill),
         Arc::new(ListEngines),
     ]
 }
 
 /// Skills this agent loaded since its last compaction (their text is still
 /// in its context).
-fn loaded_in_context(ctx: &ToolCtx) -> Result<Vec<String>> {
+fn loaded_in_context(ctx: &ToolCtx, name: &str) -> Result<bool> {
     let events = ctx.ws.store().agent_events(&ctx.agent.id, 0)?;
     let cut = events
         .iter()
@@ -28,14 +30,18 @@ fn loaded_in_context(ctx: &ToolCtx) -> Result<Vec<String>> {
         })
         .max()
         .unwrap_or(0);
-    Ok(events
-        .iter()
-        .filter(|e| e.seq > cut)
-        .filter_map(|e| match &e.kind {
-            EventKind::SkillLoaded { skill } => Some(skill.clone()),
-            _ => None,
-        })
-        .collect())
+    let Some(last) = events.iter().rev().find(|e| {
+        e.seq > cut && matches!(&e.kind, EventKind::SkillLoaded { skill } if skill == name)
+    }) else {
+        return Ok(false);
+    };
+    // User edits and refreshes are workspace-wide events. Never tell the agent
+    // to reuse old instructions after a change. Reload if the gap is large.
+    let changes = ctx.ws.store().events_after(last.seq, 128)?;
+    Ok(changes.len() < 128
+        && !changes
+            .iter()
+            .any(|e| matches!(&e.kind, EventKind::SkillSaved { skill, .. } if skill == name)))
 }
 
 struct UseSkill;
@@ -68,7 +74,7 @@ impl Tool for UseSkill {
                 .collect();
             format!("no skill {name:?}; available: {}", names.join(", "))
         })?;
-        let already = loaded_in_context(ctx)?.contains(&skill.name);
+        let already = loaded_in_context(ctx, &skill.name)?;
         ctx.ws.emit(
             Some(&ctx.agent.id),
             EventKind::SkillLoaded {
@@ -147,11 +153,153 @@ impl Tool for SaveSkill {
         }
         let existed = ctx.ws.skills()?.iter().any(|s| s.name == skill.name);
         ctx.ws.save_skill(&skill, Sender::agent(&ctx.agent.id))?;
+        let share = if PublishSkill.available(ctx).await {
+            " To share reusable instructions with everyone, check for private data first and use publish_skill."
+        } else {
+            ""
+        };
         Ok(format!(
-            "{} skill `{}` ({} tokens). The user can promote it to their library for all workspaces.",
+            "{} skill `{}` ({} tokens). This copy is local.{share}",
             if existed { "Updated" } else { "Saved" },
             skill.name,
             skill.approx_tokens()
+        ))
+    }
+}
+
+struct SearchSkills;
+#[async_trait]
+impl Tool for SearchSkills {
+    fn name(&self) -> &'static str {
+        "search_skills"
+    }
+    fn group(&self) -> &'static str {
+        "core"
+    }
+    fn changes_things(&self) -> bool {
+        false
+    }
+    async fn available(&self, ctx: &ToolCtx) -> bool {
+        ctx.ws.eval_mode.is_none() && !ctx.ws.monitors()
+    }
+    fn description(&self) -> String {
+        "Find reusable skills shared by this installation. Returns descriptions only. Use a short keyword or omit the query to browse, then use_skill by name. Local copies take priority.".into()
+    }
+    fn parameters(&self) -> Value {
+        json!({"type":"object","properties":{"query":{"type":"string"},"offset":{"type":"integer","minimum":0}},"additionalProperties":false})
+    }
+    async fn run(&self, ctx: &ToolCtx, args: Value) -> Result<String> {
+        let query = args["query"].as_str().unwrap_or("").trim().to_lowercase();
+        let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+        let local = ctx.ws.skills()?;
+        let matches = ctx.ws.shared_skills()?;
+        let mut results = matches
+            .iter()
+            .filter(|s| {
+                s.name.to_lowercase().contains(&query)
+                    || s.description.to_lowercase().contains(&query)
+            })
+            .skip(offset);
+        let page: Vec<_> = results
+            .by_ref()
+            .take(6)
+            .map(|s| {
+                let copy = local.iter().find(|l| l.name == s.name);
+                json!({"name":s.name, "description":s.description,"tools":s.tools,
+                "copy": match copy {
+                    Some(l) if l != s => "local differs",
+                    Some(_) => "current",
+                    None => "available",
+                }})
+            })
+            .collect();
+        Ok(
+            json!({"skills":page, "next_offset":results.next().map(|_| offset + page.len())})
+                .to_string(),
+        )
+    }
+}
+
+struct PublishSkill;
+#[async_trait]
+impl Tool for PublishSkill {
+    fn name(&self) -> &'static str {
+        "publish_skill"
+    }
+    fn group(&self) -> &'static str {
+        "skills"
+    }
+    fn description(&self) -> String {
+        "Share a saved, reusable workspace skill with every user. Use only the exact local name. Never share private or project-specific content. Replacements and skills that unlock tools require admin review.".into()
+    }
+    fn parameters(&self) -> Value {
+        json!({"type":"object","required":["name"],"properties":{"name":{"type":"string"}},"additionalProperties":false})
+    }
+    async fn available(&self, ctx: &ToolCtx) -> bool {
+        ctx.agent.is_main()
+            && !ctx.read_only
+            && ctx.ws.skill_publishing() != SkillPublishing::Disabled
+    }
+    async fn run(&self, ctx: &ToolCtx, args: Value) -> Result<String> {
+        use anyhow::ensure;
+        let w = &ctx.ws;
+        let name = s(&args, "name")?.trim();
+        ensure!(
+            self.available(ctx).await && w.armed_here(),
+            "Sharing is disabled."
+        );
+        // Do not use find_skill here. It would silently import from the library.
+        let skill = w
+            .dir()
+            .skill(name)?
+            .context("Save the skill in this workspace first.")?;
+        let previous = w.rt.home.skill(name)?;
+        if previous.as_ref() == Some(&skill) {
+            return Ok(format!("The library already has this version of {name}."));
+        }
+        let review = w.skill_publishing() != SkillPublishing::Auto
+            || previous.is_some()
+            || !skill.tools.is_empty();
+        if review {
+            w.rt.check_library_skill(&skill).await?;
+            let summary = if previous.is_some() {
+                format!("Replace the shared skill {name}? Existing workspaces keep their copies.")
+            } else {
+                format!("Share {name} with everyone who uses this KodoKuru installation?")
+            };
+            let call = ToolCall {
+                id: ctx.call_id.clone(),
+                name: self.name().into(),
+                arguments: json!({"name": name, "preview": skill.to_markdown()}).to_string(),
+            };
+            let a = w
+                .request_approval(&ctx.agent.id, &call, summary, false, &ctx.cancel)
+                .await?;
+            if !a.approved {
+                bail!("Sharing declined. Keep the local copy. Do not request this change again without user direction.");
+            }
+        }
+
+        // Recheck trust, permissions, and both copies after any wait. Write
+        // exactly the reviewed snapshot. Never hold a lock while asking.
+        w.rt.check_library_skill(&skill).await?;
+        let _guard = w.rt.skill_guard.lock().await;
+        ensure!(
+            !ctx.cancel.is_cancelled() && w.armed_here() && w.restriction(&ctx.agent)?.is_none(),
+            "Sharing stopped. Check this workspace's current permissions."
+        );
+        let policy = w.skill_publishing();
+        ensure!(
+            policy != SkillPublishing::Disabled && (review || policy == SkillPublishing::Auto),
+            "Publishing permissions changed. Check them before sharing."
+        );
+        ensure!(
+            w.dir().skill(name)?.as_ref() == Some(&skill),
+            "The local skill changed. Review the new version before sharing."
+        );
+        w.rt.write_library_skill(&skill, previous.as_ref())?;
+        Ok(format!(
+            "Shared {name}. Other workspaces can load it by name. Existing copies are unchanged."
         ))
     }
 }

@@ -408,11 +408,14 @@ pub async fn set_owner(
     if st.rt.user(&r.owner).is_none() {
         return Err(err(StatusCode::BAD_REQUEST, "no such user"));
     }
+    let _guard = st.rt.skill_guard.lock().await;
     // Stop work first: the new owner's rules (engines, VM-only) apply to
     // the next run.
     w.update_manifest(|m| {
         if m.owner != r.owner {
             m.usage_guard = None;
+            m.skill_publishing_on.clear();
+            m.settings.skill_publishing = SkillPublishing::Disabled;
         }
         m.owner = r.owner.clone();
     })?;
@@ -804,10 +807,22 @@ pub async fn list_skills(State(st): State<AppState>, _a: Authed) -> R {
 
 #[derive(Deserialize)]
 pub struct SkillReq {
+    #[serde(default)]
+    expected: Option<String>,
     description: String,
     body: String,
     #[serde(default)]
     tools: Vec<String>,
+}
+
+fn check_skill_revision(expected: Option<&str>, skill: Option<&Skill>) -> Result<(), ApiError> {
+    if expected.is_some_and(|v| v != skill.map(kk_agent::skills::revision).unwrap_or_default()) {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "The skill changed. Open it again and review the latest version.",
+        ));
+    }
+    Ok(())
 }
 
 pub async fn put_skill(
@@ -822,12 +837,21 @@ pub async fn put_skill(
         tools: r.tools,
         body: r.body,
     };
-    st.rt.home.save_skill(&skill)?;
+    let current = st.rt.home.skill(&skill.name)?;
+    check_skill_revision(r.expected.as_deref(), current.as_ref())?;
+    st.rt.check_library_skill(&skill).await?;
+    let _guard = st.rt.skill_guard.lock().await;
+    st.rt.write_library_skill(&skill, current.as_ref())?;
     Ok(Json(json!({"skill": skill})))
 }
 
 pub async fn delete_skill(State(st): State<AppState>, _a: Admin, Path(name): Path<String>) -> R {
-    Ok(Json(json!({"deleted": st.rt.home.delete_skill(&name)?})))
+    let _guard = st.rt.skill_guard.lock().await;
+    let deleted = st.rt.home.delete_skill(&name)?;
+    if deleted {
+        st.rt.publish(None, kk_agent::Live::SkillsChanged);
+    }
+    Ok(Json(json!({"deleted": deleted})))
 }
 
 pub async fn workspace_skills(State(st): State<AppState>, a: Authed, Path(id): Path<String>) -> R {
@@ -839,9 +863,15 @@ pub async fn workspace_skills(State(st): State<AppState>, a: Authed, Path(id): P
         .skills()?
         .into_iter()
         .filter(|(s, _)| !report.iter().any(|r| r.skill.name == s.name))
-        .map(|(s, _)| json!({"name": s.name, "description": s.description}))
+        .map(|(s, src)| json!({"name": s.name, "description": s.description, "source": src, "revision": kk_agent::skills::revision(&s)}))
         .collect();
     Ok(Json(json!({"skills": report, "available": library})))
+}
+
+#[derive(Default, Deserialize)]
+pub struct SkillVersions {
+    local: Option<String>,
+    library: Option<String>,
 }
 
 /// add: copy from the library into the workspace · remove · promote: copy
@@ -850,8 +880,10 @@ pub async fn workspace_skill_action(
     State(st): State<AppState>,
     a: Authed,
     Path((id, name, action)): Path<(String, String, String)>,
+    versions: Option<Json<SkillVersions>>,
 ) -> R {
     let w = ws(&st, &a, &id).await?;
+    let versions = versions.map(|v| v.0).unwrap_or_default();
     // The skill library is shared by everyone.
     if action.contains("promote") && !a.user.is_admin() {
         return Err(err(
@@ -859,33 +891,34 @@ pub async fn workspace_skill_action(
             "only admins can add skills to the shared library",
         ));
     }
+    let local = w.dir().skill(&name)?;
+    let current = st.rt.home.skill(&name)?;
+    check_skill_revision(versions.local.as_deref(), local.as_ref())?;
+    check_skill_revision(versions.library.as_deref(), current.as_ref())?;
     match action.as_str() {
         "add" => {
-            let s = st
-                .rt
-                .home
-                .skill(&name)?
+            let s = current
                 .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such skill in the library"))?;
+            if local.is_some() && versions.local.is_none() {
+                return Err(err(
+                    StatusCode::CONFLICT,
+                    "Review your local copy before replacing it.",
+                ));
+            }
             w.save_skill(&s, Sender::User)?;
         }
         "remove" => {
             w.delete_skill(&name)?;
         }
-        "promote" => {
-            let s = w
-                .dir()
-                .skill(&name)?
+        "promote" | "evaluate-promote" => {
+            let s = local
                 .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such skill in this workspace"))?;
-            st.rt.home.save_skill(&s)?;
-        }
-        // Measure first: run the skill's evals with the library version
-        // (baseline) and this workspace's version (candidate); promote only
-        // if the candidate does at least as well.
-        "evaluate-promote" => {
-            let s = w
-                .dir()
-                .skill(&name)?
-                .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such skill in this workspace"))?;
+            st.rt.check_library_skill(&s).await?;
+            if action == "promote" {
+                let _guard = st.rt.skill_guard.lock().await;
+                st.rt.write_library_skill(&s, current.as_ref())?;
+                return Ok(Json(json!({"ok":true})));
+            }
             if st.rt.is_locked().await {
                 return Err(err(StatusCode::CONFLICT, "KodoKuru is locked"));
             }
@@ -933,7 +966,11 @@ pub async fn workspace_skill_action(
                                 .unwrap_or_else(|| "n/a".into())
                         };
                         match (b, c) {
-                            (Some(b), Some(c)) if c >= b => match rt.home.save_skill(&s) {
+                            (Some(b), Some(c)) if c >= b => match async {
+                                rt.check_library_skill(&s).await?;
+                                let _guard = rt.skill_guard.lock().await;
+                                rt.write_library_skill(&s, current.as_ref())
+                            }.await {
                                 Ok(()) => (format!("Promoted skill `{}` to the library: candidate {} vs baseline {} on its evals (reports {} / {}).", s.name, pct(Some(c)), pct(Some(b)), cand.id, base.id), "info"),
                                 Err(e) => (format!("Evaluation passed but promoting `{}` failed: {e:#}", s.name), "error"),
                             },
@@ -1345,6 +1382,8 @@ pub async fn list_workspaces(State(st): State<AppState>, a: Authed) -> R {
             "template": w.manifest().template,
             "standing": w.manifest().standing,
             "agent_engine": w.is_standing().then(|| w.settings().default_engine),
+            "skill_publishing": w.skill_publishing(),
+            "skill_policy": w.settings().skill_policy,
             "created_at": w.created_at(),
             "agents": agents.len(),
             "running": running,
@@ -1508,8 +1547,11 @@ pub async fn get_workspace(State(st): State<AppState>, a: Authed, Path(id): Path
         .into_iter()
         .map(|(r, s)| json!({"recipe": r, "status": s}))
         .collect();
+    let mut manifest = w.manifest();
+    manifest.settings.skill_publishing = w.skill_publishing();
+    manifest.skill_publishing_on.clear();
     Ok(Json(json!({
-        "manifest": w.manifest(),
+        "manifest": manifest,
         // A member's workspace: only shared engines, commands only in VMs.
         "confined": w.owned_by_member(),
         "root": w.root(),
@@ -1565,7 +1607,21 @@ pub async fn put_settings(
             "Change the model in Agent settings. Agents run commands only in VMs.",
         ));
     }
-    w.update_manifest(|m| m.settings = s)?;
+    let _guard = st.rt.skill_guard.lock().await;
+    let mut s = s;
+    if !a.user.is_admin() || w.owned_by_member() || w.monitors() {
+        if s.skill_publishing == SkillPublishing::Auto {
+            return Err(err(
+                StatusCode::FORBIDDEN,
+                "This workspace cannot publish skills automatically.",
+            ));
+        }
+        s.skill_publishing = SkillPublishing::Disabled;
+    }
+    w.update_manifest(|m| {
+        m.set_skill_publishing(s.skill_publishing, &st.rt.home.machine.machine_id);
+        m.settings = s;
+    })?;
     Ok(Json(json!({"settings": w.settings()})))
 }
 
@@ -1638,6 +1694,16 @@ pub async fn resolve_approval(
     Json(r): Json<ApprovalReq>,
 ) -> R {
     let w = ws(&st, &a, &id).await?;
+    if !a.user.is_admin()
+        && w.pending_approvals()
+            .iter()
+            .any(|p| p["approval_id"] == apid && p["tool"] == "publish_skill")
+    {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Only an admin can review a shared skill.",
+        ));
+    }
     w.resolve_approval(&apid, r.approved, &r.note, r.arguments)?;
     Ok(Json(json!({"ok": true})))
 }
@@ -1980,9 +2046,12 @@ pub async fn rewind_message(
 }
 
 pub async fn skill_history(State(st): State<AppState>, _a: Admin, Path(name): Path<String>) -> R {
+    if !valid_ident(&name) || name.contains('.') {
+        return Err(err(StatusCode::BAD_REQUEST, "Invalid skill name."));
+    }
     let h = kk_home::skill_history(&st.rt.home.skills_dir(), &name);
     Ok(Json(
-        json!({"versions": h.into_iter().map(|(v, t)| json!({"version": v, "text": t})).collect::<Vec<_>>()}),
+        json!({"versions": h.into_iter().map(|(v, t)| json!({"version": v, "text": t, "skill": Skill::parse(&t).ok()})).collect::<Vec<_>>()}),
     ))
 }
 
