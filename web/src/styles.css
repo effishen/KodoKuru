@@ -1641,6 +1641,18 @@ pre.skill-body {
 .eval-activity {
   margin: 2px 0 8px;
 }
+.eval-reply {
+  background: var(--code-bg);
+  border-radius: 6px;
+  margin: 4px 0;
+  padding: 8px 10px;
+  max-height: 18rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  font-family: var(--mono);
+}
 .eval-plan {
   line-height: 1.6;
   margin: 12px 0;

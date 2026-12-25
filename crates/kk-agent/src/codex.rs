@@ -167,6 +167,7 @@ pub fn codex_args(
     session: Option<&str>,
     token: &str,
     instructions: &str,
+    direct_tools: bool,
 ) -> Vec<String> {
     let mut a: Vec<String> = [
         "exec",
@@ -185,6 +186,12 @@ pub fn codex_args(
     // No shell: commands go through KodoKuru, in the workspace's VMs.
     c("features.shell_tool=false".into());
     c("features.unified_exec=false".into());
+    // A one-file install cannot start Code Mode. In code-mode-only
+    // sessions even read_file would fail before reaching our MCP server.
+    if direct_tools {
+        c("features.code_mode=false".into());
+        c("features.code_mode_only=false".into());
+    }
     c("check_for_update_on_startup=false".into());
     c("cli_auth_credentials_store=\"file\"".into());
     c("model_reasoning_summary=\"auto\"".into());
@@ -292,6 +299,7 @@ pub struct Stream {
     pub errors: Vec<String>,
     pub used_tools: bool,
     pub started_output: bool,
+    final_reply_only: bool,
     pending: Pending,
     /// Tool items already recorded as calls.
     called: HashMap<String, String>,
@@ -319,6 +327,14 @@ fn mcp_result_text(item: &Value) -> String {
 }
 
 impl Stream {
+    /// Evals grade a single answer. Normal chats keep all progress messages.
+    pub fn for_eval() -> Self {
+        Self {
+            final_reply_only: true,
+            ..Self::default()
+        }
+    }
+
     fn flush_with(&mut self, out: &mut Vec<Out>, calls: Vec<ToolCall>, usage: Option<Usage>) {
         let p = std::mem::take(&mut self.pending);
         if p.content.is_empty() && p.reasoning.is_empty() && calls.is_empty() && usage.is_none() {
@@ -421,6 +437,15 @@ impl Stream {
                 let id = item["id"].as_str().unwrap_or("").to_string();
                 match item["type"].as_str().unwrap_or("") {
                     "agent_message" => {
+                        if self.final_reply_only {
+                            if item["phase"] == "commentary" {
+                                return out;
+                            }
+                            // Older CLIs omit the phase. Each completed item is a
+                            // whole message, not a delta. Match the final answer
+                            // used by end(), without splitting the text itself.
+                            self.pending.content.clear();
+                        }
                         let t = item["text"].as_str().unwrap_or("").to_string();
                         self.last_message = Some(t.clone());
                         self.pending.content.push(t);
@@ -646,7 +671,7 @@ fn instructions(
     only: Option<&[&str]>,
 ) -> String {
     let settings = ws.settings();
-    let commands = crate::prompt::program_eval_context(ws, agent).map(|rules| format!("Use KodoKuru MCP tools to read and edit files. Your own patch tool cannot write. {rules}")).unwrap_or_else(|| "Your tools are KodoKuru's (the `kodokuru` MCP server). You have no local shell and the files are read-only to your own patch tool: read files with `read_file`, `list_files` and `search_text`, change them with `write_file` and `edit_file`, and run commands with `run_command` (they run inside this workspace's VMs). If the work needs a VM that doesn't exist yet, propose one with `propose_environments`. Some actions require user approval.".into());
+    let commands = crate::prompt::program_eval_context(ws, agent).map(|rules| format!("Use KodoKuru's MCP tool `read_file` to inspect the requested files before you answer. Use `write_file` or `edit_file` when the task requires changes. Your own patch tool cannot write. {rules}")).unwrap_or_else(|| "Your tools are KodoKuru's (the `kodokuru` MCP server). You have no local shell and the files are read-only to your own patch tool: read files with `read_file`, `list_files` and `search_text`, change them with `write_file` and `edit_file`, and run commands with `run_command` (they run inside this workspace's VMs). If the work needs a VM that doesn't exist yet, propose one with `propose_environments`. Some actions require user approval.".into());
     let mut s = format!(
         "## KodoKuru\n\
          You are {} in KodoKuru, a self-hosted system of isolated project workspaces; this is workspace \"{}\".\n\
@@ -846,6 +871,8 @@ async fn invoke(
         session.as_deref(),
         &registration.token,
         &instructions(ws, agent, helper_engine.as_ref(), agent.read_only, only),
+        crate::codex_setup::is_managed(&rt.home.root, &program.path)
+            && !crate::codex_setup::has_code_mode_host(&program.path),
     );
 
     let mut cmd = tokio::process::Command::new("bwrap");
@@ -888,7 +915,11 @@ async fn invoke(
     });
     let mut lines =
         BufReader::new(child.stdout.take().context("stdout").map_err(Abort::Fail)?).lines();
-    let mut stream = Stream::default();
+    let mut stream = if ws.eval_mode.is_some() {
+        Stream::for_eval()
+    } else {
+        Stream::default()
+    };
     let wid = ws.id().to_string();
     ws.set_run_state(&agent.id, RunState::Running);
     rt.publish(
@@ -1379,7 +1410,13 @@ mod tests {
     #[test]
     fn command_line() {
         let e: EngineConfig = toml::from_str("id = \"gpt\"\nbackend = \"codex\"\nmodel = \"gpt-5-codex\"\nreasoning_effort = \"high\"").unwrap();
-        let a = codex_args(&e, Some("T1"), "tok\"en", "Be \"careful\".\nLine two.");
+        let a = codex_args(
+            &e,
+            Some("T1"),
+            "tok\"en",
+            "Be \"careful\".\nLine two.",
+            true,
+        );
         let s = a.join(" ");
         assert!(s.starts_with("exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -C /workspace"));
         assert!(a.contains(&"features.shell_tool=false".to_string()));
@@ -1406,7 +1443,7 @@ mod tests {
         assert_eq!(tail, vec!["-", "T1", "resume"]);
         let i = a.iter().position(|x| x == "-m").unwrap();
         assert!(i < a.len() - 3);
-        let fresh = codex_args(&e, None, "t", "x");
+        let fresh = codex_args(&e, None, "t", "x", false);
         assert_eq!(fresh.last().map(String::as_str), Some("-"));
         assert!(!fresh.contains(&"resume".to_string()));
     }

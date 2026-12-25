@@ -110,6 +110,7 @@ pub fn router(state: AppState) -> Router {
         .route("/evals/run", post(run_evals))
         .route("/evals/cancel", post(cancel_evals))
         .route("/evals/reports/{id}/actions", get(eval_actions))
+        .route("/evals/reports/{id}/{case}/{run}/reply", get(eval_reply))
         .route(
             "/evals/{id}",
             get(get_eval).put(put_eval).delete(delete_eval),

@@ -705,6 +705,9 @@ pub async fn codex_status(State(st): State<AppState>, _a: Admin) -> R {
     let root = &st.rt.home.root;
     let engine = st.rt.codex_engine().await;
     let program = kk_agent::codex::program(&engine, root).ok();
+    let managed = program
+        .as_ref()
+        .is_some_and(|p| kk_agent::codex_setup::is_managed(root, &p.path));
     let auth = match &program {
         Some(_) => kk_agent::codex::auth_status(root, &engine, false)
             .await
@@ -714,7 +717,8 @@ pub async fn codex_status(State(st): State<AppState>, _a: Admin) -> R {
     Ok(Json(json!({
         "installed": program.as_ref().map(|p| json!({
             "path": p.path.display().to_string(),
-            "managed": kk_agent::codex_setup::managed_program(root).is_some_and(|m| m.canonicalize().ok().as_ref() == Some(&p.path)),
+            "managed": managed,
+            "direct_tools": managed && !kk_agent::codex_setup::has_code_mode_host(&p.path),
             "version": auth["version"],
         })),
         "bubblewrap": std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("bwrap").is_file())),
@@ -1040,6 +1044,109 @@ pub async fn list_evals(State(st): State<AppState>, _a: Admin) -> R {
     ))
 }
 
+/// Resolve a run under the current home, even after a move. Never open the
+/// absolute path from a report. A long case name can have a numbered suffix.
+fn eval_db(
+    root: &std::path::Path,
+    case: &str,
+    run: &eval::RunResult,
+) -> anyhow::Result<rusqlite::Connection> {
+    use rusqlite::{Connection, OpenFlags};
+    let folder = std::path::Path::new(&run.workspace)
+        .file_name()
+        .and_then(|f| f.to_str())
+        .ok_or_else(|| anyhow::anyhow!("Missing run folder."))?;
+    let base = slugify(&format!("{case}-{}", run.run));
+    anyhow::ensure!(
+        valid_ident(case)
+            && (folder == base
+                || folder
+                    .strip_prefix(&base)
+                    .and_then(|s| s.strip_prefix('-'))
+                    .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))),
+        "Invalid run folder."
+    );
+    let path = root.join(case).join(folder).join("kodokuru.db");
+    Ok(Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?)
+}
+
+/// Read only the selected main answer. Keep replies out of the report list,
+/// progress broadcasts and logs. Older reports used the last eligible event.
+pub async fn eval_reply(
+    State(st): State<AppState>,
+    _a: Admin,
+    Path((id, case, number)): Path<(String, String, u32)>,
+) -> R<Response> {
+    use rusqlite::OptionalExtension;
+    if !valid_ident(&id) || !valid_ident(&case) || number == 0 {
+        return Err(err(StatusCode::BAD_REQUEST, "Invalid eval run."));
+    }
+    let path = kk_agent::evals::results_path(&st.rt, &id);
+    let root = st.rt.home.evals_dir().join("runs").join(&id);
+    let unavailable = || {
+        err(
+            StatusCode::NOT_FOUND,
+            "The saved reply is unavailable for this run.",
+        )
+    };
+    let (reply, code_mode_blocked) = tokio::task::spawn_blocking(move || -> anyhow::Result<(Option<String>, bool)> {
+        let report: eval::EvalReport = serde_json::from_slice(&std::fs::read(path)?)?;
+        anyhow::ensure!(report.id == id, "Report ID mismatch.");
+        let run = report.cases.iter().find(|c| c.id == case)
+            .and_then(|c| c.runs.iter().find(|r| r.run == number && r.skipped.is_none()))
+            .ok_or_else(|| anyhow::anyhow!("No such run."))?;
+        let db = eval_db(&root, &case, run)?;
+        // Return a specific signal for earlier runs, never raw notices,
+        // install paths, reasoning, or tool output.
+        let blocked = db.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM events e JOIN agents a ON e.agent_id = a.id
+                WHERE e.type = 'notice' AND json_extract(a.data, '$.kind') = 'main'
+                AND json_extract(e.data, '$.text') LIKE 'Codex: Code Mode is unavailable%fail closed%'
+            )", [], |row| row.get::<_, bool>(0),
+        )?;
+        if run.reply_seq == Some(0) {
+            return Ok((None, blocked));
+        }
+        let reply = db.query_row(
+            "SELECT json_extract(e.data, '$.content')
+             FROM events e JOIN agents a ON e.agent_id = a.id
+             WHERE (?1 IS NULL OR e.seq = ?1) AND e.type = 'assistant'
+               AND json_extract(a.data, '$.kind') = 'main'
+               AND coalesce(json_array_length(e.data, '$.tool_calls'), 0) = 0
+               AND json_extract(e.data, '$.cut_off') IS NULL
+             ORDER BY e.seq DESC LIMIT 1",
+            [run.reply_seq],
+            |row| row.get::<_, String>(0),
+        ).optional()?;
+        anyhow::ensure!(reply.is_some() || run.reply_seq.is_none(), "Missing reply event.");
+        Ok((reply, blocked))
+    })
+    .await
+    .map_err(|_| unavailable())?
+    .map_err(|_| unavailable())?;
+    if let Some(text) = &reply {
+        if st.rt.contains_credential(text).await.unwrap_or(true) {
+            return Err(err(
+                StatusCode::FORBIDDEN,
+                "Reply hidden. It may contain a password or key.",
+            ));
+        }
+    }
+    let mut body = json!({"reply": reply});
+    if code_mode_blocked {
+        body["code_mode_blocked"] = json!(true);
+    }
+    let mut response = Json(body).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    Ok(response)
+}
+
 /// Older reports have only a tool-call total. Inspect their saved events
 /// on demand, without opening a workspace or trusting an absolute path.
 pub async fn eval_actions(State(st): State<AppState>, _a: Admin, Path(id): Path<String>) -> R {
@@ -1060,12 +1167,7 @@ pub async fn eval_actions(State(st): State<AppState>, _a: Admin, Path(id): Path<
                 if run.workspace.is_empty() || run.actions.is_some() {
                     continue;
                 }
-                let folder = slugify(&format!("{}-{}", case.id, run.run));
-                if !std::path::Path::new(&run.workspace).ends_with(&folder) {
-                    continue;
-                }
-                let db = root.join(&case.id).join(folder).join("kodokuru.db");
-                if let Ok(actions) = saved_actions(&db) {
+                if let Ok(actions) = eval_db(&root, &case.id, &run).and_then(saved_actions) {
                     results.push(json!({"id": case.id, "run": run.run, "actions": actions}));
                 }
             }
@@ -1077,12 +1179,7 @@ pub async fn eval_actions(State(st): State<AppState>, _a: Admin, Path(id): Path<
     Ok(Json(json!(actions)))
 }
 
-fn saved_actions(path: &std::path::Path) -> anyhow::Result<eval::EvalActions> {
-    use rusqlite::{Connection, OpenFlags};
-    let db = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )?;
+fn saved_actions(db: rusqlite::Connection) -> anyhow::Result<eval::EvalActions> {
     let mut stmt = db.prepare(
         "SELECT json_extract(data, '$.name'), json_extract(data, '$.is_error'),
                 substr(json_extract(data, '$.output'), 1, 256)

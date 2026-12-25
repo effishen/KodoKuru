@@ -172,6 +172,8 @@ Use `--home DIR` or set `KODOKURU_HOME` to choose a different data home. The com
 
 ## Engine usage
 
+If a KodoKuru installation of Codex lacks the Code Mode helper, it uses KodoKuru’s tools directly. You can see this in **Settings → Engines**. Your sign-in, workspace permissions and VM rules stay the same. KodoKuru leaves custom Codex installations alone.
+
 Select **Engine usage** at the bottom of the sidebar. On a phone, open the menu first.
 
 - **ChatGPT allowance** is visible to administrators. Sign in with ChatGPT in **Settings → Engines**. The sidebar shows the lowest percentage left in the main Codex limits. It warns you below 20%. Open the panel for reset times, model limits and credits when Codex reports them. Other apps can use the same allowance. Select **Refresh** to check again.
@@ -236,6 +238,8 @@ Select a group or use the individual boxes. **Clear** deselects everything. **Al
 - **Passed** means every required check passed. **Failed** means at least one result failed a check.
 - **Skipped** means a prerequisite was unavailable. **Error** means the task or its setup failed to complete. **Ungraded** means a check could not return a verdict and no other check failed. These runs and cancelled runs do not count toward the pass rate. An incomplete comparison cannot promote a skill.
 - Expand **Tool activity** to see individual attempts. An agent can recover from a tool error and pass. An earlier report keeps its original checks. Opening a report makes no model calls.
+- Expand **View graded reply** to see the answer that the reply check or judge used. **View task reply** shows the answer when only the work was checked. Select **Show as a JSON string** to see extra spaces and line breaks. KodoKuru reads the text from the saved run only when you expand it. It hides replies that appear to contain credentials. If Codex reported that Code Mode blocked tools during a run, the panel shows a warning.
+- New Codex runs check only the final message. A separate progress update does not count as part of the answer. Extra text in the final message still counts. Earlier scores stay the same. Run the case again to get a new score.
 - Task tokens exclude separate judge requests. A Codex or Claude Code call can include several model requests.
 
 ### Edit a case
