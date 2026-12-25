@@ -63,6 +63,8 @@ pub enum Live {
         locked: bool,
     },
     WorkspacesChanged,
+    /// No names or contents, just a request to refresh the shared library.
+    SkillsChanged,
     /// VM check progress (`line`) or its outcome (`result`).
     VmCheck {
         running: bool,

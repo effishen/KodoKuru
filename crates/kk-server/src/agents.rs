@@ -14,7 +14,7 @@ use axum::{
     Json, Router,
 };
 use kk_agent::{Live, Runtime, Workspace};
-use kk_core::{AgentPlan, Duty, EngineKind, StandingAgent};
+use kk_core::{AgentPlan, Duty, EngineKind, Policy, SkillPublishing, StandingAgent};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
@@ -38,12 +38,21 @@ struct Input {
     name: String,
     engine: String,
     plan: AgentPlan,
+    #[serde(default)]
+    skill_publishing: Option<SkillPublishing>,
+    #[serde(default)]
+    skill_policy: Option<Policy>,
 }
 
 async fn validate(rt: &Arc<Runtime>, p: &Input, old: Option<&AgentPlan>) -> Result<()> {
     ensure!(
         !p.name.trim().is_empty() && p.name.len() <= 120 && !p.name.chars().any(char::is_control),
         "Choose a short agent name"
+    );
+    ensure!(
+        p.plan.duty != Duty::Monitoring
+            || (p.skill_publishing.is_none() && p.skill_policy.is_none()),
+        "Monitoring agents cannot save or publish skills."
     );
     let engine = rt
         .engine(&p.engine)
@@ -70,7 +79,16 @@ async fn create(State(st): State<AppState>, _: Admin, Json(p): Json<Input>) -> R
         plan: p.plan,
         last_alert: 0,
     };
-    let w = st.rt.new_agent(p.name.trim(), &p.engine, standing).await?;
+    let w = st
+        .rt
+        .new_agent(
+            p.name.trim(),
+            &p.engine,
+            standing,
+            p.skill_policy.unwrap_or(Policy::Ask),
+            p.skill_publishing.unwrap_or_default(),
+        )
+        .await?;
     Ok(Json(json!({"id":w.id()})))
 }
 async fn get_agent(
@@ -115,7 +133,14 @@ async fn edit(
     } else {
         existing.next_run
     };
+    let _skills = st.rt.skill_guard.lock().await;
     w.update_manifest(|m| {
+        if let Some(policy) = p.skill_publishing {
+            m.set_skill_publishing(policy, &st.rt.home.machine.machine_id);
+        }
+        if let Some(policy) = p.skill_policy {
+            m.settings.skill_policy = policy;
+        }
         m.name = p.name.trim().to_owned();
         m.settings.allowed_engines = vec![p.engine.clone()];
         m.settings.default_engine = p.engine;

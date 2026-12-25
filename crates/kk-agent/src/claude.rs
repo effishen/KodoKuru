@@ -692,6 +692,7 @@ fn system_append(
     agent: &AgentInfo,
     helper_engine: Option<&EngineConfig>,
     read_only: bool,
+    only: Option<&[&str]>,
 ) -> String {
     let settings = ws.settings();
     let commands = crate::prompt::program_eval_context(ws, agent).unwrap_or_else(|| "You have no local shell. Run commands with KodoKuru's `run_command` tool: they run inside this workspace's VMs. If the work needs a VM that doesn't exist yet, propose one with `propose_environments`. Some actions require user approval.".into());
@@ -719,6 +720,7 @@ fn system_append(
     if read_only {
         s.push_str("- You are read-only here: KodoKuru does not let you change files, and your commands run read-only.\n");
     }
+    crate::prompt::append_shared_skills(&mut s, ws, agent, only);
     s.push_str(&crate::prompt::setting_rules(&settings));
     if !settings.prompt_extra.trim().is_empty() {
         s.push_str(&format!(
@@ -971,7 +973,7 @@ async fn invoke(
         engine,
         read_only,
         &session_arg,
-        &system_append(ws, agent, helper_engine.as_ref(), read_only),
+        &system_append(ws, agent, helper_engine.as_ref(), read_only, only),
         &registration.token,
     );
 
@@ -1421,7 +1423,7 @@ pub async fn inspect(
         "session_upto": upto,
         "helper_engine": helper_engine.map(|e| e.id),
         "restriction": ws.restriction(agent)?,
-        "system_prompt": system_append(ws, agent, None, agent.read_only),
+        "system_prompt": system_append(ws, agent, None, agent.read_only, None),
         "context_block": context_block(ws, agent),
         "claude_tools": TOOLS.split(',').collect::<Vec<_>>(),
         "sandbox": [

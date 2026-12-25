@@ -1,7 +1,8 @@
+import interLicense from "@fontsource-variable/inter/LICENSE?raw";
 import { effortLabel, effortLevels } from "./ModelPicker";
 import { useEffect, useState } from "react";
 import { api, live } from "../api";
-import { MonitoringSettings } from "./Agents";
+import { MonitoringSettings, SkillPublishingField } from "./Agents";
 import { VmCheck } from "./VmCheck";
 import { Close, Download } from "./Icons";
 import { confirmDialog } from "./Dialog";
@@ -411,6 +412,7 @@ function Skills() {
   const [groups, setGroups] = useState<[string, string][]>([]);
   const [edit, setEdit] = useState<Skill | null>(null);
   const [isNew, setIsNew] = useState(false);
+  const [expected, setExpected] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const load = () =>
     api
@@ -418,11 +420,15 @@ function Skills() {
       .then((r) => (setSkills(r.skills), setGroups(r.groups)));
   useEffect(() => {
     load();
+    return live.subscribe((m) => {
+      if (m.live === "skills_changed" || m.live === "connected") load();
+    });
   }, []);
   const save = async () => {
     if (!edit) return;
     try {
       await api.put(`/skills/${encodeURIComponent(edit.name)}`, {
+        expected,
         description: edit.description,
         body: edit.body,
         tools: edit.tools,
@@ -498,7 +504,7 @@ function Skills() {
         {!isNew && (
           <SkillHistory
             name={edit.name}
-            onRestore={(body) => set("body", body)}
+            onRestore={(version) => setEdit({ ...version, name: edit.name })}
           />
         )}
         {err && <div className="error">{err}</div>}
@@ -516,18 +522,17 @@ function Skills() {
   return (
     <div>
       <p className="muted">
-        A skill is a procedure for one kind of work. The agent loads it only
-        when the task needs it. KodoKuru has built-in skills. When you save a
-        built-in skill, your version replaces it. A new workspace gets the
-        skills of its template. The labels on each skill help to keep the
-        library small and clear: remove skills that are not used, make large
-        skills shorter, merge skills that overlap, and add evals to measure
-        changes.
+        Everyone can use this library. Workspaces and General Agents can find
+        shared skills and load them when needed. Each keeps its own copy. Edits
+        here apply to future copies. Keep private information out of shared
+        instructions.
       </p>
       <button
         className="btn"
         onClick={() => {
           setIsNew(true);
+          setErr(null);
+          setExpected("");
           setEdit({ name: "", description: "Use when ", tools: [], body: "" });
         }}
       >
@@ -540,6 +545,8 @@ function Skills() {
             className="role-card"
             onClick={() => {
               setIsNew(false);
+              setErr(null);
+              setExpected(r.revision);
               setEdit({ ...r.skill });
             }}
           >
@@ -2000,6 +2007,12 @@ function WorkspaceSettingsView({
                 "Save new skills",
                 "The agent can write new skills (instructions for a type of work). Ask me: you approve each new or changed skill.",
               )}
+              {isAdmin && !confined && (
+                <SkillPublishingField
+                  value={s.skill_publishing}
+                  onChange={(v) => set("skill_publishing", v)}
+                />
+              )}
               {policy(
                 "paid_engine_policy",
                 "Use paid engines",
@@ -2303,6 +2316,10 @@ function About({ app }: { app: AppState }) {
         KodoKuru <b>{app.version}</b> on <b>{app.machine}</b>
       </p>
       <p className="muted small">Home: {app.home}</p>
+      <details className="small">
+        <summary>Inter font license</summary>
+        <pre className="plain">{interLicense}</pre>
+      </details>
       <h3>VM check</h3>
       {app.user?.role === "admin" ? (
         <VmCheck />
@@ -2459,15 +2476,15 @@ function SkillHistory({
   onRestore,
 }: {
   name: string;
-  onRestore: (body: string) => void;
+  onRestore: (skill: Skill) => void;
 }) {
-  const [versions, setVersions] = useState<{ version: string; text: string }[]>(
-    [],
-  );
+  const [versions, setVersions] = useState<
+    { version: string; text: string; skill: Skill | null }[]
+  >([]);
   useEffect(() => {
     api
       .get<{
-        versions: { version: string; text: string }[];
+        versions: { version: string; text: string; skill: Skill | null }[];
       }>(`/skills/${encodeURIComponent(name)}/history`)
       .then(
         (r) => setVersions(r.versions),
@@ -2475,7 +2492,6 @@ function SkillHistory({
       );
   }, [name]);
   if (!versions.length) return null;
-  const body = (t: string) => t.replace(/^---[\s\S]*?\n---\n?/, "").trim();
   return (
     <details>
       <summary className="small">Earlier versions ({versions.length})</summary>
@@ -2485,7 +2501,8 @@ function SkillHistory({
             {v.version}{" "}
             <button
               className="link small"
-              onClick={() => onRestore(body(v.text))}
+              disabled={!v.skill}
+              onClick={() => v.skill && onRestore(v.skill)}
             >
               Load into the editor
             </button>

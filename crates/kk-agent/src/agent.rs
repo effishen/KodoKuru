@@ -321,7 +321,7 @@ async fn prepare(
     let text_mode = engine.tool_call_mode == ToolCallMode::Text;
     let groups = unlocked_groups(ws, agent, preloaded)?;
     let tools = tools::available(tctx, &groups, only).await;
-    let system = prompt::system_prompt(&prompt::PromptInput {
+    let mut system = prompt::system_prompt(&prompt::PromptInput {
         eval_mode: ws.eval_mode,
         manifest: &manifest,
         agent,
@@ -337,6 +337,7 @@ async fn prepare(
         refs: crate::refs::prompt_section(ws),
         ledger: &ws.store().ledger().unwrap_or_default(),
     });
+    prompt::append_shared_skills(&mut system, ws, agent, only);
     let specs = if text_mode {
         vec![]
     } else {

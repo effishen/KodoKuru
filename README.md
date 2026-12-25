@@ -1,6 +1,6 @@
 # KodoKuru
 
-KodoKuru is a local LLM harness. It is written in Rust. You talk to **one agent in each workspace**. The agent loads skills when a task needs them. It can give a self-contained job to a helper with a new, empty context. An independent reviewer can check its work before it tells you that the work is done. A web UI shows the conversation, the tool calls, the helper transcripts and the checklist. The UI is similar to the Claude interface.
+KodoKuru is a local LLM harness. It is written in Rust. You talk to **one agent in each workspace**. The agent loads skills when a task needs them. It can give a self-contained job to a helper with a new, empty context. An independent reviewer can check its work before it tells you that the work is done. A web UI shows the conversation, the tool calls, the helper transcripts and the checklist. KodoKuru serves the Inter font locally. Code and terminal output use a monospace font.
 
 Each **workspace** is an isolated folder that you can move to a different machine. It has its own agent, skills, files, VM environments and history. You can use a workspace for software projects, reverse engineering, research or other work. A template sets the skills, the verification mode and the environments.
 
@@ -15,7 +15,7 @@ Each **workspace** is an isolated folder that you can move to a different machin
 - **It loads skills only when necessary.** The prompt contains only the skill descriptions. The agent loads the instructions of a skill (and the tools that the skill enables) when it needs them. The agent can also write new skills. A skills report shows skills that are not used, too large, overlapping or not tested.
 - **A workspace can read other workspaces.** For example, a developer workspace reads a research workspace. The agent reads their conversation and files, read-only and live, and can ask their agents questions. KodoKuru copies nothing, and it labels everything from the other workspace as that workspace's work.
 - **It uses helpers for the correct jobs.** Independent checks, exploration that needs a large context and parallel subtasks go to short-lived helpers with a new context. Many helpers can run at the same time.
-- **It has evals.** An eval is a small end-to-end test task. Some evals build and test real software in disposable VMs. KodoKuru runs each eval many times in temporary workspaces. The results show if an engine, a working style, a check mode or a skill edit helps on your hardware. KodoKuru adds a skill edit to the library only if it scores the same as the previous version or better.
+- **It has evals.** An eval is a small end-to-end test task. Some evals build and test real software in disposable VMs. KodoKuru runs each eval many times in temporary workspaces. The results show if an engine, a working style, a check mode or a skill edit helps on your hardware. With **Evaluate & promote**, KodoKuru publishes an edit only if it scores at least as well as the previous version.
 - **It works with all OpenAI-compatible engines** (oMLX, llama.cpp, vLLM, Ollama and others). Text-to-speech engines and image engines are available as tools.
 - **It works with Claude and your own subscription.** A `claude_code` engine runs the official Claude Code program as the agent of the workspace. A sandbox limits Claude Code to that workspace. Claude Code gets the KodoKuru tools through MCP: commands in the VMs of the workspace, the ledger, plans and approvals. With a *helper engine*, local models do the work that Claude gives to helpers. Thus Claude directs the work, and your hardware does the rest. You install Claude Code and sign in from Settings → Engines, with the Anthropic sign-in. Usage counts against your plan. When you reach a limit, the agent waits for the reset.
 - **It works with ChatGPT and your own plan.** A `codex` engine does the same with the official Codex program from OpenAI. Install Codex and sign in with ChatGPT from Settings → Engines. You open a link and enter a one-time code on a device. Codex has no shell of its own, and it can only read the files. Thus all reads, changes and commands go through the KodoKuru tools.
@@ -186,6 +186,28 @@ Safeguards are off by default. As an administrator, select your workspace or age
 - **Use a local engine** sends the conversation and tool results to the model you select for that run. Check the model and address before you save. Use only a server you trust. Review this choice again if the host, address or model changes.
 
 If KodoKuru cannot verify the allowance, a protected run pauses. The allowance check uses the existing Codex sign-in. It opens no listening port. KodoKuru keeps the reading in memory and saves your choice in the workspace settings.
+
+## Share skills across workspaces
+
+Ask your agent to save a repeatable procedure as a skill. Say if it should also share it. A local save and a publication are separate actions. The library is available to **everyone with an account**. Keep customer data, workspace files and private instructions out of it.
+
+Open **Workspace settings → Permissions**. For a General Agent, open **Agent settings → Skills**. **Save new skills** controls local edits. **Publish skills to the shared library** controls what the agent can share.
+
+| Publishing | What happens |
+| --- | --- |
+| Disabled | The agent can keep skills here and use the library. It cannot publish. |
+| Ask me (default) | An admin reviews the saved instructions and tool groups in chat. Choose **Share skill** or **Deny**. Denial leaves the local copy in place. |
+| Automatic | The agent can share new instructions without a publication prompt. Replacements and skills that enable tools still need an admin. Use this only for trusted work. |
+
+To let a trusted agent save and publish new instructions unattended, choose **Allow without asking** for local saves and **Automatic** for publishing. On another machine, review publishing again. Transferring ownership disables agent publishing. Member workspaces can use shared skills. Their agents cannot publish. Monitoring agents and unattended evals cannot publish.
+
+KodoKuru checks for vault values, configured model keys and common credential formats. These checks can miss sensitive information. Use placeholders and review the content. Publish reusable steps only. A shared skill does not link chats, files or permissions.
+
+- **Find a skill.** Regular workspaces and General Agents can search shared names and descriptions and load a skill when needed. The workspace **Skills** panel also lets you add one directly.
+- **Update a copy.** Each workspace keeps its version. If it differs, open the skill and choose **Use library version** to replace the local copy. **Save to library** sends a local version in the other direction.
+- **Recover an edit.** In **Settings → Skills**, select the skill and open **Earlier versions**. Load a version into the editor, check it, then save.
+
+The default library is `~/KodoKuruData/skills/<name>/SKILL.md`. Each workspace keeps its own copy in `~/KodoKuruData/workspaces/<folder>/skills/<name>/SKILL.md`. Edits keep earlier copies in the skill's `history/` folder. These paths follow the configured data home.
 
 ## Run an eval
 

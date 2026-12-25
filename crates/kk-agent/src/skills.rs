@@ -18,6 +18,8 @@ pub const OVERLAP: f32 = 0.5;
 #[derive(Debug, Clone, Serialize)]
 pub struct SkillReport {
     pub skill: Skill,
+    pub revision: String,
+    pub library_revision: Option<String>,
     pub source: Option<Source>,
     pub tokens: usize,
     pub uses: u64,
@@ -79,6 +81,8 @@ pub async fn library_report(rt: &Runtime) -> Result<Vec<SkillReport>> {
                 .count() as u32;
             SkillReport {
                 skill: s.clone(),
+                revision: revision(s),
+                library_revision: Some(revision(s)),
                 source: Some(*src),
                 tokens: s.approx_tokens(),
                 uses: n,
@@ -119,6 +123,8 @@ pub fn workspace_report(rt: &Runtime, w: &crate::Workspace) -> Result<Vec<SkillR
             }
             SkillReport {
                 skill: s.clone(),
+                revision: revision(s),
+                library_revision: lib.map(|(l, _)| revision(l)),
                 source: lib.map(|(_, src)| *src),
                 tokens: s.approx_tokens(),
                 uses: n,
@@ -129,4 +135,102 @@ pub fn workspace_report(rt: &Runtime, w: &crate::Workspace) -> Result<Vec<SkillR
             }
         })
         .collect())
+}
+
+/// Optimistic concurrency token for the exact skill displayed in the UI.
+pub fn revision(s: &Skill) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(s.to_markdown()))
+}
+
+// A shared skill is visible to every account and may reach another engine.
+// Apply the same check to proposals, promotions, edits and eval winners.
+impl Runtime {
+    pub async fn check_library_skill(&self, s: &Skill) -> Result<()> {
+        use anyhow::ensure;
+        use std::sync::LazyLock;
+        s.validate()?;
+        ensure!(
+            !self.is_locked().await,
+            "Unlock KodoKuru before sharing a skill."
+        );
+        ensure!(
+            s.tools
+                .iter()
+                .all(|t| crate::tools::GROUPS.iter().any(|(g, _)| g == t)),
+            "Remove unknown tool groups before sharing."
+        );
+        ensure!(
+            !s.description.contains(['\n', '\r']) && !s.description.chars().any(char::is_control),
+            "Use a single line for the skill description."
+        );
+        let text = s.to_markdown();
+        ensure!(text.len() <= 65536, "Keep shared skills under 64 KiB.");
+
+        static CREDENTIAL: LazyLock<regex::Regex> = LazyLock::new(|| {
+            regex::Regex::new(
+            r#"(?ix)
+            -----BEGIN[^\r\n]*PRIVATE\x20KEY----- |
+            \bbearer\s+[a-z0-9_./+=-]{8,} |
+            \b(?:sk-(?:proj-)?|gh[pousr]_|github_pat_|xox[baprs]-|glpat-|AIza|AKIA|ASIA)[a-z0-9_-]{12,} |
+            \beyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{6,}\.[a-z0-9_-]+ |
+            ://[^/\s:@]+:[^/\s@]+@ |
+            \b(?:api[_-]?key|access[_-]?key|password|passwd|secret|client[_-]?secret|token|authorization|cookie)["']?\s*[:=]\s*["']?[a-z0-9_./+=%~-]{4,}
+            "#).expect("credential patterns")
+        });
+        let has_value = |v: &str| {
+            !v.is_empty()
+                && if v.len() >= 6 {
+                    text.contains(v)
+                } else {
+                    text.split(|ch: char| ch.is_whitespace() || "=:,;\"'".contains(ch))
+                        .any(|word| word == v)
+                }
+        };
+        let contains_secret = self
+            .with_vault(|v| {
+                Ok(v.names()
+                    .iter()
+                    .any(|name| v.get(name).is_some_and(&has_value)))
+            })
+            .await?;
+        let contains_key = self.engines().await.engines.iter().any(|e| {
+            if let Some(var) = e.api_key.strip_prefix("env:") {
+                std::env::var(var).ok().as_deref().is_some_and(&has_value)
+            } else {
+                !e.api_key.starts_with("secret:") && has_value(&e.api_key)
+            }
+        });
+        ensure!(
+            !CREDENTIAL.is_match(&text) && !contains_secret && !contains_key,
+            "Sharing stopped. Remove credentials and use placeholders, then try again."
+        );
+        Ok(())
+    }
+
+    /// Caller holds skill_guard. Do not replace a different or unreadable file
+    /// that appeared after review. Home keeps the previous version on edit.
+    pub fn write_library_skill(&self, next: &Skill, expected: Option<&Skill>) -> Result<()> {
+        let dir = self.home.skills_dir().join(&next.name);
+        let file = dir.join("SKILL.md");
+        anyhow::ensure!(
+            !dir.is_symlink() && !file.is_symlink() && !dir.join("history").is_symlink(),
+            "Choose a skill folder without links."
+        );
+        let current = self.home.skill(&next.name)?;
+        anyhow::ensure!(
+            current.as_ref() == expected,
+            "The shared skill changed. Review the current version and try again."
+        );
+        if file.try_exists()? {
+            let disk = Skill::parse(&std::fs::read_to_string(file)?)?;
+            anyhow::ensure!(
+                Some(&disk) == expected,
+                "Check the existing skill file before replacing it."
+            );
+        }
+        self.home.save_skill(next)?;
+        self.publish(None, crate::Live::SkillsChanged);
+        Ok(())
+    }
 }

@@ -643,6 +643,7 @@ fn instructions(
     agent: &AgentInfo,
     helper_engine: Option<&EngineConfig>,
     read_only: bool,
+    only: Option<&[&str]>,
 ) -> String {
     let settings = ws.settings();
     let commands = crate::prompt::program_eval_context(ws, agent).map(|rules| format!("Use KodoKuru MCP tools to read and edit files. Your own patch tool cannot write. {rules}")).unwrap_or_else(|| "Your tools are KodoKuru's (the `kodokuru` MCP server). You have no local shell and the files are read-only to your own patch tool: read files with `read_file`, `list_files` and `search_text`, change them with `write_file` and `edit_file`, and run commands with `run_command` (they run inside this workspace's VMs). If the work needs a VM that doesn't exist yet, propose one with `propose_environments`. Some actions require user approval.".into());
@@ -673,6 +674,12 @@ fn instructions(
     if read_only {
         s.push_str("- You are read-only here: KodoKuru does not let you change files, and your commands run read-only.\n");
     }
+    if ws.eval_mode.is_none() && only.is_none_or(|tools| tools.contains(&"use_skill")) {
+        for skill in ws.skills().unwrap_or_default() {
+            s.push_str(&format!("- Skill {}: {}\n", skill.name, skill.description));
+        }
+    }
+    crate::prompt::append_shared_skills(&mut s, ws, agent, only);
     s.push_str(&crate::prompt::setting_rules(&settings));
     if !settings.prompt_extra.trim().is_empty() {
         s.push_str(&format!(
@@ -838,7 +845,7 @@ async fn invoke(
         engine,
         session.as_deref(),
         &registration.token,
-        &instructions(ws, agent, helper_engine.as_ref(), agent.read_only),
+        &instructions(ws, agent, helper_engine.as_ref(), agent.read_only, only),
     );
 
     let mut cmd = tokio::process::Command::new("bwrap");
@@ -1232,7 +1239,7 @@ pub async fn inspect(
         "session_upto": upto,
         "helper_engine": helper_engine.map(|e| e.id),
         "restriction": ws.restriction(agent)?,
-        "system_prompt": instructions(ws, agent, None, agent.read_only),
+        "system_prompt": instructions(ws, agent, None, agent.read_only, None),
         "context_block": claude::context_block(ws, agent),
         "sandbox": [
             "/ — empty; system folders (/usr, /etc, /opt, /lib…) read-only",

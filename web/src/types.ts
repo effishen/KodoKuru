@@ -71,6 +71,8 @@ export interface Skill {
 }
 
 export interface SkillReport {
+  revision: string;
+  library_revision: string | null;
   skill: Skill;
   source: "builtin" | "library" | "override" | null;
   tokens: number;
@@ -338,6 +340,7 @@ export interface WorkspaceSettings {
   command_policy: "auto" | "ask";
   paid_engine_policy: "auto" | "ask";
   skill_policy: "auto" | "ask";
+  skill_publishing: "disabled" | "ask" | "auto";
   env_policy: "auto" | "ask";
   vm_only: boolean;
   verification: Verification;
@@ -412,6 +415,8 @@ export interface WorkspaceStatus {
 export interface WorkspaceSummary {
   standing?: import("./components/Agents").Standing | null;
   agent_engine?: string;
+  skill_publishing: WorkspaceSettings["skill_publishing"];
+  skill_policy: WorkspaceSettings["skill_policy"];
   id: string;
   name: string;
   template: string;

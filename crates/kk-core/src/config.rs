@@ -533,6 +533,16 @@ pub enum Policy {
     Ask,
 }
 
+/// Publishing to the installation-wide library is separate from local edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SkillPublishing {
+    Disabled,
+    #[default]
+    Ask,
+    Auto,
+}
+
 /// When KodoKuru adds a "time taken" summary under a run's final reply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -585,6 +595,9 @@ pub struct WorkspaceSettings {
     /// Whether the agent may save new skills without approval.
     #[serde(default = "ask")]
     pub skill_policy: Policy,
+    /// Automatic applies only to new, instruction-only skills on a trusted machine.
+    #[serde(default)]
+    pub skill_publishing: SkillPublishing,
     /// Whether VMs the agent proposes are created without approval.
     #[serde(default = "ask")]
     pub env_policy: Policy,
@@ -834,6 +847,9 @@ pub struct UsageGuard {
 /// `workspace.toml`
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceManifest {
+    /// Set by an administrator on this machine, never by a template.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub skill_publishing_on: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_guard: Option<UsageGuard>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -859,6 +875,18 @@ pub struct WorkspaceManifest {
     /// Other workspaces that this workspace reads (read-only, live).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<WorkspaceRef>,
+}
+
+impl WorkspaceManifest {
+    /// Bind automatic publishing to the machine where the admin enabled it.
+    pub fn set_skill_publishing(&mut self, policy: SkillPublishing, machine: &str) {
+        self.settings.skill_publishing = policy;
+        self.skill_publishing_on = if policy == SkillPublishing::Auto {
+            machine.to_owned()
+        } else {
+            String::new()
+        };
+    }
 }
 
 /// A read-only reference to another workspace. The agent reads its
