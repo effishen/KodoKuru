@@ -840,7 +840,7 @@ pre.plain {
 }
 
 /* approvals */
-.approval {
+.chat-inner .approval {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 12px 14px;

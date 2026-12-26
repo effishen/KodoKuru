@@ -491,11 +491,13 @@ function GitHubReview({ request }: { request: Record<string, any> }) {
 function ApprovalCard({
   ev,
   pending,
+  helperName,
   wsId,
   resolved,
 }: {
   ev: Extract<KEvent, { type: "approval_requested" }>;
   pending: boolean;
+  helperName?: string;
   wsId: string;
   resolved?: Extract<KEvent, { type: "approval_resolved" }>;
 }) {
@@ -554,6 +556,7 @@ function ApprovalCard({
           : resolved?.approved
             ? "Approved"
             : "Not approved"}
+        {helperName && <span> · {helperName}</span>}
       </div>
       {proposal && draft ? (
         <ProposalEditor
@@ -970,8 +973,8 @@ type Activity = {
   failed: number;
 };
 
-function ActivityBatch({ batch, answered }: { batch: Activity; answered: boolean }) {
-  const [open, setOpen] = useState(!answered);
+function ActivityBatch({ batch }: { batch: Activity }) {
+  const [open, setOpen] = useState(false);
   const { calls, updates, failed } = batch;
   const summary = [
     calls && `${calls} tool call${calls === 1 ? "" : "s"}`,
@@ -1017,7 +1020,7 @@ function conversationRows(scope: string, results: Map<string, ToolResultEv>) {
     const answered = index < lastReply;
     // Reset the toggle only once, when a reply first follows this batch.
     // Manual reopens survive later stream deltas, results and replies.
-    return <ActivityBatch key={row.key + (answered ? "-past" : "-current")} batch={row} answered={answered} />;
+    return <ActivityBatch key={row.key + (answered ? "-past" : "-current")} batch={row} />;
   });
   return { show, reply, activity, render };
 }
@@ -1117,9 +1120,17 @@ function Timeline({
       }
       continue;
     }
-    if (e.agent_id !== agentId || gone(e.seq)) continue;
-    if (!showInternal && e.visibility === "internal" && e.type !== "message")
-      continue;
+    if (gone(e.seq)) continue;
+    const pending = e.type === "approval_requested" && pendingApprovals.has(e.approval_id);
+    // A helper's transcript can be folded inside a tool group. Show each
+    // pending approval once in the main chat, even when the group is open.
+    if (pending) {
+      if (nested) continue;
+    } else {
+      if (e.agent_id !== agentId) continue;
+      if (!showInternal && e.visibility === "internal" && e.type !== "message")
+        continue;
+    }
     switch (e.type) {
       case "message": {
         if (e.from.kind === "user") {
@@ -1251,14 +1262,17 @@ function Timeline({
         break;
       }
       case "approval_requested": {
-        const pending = pendingApprovals.has(e.approval_id);
         const resolved = resolutions.get(e.approval_id);
+        const helperName = pending && e.agent_id && e.agent_id !== agentId
+          ? agentsById.get(e.agent_id)?.agent.name ?? "Helper"
+          : undefined;
         const card = (
           <ApprovalCard
             key={e.seq}
             ev={e}
             wsId={ws.manifest.id}
             pending={pending}
+            helperName={helperName}
             resolved={resolved}
           />
         );
@@ -1961,6 +1975,7 @@ export function Chat({
 }) {
   const main = ws.agents.find((a) => a.agent.kind === "main");
   const [text, setText] = useState("");
+  const composer = useRef<HTMLTextAreaElement>(null);
   const [attachments, setAttachments] = useState<UploadProgress[]>([]);
   const [drag, setDrag] = useState(false);
   const dragDepth = useRef(0);
@@ -1975,6 +1990,15 @@ export function Chat({
       e.agent_id === main?.agent.id &&
       (e.type === "message" || e.type === "assistant"),
   );
+
+  // A successful send clears the draft without firing an input event.
+  // Resize before scrolling the conversation to the newest message.
+  useLayoutEffect(() => {
+    const el = composer.current;
+    if (!el) return;
+    el.style.height = "auto";
+    if (text) el.style.height = el.scrollHeight + "px";
+  }, [text]);
 
   const onScroll = () => {
     const el = scroller.current;
@@ -2180,6 +2204,7 @@ export function Chat({
             }}
           />
           <textarea
+            ref={composer}
             onPaste={(e) => {
               const fs = Array.from(e.clipboardData.files);
               if (!fs.length) return;
@@ -2209,12 +2234,7 @@ export function Chat({
                   ? "Ask about these machines…"
                   : `Message ${main.agent.name}…`
             }
-            onChange={(e) => {
-              setText(e.target.value);
-              e.target.style.height = "auto";
-              e.target.style.height =
-                Math.min(e.target.scrollHeight, 280) + "px";
-            }}
+            onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
               if (
                 e.key === "Enter" &&
