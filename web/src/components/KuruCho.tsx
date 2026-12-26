@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -17,6 +18,7 @@ type Signal = {
   name: string;
   agent: boolean;
   state: string;
+  check_method: string | null;
   request: number;
   open: number;
   total: number;
@@ -39,6 +41,7 @@ type Draft = {
 type Turn = { at: number; question: string; answer: string; drafts: Draft[] };
 type Options = {
   engine: string;
+  project_updates: boolean;
   stt: string;
   speak: boolean;
   instructions: string;
@@ -58,7 +61,7 @@ type Desk = {
     sent: number | null;
   }[];
   alerts: { at: number; target: string; text: string; read: boolean }[];
-  engines: { id: string; kind: string; model: string }[];
+  engines: { id: string; kind: string; model: string; backend: string }[];
 };
 type Page = "Crew" | "Tasks" | "Alerts";
 const pages: Page[] = ["Crew", "Tasks", "Alerts"];
@@ -84,6 +87,27 @@ const promptFor = (data: Desk, p: Plan) =>
       (p.condition === "verified"
         ? " passes verification"
         : " replies, even without verification");
+function statusText(s: Signal) {
+  if (s.state === "replied") return "Replied · unverified";
+  if (s.state === "verified") {
+    if (s.check_method === "self_check") return "Self-check passed";
+    if (s.check_method === "reviewer") return "Reviewer passed";
+  }
+  return s.state;
+}
+
+function engineName(e: Desk["engines"][number]) {
+  const source =
+    e.backend === "codex"
+      ? "ChatGPT via Codex"
+      : e.backend === "claude_code"
+        ? "Claude Code"
+        : "";
+  return [source, e.id, e.model !== e.id && e.model]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 function Mark({ size = 22 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 32 32" fill="none" aria-hidden>
@@ -876,11 +900,7 @@ function Crew({
                     <span>
                       <strong>{s.name}</strong>
                       <span className="kc-line">
-                        {s.quiet
-                          ? "No recent activity"
-                          : s.state === "replied"
-                            ? "Replied · unverified"
-                            : s.state}
+                        {s.quiet ? "No recent activity" : statusText(s)}
                         {s.total > 0 &&
                           " · " + (s.total - s.open) + "/" + s.total}
                       </span>
@@ -993,10 +1013,8 @@ function Editor({
           <span className="muted small">
             {!source?.request
               ? "Select a project with a current request."
-              : "Request #" +
-                source.request +
-                " · " +
-                source.state +
+              : "Latest request · " +
+                statusText(source) +
                 ". A new request will block this task."}
           </span>
         </label>
@@ -1067,6 +1085,65 @@ export function KuruChoSettings({ speech }: { speech?: boolean }) {
   return <Preferences data={data} speech={speech} />;
 }
 
+function Help({ label, children }: { label: string; children: string }) {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const id = useId();
+  useEffect(() => {
+    if (!open) return;
+    function outside(e: MouseEvent) {
+      if (
+        !button.current?.contains(e.target as Node) &&
+        !document.getElementById(id)?.contains(e.target as Node)
+      )
+        setOpen(false);
+    }
+    function escape(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+        button.current?.focus();
+      }
+    }
+    document.addEventListener("click", outside);
+    document.addEventListener("keydown", escape, true);
+    return () => {
+      document.removeEventListener("click", outside);
+      document.removeEventListener("keydown", escape, true);
+    };
+  }, [open, id]);
+  return (
+    <>
+      <button
+        type="button"
+        className="info-btn kc-help"
+        ref={button}
+        aria-label={"About " + label}
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => setOpen(!open)}
+      >
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="9.5" />
+          <path strokeLinecap="round" d="M12 11v5m0-9v.5" />
+        </svg>
+      </button>
+      <span id={id} hidden={!open} className="small muted kc-help-text">
+        {children}
+      </span>
+    </>
+  );
+}
+
 function Preferences({ data, speech }: { data: Desk; speech?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState("");
@@ -1113,8 +1190,7 @@ function Preferences({ data, speech }: { data: Desk; speech?: boolean }) {
       .filter((e) => e.kind === kind)
       .map((e) => (
         <option value={e.id} key={e.id}>
-          {e.id}
-          {e.model ? " · " + e.model : ""}
+          {engineName(e)}
         </option>
       ));
   return (
@@ -1131,11 +1207,19 @@ function Preferences({ data, speech }: { data: Desk; speech?: boolean }) {
           Select a speech input and save it before you start talking.
         </p>
       )}
-      <label>
-        Chat model
+      <div className="kc-option">
+        <label htmlFor="kc-model">Chat model</label>
+        <Help label="the chat model">
+          Add a local or hosted model in Settings → Engines. You can also use
+          your ChatGPT sign-in through Codex or choose Claude Code. Each
+          workspace keeps its own completion check.
+        </Help>
         <select
+          id="kc-model"
           value={p.engine}
-          onChange={(e) => patch({ engine: e.target.value })}
+          onChange={(e) =>
+            patch({ engine: e.target.value, project_updates: false })
+          }
         >
           <option value="">Local commands · no model</option>
           {p.engine &&
@@ -1149,15 +1233,33 @@ function Preferences({ data, speech }: { data: Desk; speech?: boolean }) {
           {engines("chat")}
         </select>
         <span className="small muted">
-          Choose a local or hosted chat API from Engines. Codex and Claude Code
-          can receive tasks as agents.
-        </span>
-        <span className="small muted">
           {p.engine
-            ? "The selected API model gets your question, recent KuruCho chat, notes, project links, names and status. Workspace files and transcripts stay out."
-            : "Ask for status or say “Tell [name] to [task]”. Choose an API model for free-form requests."}
+            ? "This model receives your KuruCho chat, instructions, notes, project links, crew names and status."
+            : "Use simple commands for status and tasks. Select a model for conversation."}
         </span>
-      </label>
+      </div>
+      {p.engine && (
+        <div className="kc-option">
+          <label className="kc-check">
+            <input
+              type="checkbox"
+              checked={p.project_updates}
+              onChange={(e) => patch({ project_updates: e.target.checked })}
+            />
+            Read project updates
+          </label>
+          <Help label="project updates">
+            KuruCho can request up to four recent messages and six checklist
+            items per chat. It cannot open files, use the terminal or approve
+            work. Changing the model turns this off.
+          </Help>
+          <span className="small muted">
+            Allow this model to read recent chat excerpts and checklists from
+            all workspaces and agents, including other users’ projects. A hosted
+            model receives this data too.
+          </span>
+        </div>
+      )}
       <label>
         Speech input
         <select value={p.stt} onChange={(e) => patch({ stt: e.target.value })}>
@@ -1212,9 +1314,17 @@ function Preferences({ data, speech }: { data: Desk; speech?: boolean }) {
           onChange={(e) => patch({ memory: e.target.value })}
         />
       </label>
-      <label>
-        Workspace and agent inactivity alert (minutes)
+      <div className="kc-option">
+        <label htmlFor="kc-quiet">
+          Workspace and agent inactivity alert (minutes)
+        </label>
+        <Help label="inactivity alerts">
+          KuruCho alerts you when a running workspace or agent records no
+          activity for this long. Each new event resets its timer. Idle chats
+          and pending approvals are excluded.
+        </Help>
         <input
+          id="kc-quiet"
           type="number"
           min={1}
           max={1440}
@@ -1222,12 +1332,7 @@ function Preferences({ data, speech }: { data: Desk; speech?: boolean }) {
           value={p.quiet_minutes || ""}
           onChange={(e) => patch({ quiet_minutes: Number(e.target.value) })}
         />
-        <span className="small muted">
-          KuruCho alerts you if a running workspace or agent records no new
-          activity for this long. Each new event resets that workspace’s timer.
-          Idle workspaces and pending approvals are excluded.
-        </span>
-      </label>
+      </div>
       <div>
         <strong>Project links</strong>
         <p className="small muted">

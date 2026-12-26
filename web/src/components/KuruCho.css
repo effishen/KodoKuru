@@ -275,6 +275,29 @@
   width: 100%;
   text-overflow: ellipsis;
 }
+.kc-option {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 2px;
+}
+.kc-option > label {
+  max-width: calc(100% - 32px);
+}
+.kc-option > span {
+  flex-basis: 100%;
+  line-height: 1.5;
+}
+.kc-option .kc-help {
+  display: inline-grid;
+  place-content: center;
+  width: 28px;
+  height: 28px;
+}
+.kc-help-text {
+  padding: 8px 12px;
+  border-left: 2px solid var(--accent);
+}
 .kc-settings input[type="number"] {
   max-width: 130px;
 }

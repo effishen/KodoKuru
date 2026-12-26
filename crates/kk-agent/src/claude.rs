@@ -207,6 +207,20 @@ pub(crate) fn sandbox_head(
     bridge: &Path,
     socket: &Path,
 ) -> Vec<OsString> {
+    let mut a = program_sandbox(program);
+    let mut push =
+        |xs: &[&dyn AsRef<std::ffi::OsStr>]| a.extend(xs.iter().map(|x| x.as_ref().to_os_string()));
+    let rw = if read_only { "--ro-bind" } else { "--bind" };
+    push(&[&rw, &files, &"/workspace"]);
+    push(&[&"--ro-bind", &inputs, &"/inputs"]);
+    push(&[&rw, &outputs, &"/outputs"]);
+    push(&[&"--ro-bind", &bridge, &"/kk/bin/kodokuru"]);
+    push(&[&"--bind", &socket, &"/kk/mcp.sock"]);
+    a
+}
+
+/// System and program mounts only. No project data or MCP bridge.
+pub(crate) fn program_sandbox(program: &Program) -> Vec<OsString> {
     let mut a: Vec<OsString> = Vec::new();
     let mut push =
         |xs: &[&dyn AsRef<std::ffi::OsStr>]| a.extend(xs.iter().map(|x| x.as_ref().to_os_string()));
@@ -244,12 +258,6 @@ pub(crate) fn sandbox_head(
     for d in &program.extra_ro {
         push(&[&"--ro-bind", d, d]);
     }
-    let rw = if read_only { "--ro-bind" } else { "--bind" };
-    push(&[&rw, &files, &"/workspace"]);
-    push(&[&"--ro-bind", &inputs, &"/inputs"]);
-    push(&[&rw, &outputs, &"/outputs"]);
-    push(&[&"--ro-bind", &bridge, &"/kk/bin/kodokuru"]);
-    push(&[&"--bind", &socket, &"/kk/mcp.sock"]);
     a
 }
 

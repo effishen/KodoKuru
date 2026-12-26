@@ -29,6 +29,7 @@ pub struct RequestProgress {
     pub request: i64,
     pub replied: bool,
     pub verification: Option<VerificationStatus>,
+    pub check_method: Option<String>,
 }
 
 pub struct Store {
@@ -237,7 +238,8 @@ impl Store {
                  CASE WHEN type='assistant' THEN
                     json_extract(data,'$.cut_off') IS NULL AND
                     coalesce(json_array_length(data,'$.tool_calls'),0)=0 AND
-                    length(trim(json_extract(data,'$.content')))>0 ELSE 0 END
+                    length(trim(json_extract(data,'$.content')))>0 ELSE 0 END,
+                 CASE WHEN type='verification' THEN json_extract(data,'$.method') END
              FROM events WHERE type='rewind' OR
                 (agent_id=?1 AND type IN ('message','assistant','verification'))
              ORDER BY seq DESC",
@@ -254,6 +256,7 @@ impl Store {
                 }
                 "verification" if answer.is_none() && p.verification.is_none() => {
                     p.verification = Some(serde_json::from_value(row.get::<_, String>(2)?.into())?);
+                    p.check_method = row.get(4)?;
                 }
                 "assistant" if answer.is_none() => answer = Some(row.get::<_, bool>(3)?),
                 _ => {}
@@ -261,8 +264,39 @@ impl Store {
         }
         if !p.replied {
             p.verification = None;
+            p.check_method = None;
         }
         Ok(p)
+    }
+
+    /// Recent public exchanges for an admin's explicit project lookup.
+    /// Filter in SQLite so tool payloads and private reasoning are never loaded.
+    pub fn recent_exchanges(&self, agent: &str) -> Result<Vec<(String, String)>> {
+        let hidden = self.rewound_ranges()?;
+        let conn = self.conn();
+        let mut st = conn.prepare(
+            "SELECT seq, type, CASE WHEN type='message' THEN json_extract(data,'$.text')
+                                    ELSE json_extract(data,'$.content') END
+             FROM events WHERE agent_id=?1 AND visibility='public' AND
+              ((type='message' AND json_extract(data,'$.from.kind') IN ('user','workspace'))
+                OR (type='assistant' AND json_extract(data,'$.cut_off') IS NULL
+                    AND coalesce(json_array_length(data,'$.tool_calls'),0)=0
+                    AND length(trim(json_extract(data,'$.content')))>0))
+             ORDER BY seq DESC LIMIT 24",
+        )?;
+        let mut rows = st.query([agent])?;
+        let mut exchanges = Vec::new();
+        while let Some(row) = rows.next()? {
+            let seq = row.get::<_, i64>(0)?;
+            if !hidden.iter().any(|(a, b)| *a < seq && seq < *b) {
+                exchanges.push((row.get(1)?, row.get(2)?));
+                if exchanges.len() == 4 {
+                    break;
+                }
+            }
+        }
+        exchanges.reverse();
+        Ok(exchanges)
     }
 
     pub fn last_seq(&self) -> Result<i64> {
