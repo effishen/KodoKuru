@@ -223,6 +223,11 @@ pub async fn run_prepared(
                     .as_ref()
                     .map(|r| r.engine.id.clone())
                     .unwrap_or_default(),
+                model: c
+                    .ready
+                    .as_ref()
+                    .map(|r| r.engine.model.clone())
+                    .unwrap_or_default(),
                 judge_engine: c
                     .ready
                     .as_ref()

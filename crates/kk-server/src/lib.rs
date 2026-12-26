@@ -82,6 +82,7 @@ pub fn router(state: AppState) -> Router {
         .route("/codex", get(codex_status))
         .route("/codex/latest", get(codex_latest))
         .route("/codex/install", post(codex_install))
+        .route("/codex/repair", post(codex_repair))
         .route("/codex/login", post(codex_login))
         .route("/codex/login/cancel", post(codex_login_cancel))
         .route("/codex/logout", post(codex_logout))
@@ -109,6 +110,7 @@ pub fn router(state: AppState) -> Router {
         .route("/evals", get(list_evals))
         .route("/evals/run", post(run_evals))
         .route("/evals/cancel", post(cancel_evals))
+        .route("/evals/reports/delete", post(delete_reports))
         .route("/evals/reports/{id}/actions", get(eval_actions))
         .route("/evals/reports/{id}/{case}/{run}/reply", get(eval_reply))
         .route(

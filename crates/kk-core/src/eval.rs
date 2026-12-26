@@ -355,6 +355,10 @@ pub struct CaseResult {
     pub planned_runs: u32,
     #[serde(default)]
     pub engine: String,
+    /// The configured task model at the time of the run, independent of
+    /// later edits to the engine. Older reports only have the engine ID.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
     #[serde(default)]
     pub judge_engine: Option<String>,
     pub runs: Vec<RunResult>,

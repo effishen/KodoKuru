@@ -1066,12 +1066,13 @@ export function CodexPanel({
           <div className="muted small">
             {installed
               ? `Codex ${installed.version ?? ""} ${installed.managed ? "· installed by KodoKuru (it moves with the KodoKuru folder)" : `· ${installed.path}`}`
-              : `Not installed${latest ? ` · the latest version is ${latest}` : ""}. KodoKuru downloads the official program of OpenAI (about 150 MB) and checks its checksum.`}
+              : `Not installed${latest ? ` · the latest version is ${latest}` : ""}. KodoKuru verifies the official OpenAI package and installs Codex with its Code Mode helper.`}
           </div>
-          {installed?.direct_tools && (
-            <div className="muted small">
-              This copy has no Code Mode helper. Codex uses KodoKuru’s tools
-              directly.
+          {installed?.managed && (
+            <div className={installed.direct_tools ? "eval-hint small" : "muted small"}>
+              {installed.direct_tools
+                ? "Code Mode helper missing. Select Repair to restore it. Codex can use KodoKuru’s tools directly until then."
+                : "Code Mode helper installed."}
             </div>
           )}
           {s.job.state === "running" && (
@@ -1090,17 +1091,31 @@ export function CodexPanel({
             <div className="ok small">{s.job.message}</div>
           )}
         </div>
-        <button
-          className={`btn small ${installed ? "" : "primary"}`}
-          disabled={busy || s.job.state === "running"}
-          onClick={() => run(() => api.post("/codex/install").then(() => {}))}
-        >
-          {installed
-            ? installed.managed
-              ? "Update"
-              : "Install a managed copy"
-            : "Install Codex"}
-        </button>
+        <div className="codex-actions">
+          {installed?.managed && (
+            <button
+              type="button"
+              className={`btn small${installed.direct_tools ? " primary" : ""}`}
+              disabled={busy || s.job.state === "running"}
+              title="Reinstall this version of Codex and its matching Code Mode helper. Keep your sign-in."
+              onClick={() => run(() => api.post("/codex/repair").then(() => {}))}
+            >
+              Repair
+            </button>
+          )}
+          <button
+            type="button"
+            className={`btn small ${installed ? "" : "primary"}`}
+            disabled={busy || s.job.state === "running"}
+            onClick={() => run(() => api.post("/codex/install").then(() => {}))}
+          >
+            {installed
+              ? installed.managed
+                ? "Update"
+                : "Install a managed copy"
+              : "Install Codex"}
+          </button>
+        </div>
       </div>
       {/* Signing in needs the program: the step appears once it is installed. */}
       {installed && (

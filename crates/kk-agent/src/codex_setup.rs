@@ -5,8 +5,8 @@
 //! platform in the npm package `@openai/codex`, under the version
 //! `<version>-linux-x64` (or `-linux-arm64`). KodoKuru downloads that package
 //! from the npm registry over TLS, checks the SHA-512 the registry publishes
-//! for it, and unpacks only the program into
-//! `<home>/tools/codex/<version>/codex` (`current` points to the one in use).
+//! for it, and installs the CLI and its matching Code Mode host together in
+//! `<home>/tools/codex/<version>/`. The `current` link selects that directory.
 //! No npm or Node.js is needed, and the install moves with the home folder.
 //!
 //! **Sign-in.** `codex login --device-auth` prints a link and a one-time
@@ -26,6 +26,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const REGISTRY: &str = "https://registry.npmjs.org";
 const PACKAGE: &str = "@openai/codex";
+const HOST: &str = "codex-code-mode-host";
 
 /// Where KodoKuru installs Codex.
 pub fn tools_dir(home_root: &Path) -> PathBuf {
@@ -48,12 +49,15 @@ pub fn is_managed(home_root: &Path, program: &Path) -> bool {
 }
 
 pub fn has_code_mode_host(program: &Path) -> bool {
-    let host = program.with_file_name("codex-code-mode-host");
-    host.symlink_metadata().is_ok_and(|meta| {
+    executable(&program.with_file_name(HOST))
+}
+
+fn executable(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|meta| {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            meta.is_file() && meta.permissions().mode() & 0o111 != 0
+            meta.is_file() && meta.len() > 0 && meta.permissions().mode() & 0o111 != 0
         }
         #[cfg(not(unix))]
         meta.is_file()
@@ -81,7 +85,6 @@ fn platform() -> Result<(&'static str, &'static str)> {
 
 /// The latest version, its platform download and the download's hash.
 pub async fn latest(http: &reqwest::Client) -> Result<(String, String, String)> {
-    let (suffix, _) = platform()?;
     let pkg = PACKAGE.replacen('/', "%2f", 1);
     let meta: serde_json::Value = http
         .get(format!("{REGISTRY}/{pkg}/latest"))
@@ -95,7 +98,19 @@ pub async fn latest(http: &reqwest::Client) -> Result<(String, String, String)> 
         .as_str()
         .context("no version in the registry answer")?
         .to_string();
-    anyhow::ensure!(valid_ident(&version), "unexpected version {version}");
+    let (tarball, integrity) = package_for(http, &version).await?;
+    Ok((version, tarball, integrity))
+}
+
+fn valid_version(version: &str) -> bool {
+    valid_ident(version) && version.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// Repair resolves the installed version directly, even after a newer release.
+async fn package_for(http: &reqwest::Client, version: &str) -> Result<(String, String)> {
+    anyhow::ensure!(valid_version(version), "Invalid Codex version.");
+    let (suffix, _) = platform()?;
+    let pkg = PACKAGE.replacen('/', "%2f", 1);
     let meta: serde_json::Value = http
         .get(format!("{REGISTRY}/{pkg}/{version}-{suffix}"))
         .send()
@@ -104,6 +119,12 @@ pub async fn latest(http: &reqwest::Client) -> Result<(String, String, String)> 
         .json()
         .await
         .context("registry answer")?;
+    let expected = format!("{version}-{suffix}");
+    anyhow::ensure!(
+        meta["name"].as_str() == Some(PACKAGE)
+            && meta["version"].as_str() == Some(expected.as_str()),
+        "The Codex package does not match this version and platform."
+    );
     let tarball = meta["dist"]["tarball"]
         .as_str()
         .context("no tarball")?
@@ -120,7 +141,7 @@ pub async fn latest(http: &reqwest::Client) -> Result<(String, String, String)> 
         integrity.starts_with("sha512-"),
         "unexpected integrity format"
     );
-    Ok((version, tarball, integrity))
+    Ok((tarball, integrity))
 }
 
 pub async fn latest_version() -> Result<String> {
@@ -194,21 +215,39 @@ impl Setup {
     }
 
     pub fn start_install(self: &Arc<Self>, home_root: PathBuf) -> Result<()> {
+        self.start_job(home_root, None)
+    }
+
+    pub fn start_repair(self: &Arc<Self>, home_root: PathBuf) -> Result<()> {
+        let version = installed_version(&home_root)
+            .filter(|v| valid_version(v))
+            .context("No managed Codex version to repair. Use Install Codex.")?;
+        self.start_job(home_root, Some(version))
+    }
+
+    fn start_job(self: &Arc<Self>, home_root: PathBuf, repair: Option<String>) -> Result<()> {
         {
             let mut j = self.job.lock().unwrap();
             anyhow::ensure!(j.state != "running", "an install is already running");
             *j = InstallJob {
                 state: "running".into(),
-                message: "looking up the latest version".into(),
+                message: match &repair {
+                    Some(v) => format!("Checking the package for Codex {v}"),
+                    None => "Checking the latest Codex version".into(),
+                },
                 ..Default::default()
             };
         }
         let me = self.clone();
         tokio::spawn(async move {
-            match me.install(&home_root).await {
+            match me.install(&home_root, repair.as_deref()).await {
                 Ok(v) => me.set(|j| {
                     j.state = "done".into();
-                    j.message = format!("Codex {v} installed");
+                    j.message = if repair.is_some() {
+                        format!("Repaired Codex {v} and its Code Mode helper.")
+                    } else {
+                        format!("Codex {v} and its Code Mode helper are ready.")
+                    };
                     j.version = Some(v);
                 }),
                 Err(e) => me.set(|j| {
@@ -220,7 +259,7 @@ impl Setup {
         Ok(())
     }
 
-    async fn install(&self, home_root: &Path) -> Result<String> {
+    async fn install(&self, home_root: &Path, repair: Option<&str>) -> Result<String> {
         use base64::Engine;
         use futures::StreamExt;
         use sha2::{Digest, Sha512};
@@ -229,24 +268,47 @@ impl Setup {
             .connect_timeout(Duration::from_secs(20))
             .timeout(Duration::from_secs(3600))
             .build()?;
-        let (version, tarball, integrity) = latest(&http).await?;
+        let (version, tarball, integrity) = match repair {
+            Some(v) => {
+                let (url, hash) = package_for(&http, v).await?;
+                (v.to_string(), url, hash)
+            }
+            None => latest(&http).await?,
+        };
         let (_, inner) = platform()?;
         let expected = base64::engine::general_purpose::STANDARD
             .decode(&integrity["sha512-".len()..])
             .context("integrity hash")?;
+        anyhow::ensure!(expected.len() == 64, "Invalid package checksum.");
         let dir = tools_dir(home_root);
         std::fs::create_dir_all(&dir)?;
-        if managed_program(home_root).is_some()
+        let program = dir.join(&version).join("codex");
+        if repair.is_none()
             && installed_version(home_root).as_deref() == Some(version.as_str())
+            && executable(&program)
+            && has_code_mode_host(&program)
         {
             return Ok(version);
         }
-        self.set(|j| j.message = format!("downloading Codex {version}"));
+        self.set(|j| j.message = format!("Downloading Codex {version} and its Code Mode helper"));
         let resp = http.get(&tarball).send().await?.error_for_status()?;
         let total = resp.content_length().unwrap_or(0);
         self.set(|j| j.total_bytes = total);
         let tmp = dir.join(".download.tgz");
-        let mut file = tokio::fs::File::create(&tmp).await?;
+        let _ = std::fs::remove_file(&tmp);
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .await?;
+        // Drop the incomplete archive on download, disk or checksum errors too.
+        struct Download(PathBuf);
+        impl Drop for Download {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _download = Download(tmp.clone());
         let mut hasher = Sha512::new();
         let mut done = 0u64;
         let mut stream = resp.bytes_stream();
@@ -260,70 +322,13 @@ impl Setup {
         file.flush().await?;
         drop(file);
         if hasher.finalize().as_slice() != expected.as_slice() {
-            let _ = std::fs::remove_file(&tmp);
-            bail!("the download does not match the checksum the npm registry publishes; nothing was installed");
+            bail!("The package checksum does not match the registry. Nothing was installed.");
         }
-        self.set(|j| j.message = "verified; unpacking".into());
-        let dest = dir.join(&version);
+        self.set(|j| j.message = "Checking Codex and its Code Mode helper".into());
         let staging = dir.join(format!(".{version}.staging"));
-        let _ = std::fs::remove_dir_all(&staging);
-        std::fs::create_dir_all(&staging)?;
-        let (tmp2, staging2) = (tmp.clone(), staging.clone());
-        tokio::task::spawn_blocking(move || -> Result<()> {
-            let f = std::fs::File::open(&tmp2)?;
-            let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(f));
-            let mut found = false;
-            for entry in ar.entries()? {
-                let mut entry = entry?;
-                if entry.path()?.as_ref() == Path::new(inner) {
-                    let out = staging2.join("codex");
-                    entry.unpack(&out)?;
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755))?;
-                    }
-                    found = true;
-                    break;
-                }
-            }
-            anyhow::ensure!(found, "the package has no codex program");
-            Ok(())
-        })
-        .await??;
-        let _ = std::fs::remove_file(&tmp);
-        // It must run and report the version it claims to be.
-        let out = tokio::process::Command::new(staging.join("codex"))
-            .arg("--version")
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .output()
-            .await?;
-        let reported = String::from_utf8_lossy(&out.stdout);
-        anyhow::ensure!(
-            reported.contains(&version),
-            "the installed program reports {:?}, expected {version}",
-            reported.trim()
-        );
-        let _ = std::fs::remove_dir_all(&dest);
-        std::fs::rename(&staging, &dest)?;
-        let link = dir.join("current");
-        let tmp_link = dir.join(".current.tmp");
-        let _ = std::fs::remove_file(&tmp_link);
-        std::os::unix::fs::symlink(&version, &tmp_link)?;
-        let previous = std::fs::read_link(&link).ok();
-        std::fs::rename(&tmp_link, &link)?;
-        for e in std::fs::read_dir(&dir)?.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let keep = name == version
-                || name == "current"
-                || previous
-                    .as_ref()
-                    .is_some_and(|p| p.as_os_str() == name.as_str());
-            if !keep && e.path().is_dir() {
-                let _ = std::fs::remove_dir_all(e.path());
-            }
-        }
+        let result = install_pair(&dir, &tmp, &staging, inner, &version).await;
+        discard_pair(&staging);
+        result?;
         Ok(version)
     }
 
@@ -445,6 +450,166 @@ impl Setup {
         }
         *self.login.lock().unwrap() = LoginState::default();
     }
+}
+
+/// Extract the two regular files from the verified platform package. Never
+/// apply archive paths, links, ownership or permission bits to the data home.
+fn unpack_pair(archive: &Path, staging: &Path, inner: &str) -> Result<()> {
+    let cli = Path::new(inner);
+    let host = cli.with_file_name(HOST);
+    let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(std::fs::File::open(archive)?));
+    for entry in ar.entries()? {
+        let mut entry = entry?;
+        let path = entry.path()?;
+        let name = if path.as_ref() == cli {
+            "codex"
+        } else if path.as_ref() == host.as_path() {
+            HOST
+        } else {
+            continue;
+        };
+        anyhow::ensure!(entry.header().entry_type().is_file(), "Invalid file for {name}.");
+        let mut file = std::fs::File::create_new(staging.join(name))?;
+        std::io::copy(&mut entry, &mut file)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+        }
+    }
+    anyhow::ensure!(executable(&staging.join("codex")), "The package has no Codex program.");
+    anyhow::ensure!(
+        has_code_mode_host(&staging.join("codex")),
+        "This package has no Code Mode helper. Use Update to get a complete version."
+    );
+    Ok(())
+}
+
+async fn check_program(path: PathBuf, arg: &str) -> Result<String> {
+    let out = tokio::time::timeout(
+        Duration::from_secs(15),
+        tokio::process::Command::new(path)
+            .arg(arg)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await??;
+    anyhow::ensure!(out.status.success(), "The program did not start correctly.");
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// A repair must never remove the working version first. Exchange the two
+/// directories in one filesystem operation. The old pair ends up in staging.
+#[cfg(target_os = "linux")]
+fn exchange_pair(staging: &Path, dest: &Path) -> Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let a = CString::new(staging.as_os_str().as_bytes())?;
+    let b = CString::new(dest.as_os_str().as_bytes())?;
+    // SAFETY: both paths are nul-terminated and stay alive for the syscall.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn exchange_pair(_: &Path, _: &Path) -> Result<()> {
+    bail!("KodoKuru repairs Codex on Linux only.")
+}
+
+// A version directory belongs to the installer only if it contains
+// nothing except the two expected program files (or a partial pair).
+fn managed_folder(folder: &Path) -> bool {
+    folder.symlink_metadata().is_ok_and(|m| m.is_dir())
+        && std::fs::read_dir(folder).is_ok_and(|mut entries| {
+            entries.all(|e| e.is_ok_and(|e| {
+                (e.file_name() == "codex" || e.file_name() == HOST)
+                    && e.file_type().is_ok_and(|kind| kind.is_file())
+            }))
+        })
+}
+
+fn discard_pair(folder: &Path) {
+    if managed_folder(folder) {
+        let _ = std::fs::remove_file(folder.join("codex"));
+        let _ = std::fs::remove_file(folder.join(HOST));
+        let _ = std::fs::remove_dir(folder);
+    }
+}
+
+async fn install_pair(
+    dir: &Path,
+    archive: &Path,
+    staging: &Path,
+    inner: &'static str,
+    version: &str,
+) -> Result<()> {
+    discard_pair(staging);
+    std::fs::create_dir(staging)?;
+    let (src, stage) = (archive.to_owned(), staging.to_owned());
+    tokio::task::spawn_blocking(move || unpack_pair(&src, &stage, inner)).await??;
+
+    let reported = check_program(staging.join("codex"), "--version")
+        .await
+        .context("Codex failed its startup check")?;
+    anyhow::ensure!(
+        reported.split_whitespace().last() == Some(version),
+        "The program does not report Codex {version}."
+    );
+    // The host supports --help but does not implement --version.
+    let help = check_program(staging.join(HOST), "--help")
+        .await
+        .context("The Code Mode helper failed its startup check")?;
+    anyhow::ensure!(help.contains(HOST), "The Code Mode helper did not identify itself.");
+
+    let dest = dir.join(version);
+    let link = dir.join("current");
+    let previous = std::fs::read_link(&link).ok();
+    match dest.symlink_metadata() {
+        Ok(_) => {
+            anyhow::ensure!(
+                managed_folder(&dest),
+                "The Codex folder contains unexpected files or links. Check it before you retry."
+            );
+            exchange_pair(staging, &dest).context("Cannot replace this Codex version safely")?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::rename(staging, &dest)?,
+        Err(e) => return Err(e.into()),
+    }
+    if previous.as_deref() == Some(Path::new(version)) {
+        return Ok(());
+    }
+    let tmp_link = dir.join(".current.tmp");
+    let _ = std::fs::remove_file(&tmp_link);
+    std::os::unix::fs::symlink(version, &tmp_link)?;
+    std::fs::rename(&tmp_link, &link)?;
+    // Keep the previous release and leave unrelated folders alone.
+    for e in std::fs::read_dir(dir)?.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if valid_version(&name)
+            && name != version
+            && previous.as_deref() != Some(Path::new(&name))
+            && e.file_type().is_ok_and(|t| t.is_dir())
+            && e.path().join("codex").is_file()
+        {
+            discard_pair(&e.path());
+        }
+    }
+    Ok(())
 }
 
 /// Sign Codex out (`codex logout`).

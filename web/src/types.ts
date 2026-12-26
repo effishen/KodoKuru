@@ -584,6 +584,7 @@ export interface EvalReport {
     mode?: "files" | "vm";
     planned_runs?: number;
     engine?: string;
+    model?: string;
     judge_engine?: string | null;
     runs: RunResult[];
   }[];

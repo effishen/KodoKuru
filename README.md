@@ -172,7 +172,9 @@ Use `--home DIR` or set `KODOKURU_HOME` to choose a different data home. The com
 
 ## Engine usage
 
-If a KodoKuru installation of Codex lacks the Code Mode helper, it uses KodoKuru’s tools directly. You can see this in **Settings → Engines**. Your sign-in, workspace permissions and VM rules stay the same. KodoKuru leaves custom Codex installations alone.
+Open **Settings → Engines → Codex (ChatGPT)** to manage Codex. **Install Codex** and **Update** use the latest version. Select **Repair** to reinstall the version you have. This restores the matching Code Mode helper without changing your sign-in or workspaces. If the helper is missing, Codex can use KodoKuru’s tools directly until you repair it.
+
+KodoKuru checks the package checksum and starts both programs to verify them before switching versions. It keeps `codex` and `codex-code-mode-host` together in `~/KodoKuruData/tools/codex/<version>/` or the same location in your configured home. The repair control applies only to copies managed by KodoKuru.
 
 Select **Engine usage** at the bottom of the sidebar. On a phone, open the menu first.
 
@@ -234,6 +236,10 @@ Select a group or use the individual boxes. **Clear** deselects everything. **Al
 **VM cases** require a successful VM check in **Settings → About**. The built-in cases also require network isolation. Setup may download an image and packages. KodoKuru blocks outbound connections from the guest before the task. Each run gets a fresh VM named `eval`. KodoKuru removes it after the run and reports any cleanup failure. File-only cases cannot run shell commands. Neither mode asks the agent to provision a VM.
 
 ### Read the results
+
+Each result shows the test names, run label, time and task model before you expand it. **Sort by** lets you choose **Newest first**, **Model** or **Test**. Older results use the saved engine name when the model is unknown. Tests from the same run stay together.
+
+Select **Delete** on a result to remove that report. **Clear results** removes all results shown in the confirmation, excluding live runs. Both actions permanently delete the reports, saved replies and temporary eval workspaces after you confirm. Test cases, regular workspaces and agents stay intact.
 
 - **Passed** means every required check passed. **Failed** means at least one result failed a check.
 - **Skipped** means a prerequisite was unavailable. **Error** means the task or its setup failed to complete. **Ungraded** means a check could not return a verdict and no other check failed. These runs and cancelled runs do not count toward the pass rate. An incomplete comparison cannot promote a skill.
