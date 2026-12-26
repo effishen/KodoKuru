@@ -229,7 +229,7 @@ An active tool can finish. KodoKuru skips remaining calls from the old request a
 
 ## Review chat activity
 
-KodoKuru groups consecutive tool calls and progress updates in chat. The current group starts open. As soon as the agent sends visible reply text, earlier activity folds. If the agent keeps working, the next group starts open. Select a group heading to expand or collapse it. Select an individual tool to see the request and result.
+KodoKuru groups consecutive tool calls and progress updates in chat. Every group starts collapsed, including the one the agent is working on. Select the heading to expand it. Select a tool to see its request and result. If you open a group while the agent works, it stays open as updates arrive and folds when the agent replies. You can open it again at any time.
 
 Replies, attachments, warnings and pending approval requests stay visible. A collapsed group shows its tool count and any failures. Opening or closing it does not change the saved conversation.
 
