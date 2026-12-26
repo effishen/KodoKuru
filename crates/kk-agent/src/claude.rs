@@ -557,6 +557,19 @@ impl Stream {
                 let ev = &m["event"];
                 match ev["type"].as_str() {
                     Some("message_start") => out.push(Out::Generating),
+                    Some("message_delta") => {
+                        // The final count includes all previous output for
+                        // this message. The assistant block may have arrived
+                        // with only the provisional count from message_start.
+                        let n = ev["usage"]["output_tokens"].as_u64()
+                            .and_then(|n| u32::try_from(n).ok());
+                        if let (Some(p), Some(n)) = (self.pending.as_mut(), n) {
+                            let usage = p.usage.get_or_insert_with(|| {
+                                claude_usage(&ev["usage"], UsageScope::Request)
+                            });
+                            usage.completion_tokens = n;
+                        }
+                    }
                     Some("message_stop") => self.flush(&mut out),
                     Some("content_block_delta") => match ev["delta"]["type"].as_str() {
                         Some("text_delta") => out.push(Out::Delta { text: ev["delta"]["text"].as_str().map(str::to_string), reasoning: None }),
@@ -598,6 +611,11 @@ impl Stream {
                 // record it (with the text before it) right away, so the
                 // log shows the call before anything it causes.
                 if !p.calls.is_empty() {
+                    // Tool blocks are published before the message finishes.
+                    // Their provisional output is not a final token count.
+                    if let Some(usage) = &mut p.usage {
+                        usage.completion_tokens = 0;
+                    }
                     self.flush(&mut out);
                 }
             }

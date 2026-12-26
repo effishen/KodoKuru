@@ -377,8 +377,9 @@ impl Stream {
         {
             (UsageScope::Turn, (Some(delta.input), delta.cached, Some(delta.output)))
         } else {
-            // Keep the CLI report available for inspection only.
-            (UsageScope::Session, (input, cached, output))
+            // The inspector can read validated session totals separately.
+            // No additive fields may contain a resumed session report.
+            (UsageScope::Session, (None, None, None))
         };
         let narrow = |n: u64| u32::try_from(n).ok();
         let prompt = counts.0.and_then(narrow);
