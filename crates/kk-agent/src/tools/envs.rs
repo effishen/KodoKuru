@@ -403,7 +403,7 @@ impl Tool for VmAction {
             name: self.name().into(),
             arguments: json!({"name": name, "local_dirs": r.local_dirs}).to_string(),
         };
-        let decision = w.request_approval(&ctx.agent.id, &call, summary, false, &ctx.cancel).await?;
+        let decision = w.request_approval(&ctx.agent.id, &call, summary, false, &ctx.ctl).await?;
         anyhow::ensure!(decision.approved, "VM change declined. Do not retry. {}", decision.note.trim());
         anyhow::ensure!(
             !ctx.cancel.is_cancelled() && w.restriction(&ctx.agent)?.is_none(),

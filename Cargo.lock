@@ -1322,6 +1322,7 @@ dependencies = [
  "chrono",
  "futures",
  "hex",
+ "kcore",
  "kk-agent",
  "kk-core",
  "kk-env",

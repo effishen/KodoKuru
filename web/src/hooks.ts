@@ -126,6 +126,15 @@ export function useWorkspace(id: string | null) {
           };
         });
       } else if (m.live === "phase") {
+        if (m.phase === "steering" || m.phase === "waiting") {
+          // An interrupted request has no final Assistant event.
+          setStreams((s) => {
+            if (!s[m.agent_id]) return s;
+            const next = { ...s };
+            delete next[m.agent_id];
+            return next;
+          });
+        }
         setPhases((p) => ({ ...p, [m.agent_id]: m.phase }));
       } else if (m.live === "env_log") {
         setEnvLogs((l) => ({ ...l, [m.name]: [...(l[m.name] ?? []), m.line].slice(-300) }));

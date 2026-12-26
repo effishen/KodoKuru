@@ -38,5 +38,5 @@ hex.workspace = true
 zip.workspace = true
 tempfile = "3"
 
-[dev-dependencies]
+kk-llm.workspace = true
 reqwest.workspace = true

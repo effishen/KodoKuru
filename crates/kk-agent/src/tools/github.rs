@@ -143,7 +143,7 @@ impl Tool for GitHub {
             }).to_string(),
         };
         let summary = format!("{} · {} ({})", plan.label(), repo.name, repo.visibility);
-        let decision = w.request_approval(&ctx.agent.id, &call, summary, false, &ctx.cancel).await?;
+        let decision = w.request_approval(&ctx.agent.id, &call, summary, false, &ctx.ctl).await?;
         ensure!(decision.approved, "The admin denied the request. Do not retry it.");
         let authorized = authorize(w, g).await?;
         let g = &authorized;

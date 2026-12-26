@@ -546,6 +546,12 @@ async fn run_turns(
         let agents = ws.agents()?;
         let hist = context::load(store, &agent.id)?;
         gate.seen_through = hist.events.last().map_or(0, |e| e.seq);
+        let turn = ctl.for_prompt(agent, gate.seen_through);
+        let ctl = &turn;
+        let tctx = ToolCtx {
+            ctl: turn.clone(),
+            ..tctx.clone()
+        };
         let msgs = context::to_messages(&hist, &agents, text_mode, engine.reasoning_history);
         let size = context::approx_tokens(&msgs, &system, tools_chars);
         if size > budget {
@@ -589,6 +595,10 @@ async fn run_turns(
         .await
         {
             Ok(r) => r,
+            Err(_) if agent.is_main() && ctl.stale() && !ctl.cancel.is_cancelled() => {
+                gate = Gate::default();
+                continue;
+            }
             Err(Abort::Fail(e))
                 if e.downcast_ref::<Overflow>().is_some() && !compacted_for_overflow =>
             {
@@ -608,6 +618,7 @@ async fn run_turns(
         // Do not act on a stale local response. The next request includes
         // the follow-up in its original position, before any tool is run.
         if matches!(mode, Mode::Main { .. }) && gate.newer_input(ws, agent)? {
+            gate = Gate::default();
             continue;
         }
 
@@ -713,6 +724,13 @@ async fn run_turns(
                 settings.max_parallel_helpers.max(1) as usize,
             )
             .await?;
+            if ctl.stale() {
+                if !agent.is_main() {
+                    return exit_cancelled();
+                }
+                gate = Gate::default();
+                continue;
+            }
             steps += 1;
             let limit = settings.max_steps_per_run;
             if limit > 0 && steps >= limit {
@@ -1299,6 +1317,7 @@ async fn call_llm(
                 tokio::select! {
                     p = sem.acquire_owned() => p.map_err(|e| anyhow!("{e}"))?,
                     _ = ctl.cancel.cancelled() => return exit(Exit::Cancelled),
+                    _ = ctl.corrected(), if purpose != "compaction" => return exit(Exit::Cancelled),
                 }
             }
         };
@@ -1343,10 +1362,13 @@ async fn call_llm(
             );
         };
         let started = std::time::Instant::now();
-        let r = rt
-            .client
-            .chat(engine, key, req, &mut on_event, &ctl.cancel)
-            .await;
+        // Abort only this obsolete generation. The run, its files and
+        // the separate Stop button's cancellation token remain intact.
+        let r = tokio::select! {
+            biased;
+            _ = ctl.corrected(), if purpose != "compaction" => Err(LlmError::Cancelled),
+            response = rt.client.chat(engine, key, req, &mut on_event, &ctl.cancel) => response,
+        };
         drop(permit);
         record_call(ws, agent_id, engine, req, purpose, &r, started);
         match r {
@@ -1392,6 +1414,7 @@ async fn call_llm(
                 tokio::select! {
                     _ = tokio::time::sleep(backoff) => {}
                     _ = ctl.cancel.cancelled() => return exit(Exit::Cancelled),
+                    _ = ctl.corrected(), if purpose != "compaction" => return exit(Exit::Cancelled),
                 }
                 backoff = (backoff * 2).min(Duration::from_secs(60));
             }
@@ -1414,6 +1437,9 @@ pub(crate) async fn execute_tool(
     tools: &[Arc<dyn Tool>],
     call: &ToolCall,
 ) -> Result<(String, bool), Abort> {
+    if ctx.ctl.stale() {
+        return Ok(("Skipped after a new user message.".into(), true));
+    }
     let Some(tool) = tools.iter().find(|t| t.name() == call.name) else {
         let names = tools
             .iter()
@@ -1454,7 +1480,7 @@ pub(crate) async fn execute_tool(
     let mut preface = String::new();
     if let Some(summary) = tool.approval(ctx, &args).await {
         match ws
-            .request_approval(&ctx.agent.id, call, summary, tool.editable(), &ctx.cancel)
+            .request_approval(&ctx.agent.id, call, summary, tool.editable(), &ctx.ctl)
             .await
         {
             Ok(a) if a.approved => {
@@ -1472,6 +1498,12 @@ pub(crate) async fn execute_tool(
                         a.note.trim()
                     ));
                 }
+            }
+            Ok(_) if ctx.ctl.stale() => {
+                return Ok((
+                    "An updated request superseded the pending approval.".into(),
+                    true,
+                ));
             }
             Ok(a) => {
                 let note = if a.note.is_empty() {
@@ -1495,6 +1527,9 @@ pub(crate) async fn execute_tool(
     }
     if ctx.cancel.is_cancelled() {
         return exit(Exit::Cancelled);
+    }
+    if ctx.ctl.stale() {
+        return Ok(("Skipped after a new user message.".into(), true));
     }
     let source = crate::refs::source_of(ws, &call.name, &args);
     let fut = tool.run(ctx, args);
@@ -1580,6 +1615,7 @@ async fn self_check(
     };
     let resp = match call_llm(ws, &agent.id, engine, key, &req, ctl, false, "self_check").await {
         Ok(r) => r,
+        Err(_) if ctl.stale() && !ctl.cancel.is_cancelled() => return Ok(Verdict::Unknown),
         Err(Abort::Fail(e)) if e.downcast_ref::<Overflow>().is_some() => {
             return Ok(Verdict::Unknown)
         }

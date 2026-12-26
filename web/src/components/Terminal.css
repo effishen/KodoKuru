@@ -32,6 +32,23 @@ THE SOFTWARE.
   font-size: 18px;
   overflow-wrap: anywhere;
 }
+.term-host-card {
+  padding: clamp(16px, 3vw, 24px);
+  margin-top: 16px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.term-host-title {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.term-host-title strong { font-weight: 600; font-size: 16px; }
+.term-host-title svg { color: var(--accent); flex: none; }
+.term-host-card > p { margin: 16px 0; }
+.term-host-card > p:last-child { margin-bottom: 0; }
+.term-hint { font-size: 13px; color: var(--muted); }
 .kk-terminal {
   color: var(--text);
   background: var(--card);
@@ -56,7 +73,20 @@ THE SOFTWARE.
 }
 .kk-terminal.confirm {
   width: min(460px, 94vw);
-  height: auto;
+  height: fit-content;
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  overflow-y: auto;
+}
+.kk-terminal.confirm form {
+  flex: none;
+  min-width: 0;
+}
+.kk-terminal.confirm label { font-weight: 500; min-width: 0; }
+.kk-terminal.confirm input { min-width: 0; font-weight: 400; }
+.kk-terminal.confirm .error { font-size: 13px; }
+.kk-terminal.confirm .term-screen {
+  display: none;
 }
 .kk-terminal::backdrop {
   background: #14120f80;
@@ -135,7 +165,7 @@ THE SOFTWARE.
   display: flex;
   align-items: center;
   gap: 4px;
-  overflow-x: auto;
+  flex-wrap: wrap;
 }
 .term-keys .btn {
   flex: none;
@@ -155,4 +185,6 @@ THE SOFTWARE.
   .term-screen { padding: 6px; }
   .term-status .muted { display: none; }
   .term-keys { width: 100%; }
+  .kk-terminal.confirm input { font-size: 16px; }
+  .kk-terminal.confirm form { padding: 14px; gap: 12px; }
 }

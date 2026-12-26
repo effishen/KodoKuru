@@ -275,7 +275,7 @@ impl Tool for PublishSkill {
                 arguments: json!({"name": name, "preview": skill.to_markdown()}).to_string(),
             };
             let a = w
-                .request_approval(&ctx.agent.id, &call, summary, false, &ctx.cancel)
+                .request_approval(&ctx.agent.id, &call, summary, false, &ctx.ctl)
                 .await?;
             if !a.approved {
                 bail!("Sharing declined. Keep the local copy. Do not request this change again without user direction.");
@@ -360,7 +360,7 @@ impl Tool for ManageShared {
                 "preview": review.skill.to_markdown(), "activation": review.activation,
             }).to_string(),
         };
-        let decision = w.request_approval(&ctx.agent.id, &call, action, false, &ctx.cancel).await?;
+        let decision = w.request_approval(&ctx.agent.id, &call, action, false, &ctx.ctl).await?;
         ensure!(decision.approved, "The admin declined this change. Leave the shared skill alone.");
         let _guard = w.rt.skill_guard.lock().await;
         ensure!(self.available(ctx).await && !ctx.cancel.is_cancelled()
