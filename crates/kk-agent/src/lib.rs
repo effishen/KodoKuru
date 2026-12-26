@@ -9,6 +9,7 @@ pub mod codex;
 pub mod codex_setup;
 pub mod context;
 pub mod evals;
+pub mod github;
 pub mod mcp;
 pub mod prompt;
 pub mod refs;

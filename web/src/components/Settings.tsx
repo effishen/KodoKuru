@@ -7,6 +7,7 @@ import { VmCheck } from "./VmCheck";
 import { Close, Download } from "./Icons";
 import { confirmDialog } from "./Dialog";
 import { WorkspaceReferences } from "./References";
+import { GitHub } from "./GitHub";
 import { Check, Field, FieldGroup, InfoTip } from "./Field";
 import {
   Engines,
@@ -34,6 +35,7 @@ type Tab =
   | "monitoring"
   | "users"
   | "engines"
+  | "github"
   | "secrets"
   | "prompts"
   | "skills"
@@ -62,6 +64,7 @@ export function Settings({
     ? [
         "engines",
         "monitoring",
+        "github",
         "secrets",
         "skills",
         "prompts",
@@ -101,6 +104,7 @@ export function Settings({
       <div className="settings-body">
         {tab === "engines" && <Engines health={health} />}
         {isAdmin && tab === "monitoring" && <MonitoringSettings />}
+        {isAdmin && tab === "github" && <GitHub />}
         {tab === "secrets" && <Secrets />}
         {tab === "prompts" && <Prompts />}
         {tab === "skills" && <Skills />}
@@ -117,6 +121,7 @@ export function Settings({
 const TAB_LABELS: Record<Tab, string> = {
   engines: "Engines",
   monitoring: "Monitoring",
+  github: "GitHub",
   secrets: "Secrets",
   skills: "Skills",
   prompts: "Working styles",

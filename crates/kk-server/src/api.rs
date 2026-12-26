@@ -448,6 +448,7 @@ pub async fn set_owner(
     let _guard = st.rt.skill_guard.lock().await;
     if w.owner() != r.owner {
         check_owner_change(&st, &w.owner(), Some(w.id()), Some(&r.owner)).await?;
+        kk_agent::github::forget(&st.rt, w.id()).await?;
     }
     // The new owner's rules (engines, VM-only) apply to
     // the next run.
@@ -828,6 +829,30 @@ pub async fn codex_logout(State(st): State<AppState>, _a: Admin) -> R {
     let rt = st.rt.clone();
     tokio::spawn(async move { rt.check_health().await });
     Ok(Json(json!({"ok": true})))
+}
+
+// GitHub grants are managed by admins only. Never return a vault record.
+pub async fn github_connections(State(st): State<AppState>, _a: Admin) -> R {
+    Ok(Json(kk_agent::github::settings(&st.rt).await?))
+}
+
+pub async fn connect_github(
+    State(st): State<AppState>, Admin(a): Admin, Json(r): Json<kk_agent::github::Connect>,
+) -> R {
+    Ok(Json(kk_agent::github::connect(&st.rt, &a.user.id, r).await?))
+}
+
+pub async fn test_github(
+    State(st): State<AppState>, _a: Admin, Path(revision): Path<String>,
+) -> R {
+    Ok(Json(kk_agent::github::test(&st.rt, &revision).await?))
+}
+
+pub async fn disconnect_github(
+    State(st): State<AppState>, _a: Admin, Path(revision): Path<String>,
+) -> R {
+    kk_agent::github::disconnect(&st.rt, &revision).await?;
+    Ok(Json(json!({"ok":true})))
 }
 
 pub async fn list_secrets(State(st): State<AppState>, _a: Admin) -> R {
@@ -2026,11 +2051,11 @@ pub async fn resolve_approval(
         && w.pending_approvals()
             .iter()
             .any(|p| p["approval_id"] == apid && matches!(p["tool"].as_str(),
-                Some("publish_skill" | "rename_shared_skill" | "delete_shared_skill")))
+                Some("publish_skill" | "rename_shared_skill" | "delete_shared_skill" | "github_write" | "github_import")))
     {
         return Err(err(
             StatusCode::FORBIDDEN,
-            "Only an admin can review a shared skill.",
+            "Only an admin can review this request.",
         ));
     }
     w.resolve_approval(&apid, r.approved, &r.note, r.arguments)?;

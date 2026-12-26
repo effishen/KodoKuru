@@ -10,6 +10,7 @@ pub use board::render_checklist;
 pub(crate) mod delegate;
 pub(crate) mod envs;
 mod fs;
+mod github;
 pub(crate) mod ledger;
 mod media;
 mod plan;
@@ -133,6 +134,7 @@ impl Tool for MonitorStatus {
 pub fn all() -> Vec<Arc<dyn Tool>> {
     let mut v: Vec<Arc<dyn Tool>> = Vec::new();
     v.extend(fs::tools());
+    v.extend(github::tools());
     v.extend(shell::tools());
     v.extend(board::tools());
     v.extend(skills::tools());
