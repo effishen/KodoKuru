@@ -922,26 +922,6 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
         </div>
         <div className="side-foot">
           <EngineUsage admin={isAdmin} workspace={wsId} health={health} />
-          <div className="engines-mini">
-            {health.map((h) => (
-              <span
-                key={h.id}
-                className="engine-chip"
-                title={`${h.id}: ${h.status}${h.detail ? " — " + h.detail : ""}`}
-              >
-                <span className={`dot-s ${h.status}`} /> {h.id}
-                {h.busy > 0 && (
-                  <span className="muted">
-                    {" "}
-                    {h.busy}/{h.capacity}
-                  </span>
-                )}
-              </span>
-            ))}
-            {!health.length && (
-              <span className="muted small">No engines configured</span>
-            )}
-          </div>
           {vmChecked !== true && isAdmin && (
             <button className="vm-hint" onClick={() => setSettings(true)}>
               {vmChecked === false

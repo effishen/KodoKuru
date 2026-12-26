@@ -486,7 +486,9 @@ export interface EngineHealth {
   transport?: "tls" | "local" | "plain";
   backend_context?: number | null;
   limits?: EngineLimits | null;
-  /** Claude Code engines: version and sign-in (no account details). */
+  /** Only engines using the shared Codex sign-in have a ChatGPT allowance. */
+  allowance?: "chatgpt";
+  /** Claude Code and Codex sign-in state, without account details. */
   claude?: {
     version?: string;
     signed_in?: boolean;
