@@ -195,6 +195,12 @@ Safeguards are off by default. As an administrator, select your workspace or age
 
 If KodoKuru cannot verify the allowance, a protected run pauses. The allowance check uses the existing Codex sign-in. It opens no listening port. KodoKuru keeps the reading in memory and saves your choice in the workspace settings.
 
+## Review chat activity
+
+KodoKuru groups consecutive tool calls and progress updates in chat. The current group starts open. As soon as the agent sends visible reply text, earlier activity folds. If the agent keeps working, the next group starts open. Select a group heading to expand or collapse it. Select an individual tool to see the request and result.
+
+Replies, attachments, warnings and pending approval requests stay visible. A collapsed group shows its tool count and any failures. Opening or closing it does not change the saved conversation.
+
 ## Rebuild or remove a workspace VM
 
 Open the workspace and select **VMs** in the right panel. Drag the panel’s left edge to resize it. You can also focus the divider and press the left or right arrow key. Double-click the divider or press Enter to reset it. KodoKuru saves the width in your layout. Narrow screens have a separate width.

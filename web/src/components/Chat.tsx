@@ -929,6 +929,66 @@ function RewindDialog({
   );
 }
 
+type Activity = {
+  key: string;
+  body: React.ReactNode[];
+  calls: number;
+  updates: number;
+  failed: number;
+};
+
+function ActivityBatch({ batch, answered }: { batch: Activity; answered: boolean }) {
+  const [open, setOpen] = useState(!answered);
+  const { calls, updates, failed } = batch;
+  const summary = [
+    calls && `${calls} tool call${calls === 1 ? "" : "s"}`,
+    updates && `${updates} update${updates === 1 ? "" : "s"}`,
+  ].filter(Boolean).join(" · ");
+  return (
+    <div className="chat-batch">
+      <button type="button" className="collapse-head" aria-expanded={open}
+        onClick={() => setOpen(!open)}>
+        <Chevron size={14} open={open} />
+        <span>{summary}</span>
+        {failed > 0 && <span className="batch-failed"> · {failed} failed</span>}
+      </button>
+      {open && <div className="batch-body">{batch.body}</div>}
+    </div>
+  );
+}
+
+// Only visible replies close earlier activity. In a mixed event, the text
+// follows thinking and precedes the next set of tool calls.
+function conversationRows(scope: string, results: Map<string, ToolResultEv>) {
+  const rows: (Activity | { node: React.ReactNode })[] = [];
+  let lastReply = -1;
+  const show = (node: React.ReactNode) => { rows.push({ node }); };
+  const reply = (node: React.ReactNode) => {
+    lastReply = rows.length;
+    show(node);
+  };
+  const activity = (seq: number, node: React.ReactNode, calls: ToolCall[] = []) => {
+    const last = rows.at(-1);
+    const batch: Activity = last && "body" in last ? last : {
+      key: `${scope}-${seq}-${calls.length ? "tools" : "update"}`,
+      body: [], calls: 0, updates: 0, failed: 0,
+    };
+    if (batch !== last) rows.push(batch);
+    batch.body.push(node);
+    batch.calls += calls.length;
+    if (!calls.length) batch.updates++;
+    for (const call of calls) if (results.get(call.id)?.is_error) batch.failed++;
+  };
+  const render = () => rows.map((row, index) => {
+    if ("node" in row) return row.node;
+    const answered = index < lastReply;
+    // Reset the toggle only once, when a reply first follows this batch.
+    // Manual reopens survive later stream deltas, results and replies.
+    return <ActivityBatch key={row.key + (answered ? "-past" : "-current")} batch={row} answered={answered} />;
+  });
+  return { show, reply, activity, render };
+}
+
 function Timeline({
   agentId,
   ctx,
@@ -941,9 +1001,11 @@ function Timeline({
   const { ws, events, streams, showInternal } = ctx;
   const results = useMemo(() => {
     const m = new Map<string, ToolResultEv>();
-    for (const e of events) if (e.type === "tool_result") m.set(e.call_id, e);
+    for (const e of events) {
+      if (e.type === "tool_result" && e.agent_id === agentId) m.set(e.call_id, e);
+    }
     return m;
-  }, [events]);
+  }, [events, agentId]);
   const resolutions = useMemo(() => {
     const m = new Map<string, Extract<KEvent, { type: "approval_resolved" }>>();
     for (const e of events)
@@ -986,9 +1048,13 @@ function Timeline({
       ),
     [events],
   );
-  const items: React.ReactNode[] = [];
-  const push = (seq: number, node: React.ReactNode) =>
-    gone(seq) || items.push(node);
+  const { show, reply, activity, render } = conversationRows(
+    `${ws.manifest.id}-${agentId}`,
+    results,
+  );
+  const push = (seq: number, node: React.ReactNode) => {
+    if (!gone(seq)) activity(seq, node);
+  };
   for (const e of events) {
     if (e.type === "rewind") continue;
     // Workspace-wide events shown in the main conversation.
@@ -1024,7 +1090,7 @@ function Timeline({
     switch (e.type) {
       case "message": {
         if (e.from.kind === "user") {
-          items.push(
+          show(
             nested ? (
               <div key={e.seq} className="row user">
                 <div className="bubble">{e.text}</div>
@@ -1040,7 +1106,7 @@ function Timeline({
           );
         } else if (e.from.kind === "workspace") {
           const f = e.from;
-          items.push(
+          show(
             <div
               key={e.seq}
               className={`ws-msg ${f.answer ? "answer" : "question"}`}
@@ -1065,13 +1131,13 @@ function Timeline({
           /^(You can now read the workspace|New in the workspace) /.test(e.text)
         ) {
           // What is new in a referenced workspace: always shown, short.
-          items.push(
+          show(
             <div key={e.seq} className="notice info small ref-notice">
               <Markdown text={e.text} />
             </div>,
           );
         } else if (e.kind.kind === "delegation") {
-          items.push(
+          activity(e.seq,
             <Collapsible
               key={e.seq}
               className="harness"
@@ -1081,7 +1147,7 @@ function Timeline({
             </Collapsible>,
           );
         } else if (showInternal) {
-          items.push(
+          activity(e.seq,
             <Collapsible
               key={e.seq}
               className="harness"
@@ -1095,28 +1161,43 @@ function Timeline({
         }
         break;
       }
-      case "assistant":
-        items.push(
-          <div key={e.seq} className="row assistant">
-            {e.reasoning && (
+      case "assistant": {
+        const hasText = !!e.content.trim();
+        const hasCalls = e.tool_calls.length > 0;
+        const thinking = !!e.reasoning?.trim();
+        if (thinking) {
+          activity(e.seq,
+            <div key={`thinking-${e.seq}`}>
               <Thinking
-                text={e.reasoning}
+                text={e.reasoning ?? ""}
                 speed={e.usage?.sections?.find((x) => x.kind === "thinking")}
               />
-            )}
-            {e.content.trim() && <Markdown text={e.content} />}
-            {e.cut_off && (
-              <div className="notice warn small">
-                Cut off (
-                {e.cut_off.reason === "length"
-                  ? "output limit"
-                  : e.cut_off.reason}
-                ); not accepted as a final reply.
-                {e.cut_off.dropped_calls.length > 0 &&
-                  ` Unfinished tool call(s) not run: ${e.cut_off.dropped_calls.join(", ")}.`}
-              </div>
-            )}
-            {e.tool_calls.length > 0 && (
+              {!hasCalls && !hasText && <SpeedLine usage={e.usage} />}
+            </div>,
+          );
+        }
+        if (hasText) {
+          reply(
+            <div key={e.seq} className="row assistant">
+              <Markdown text={e.content} />
+              {!hasCalls && <SpeedLine usage={e.usage} />}
+            </div>,
+          );
+        }
+        if (e.cut_off) {
+          show(
+            <div key={`cut-${e.seq}`} className="notice warn small">
+              Cut off (
+              {e.cut_off.reason === "length" ? "output limit" : e.cut_off.reason}
+              ). This reply is incomplete.
+              {e.cut_off.dropped_calls.length > 0 &&
+                ` Unfinished tool calls were skipped. ${e.cut_off.dropped_calls.join(", ")}.`}
+            </div>,
+          );
+        }
+        if (hasCalls) {
+          activity(e.seq,
+            <div key={`calls-${e.seq}`} className="row assistant">
               <div className="tools">
                 {e.tool_calls.map((c) => (
                   <ToolRow
@@ -1129,24 +1210,31 @@ function Timeline({
                   />
                 ))}
               </div>
-            )}
-            <SpeedLine usage={e.usage} />
-          </div>,
-        );
+              <SpeedLine usage={e.usage} />
+            </div>,
+            e.tool_calls,
+          );
+        }
         break;
-      case "approval_requested":
-        items.push(
+      }
+      case "approval_requested": {
+        const pending = pendingApprovals.has(e.approval_id);
+        const resolved = resolutions.get(e.approval_id);
+        const card = (
           <ApprovalCard
             key={e.seq}
             ev={e}
             wsId={ws.manifest.id}
-            pending={pendingApprovals.has(e.approval_id)}
-            resolved={resolutions.get(e.approval_id)}
-          />,
+            pending={pending}
+            resolved={resolved}
+          />
         );
+        if (pending || !resolved) show(card);
+        else activity(e.seq, card);
         break;
+      }
       case "compaction":
-        items.push(
+        activity(e.seq,
           <Collapsible
             key={e.seq}
             className="divider-c"
@@ -1159,14 +1247,14 @@ function Timeline({
       case "run_state":
       case "shutdown": {
         const w = waits.get(e.seq);
-        if (w?.end) items.push(<WaitLine key={e.seq} start={e.ts} w={w} />);
+        if (w?.end) activity(e.seq, <WaitLine key={e.seq} start={e.ts} w={w} />);
         break;
       }
       case "attachment":
-        items.push(<AttachmentCard key={e.seq} wsId={ws.manifest.id} e={e} />);
+        show(<AttachmentCard key={e.seq} wsId={ws.manifest.id} e={e} />);
         break;
       case "time_taken":
-        items.push(<TimeTaken key={e.seq} e={e} />);
+        show(<TimeTaken key={e.seq} e={e} />);
         break;
       case "verification": {
         const label: Record<string, string> = {
@@ -1197,7 +1285,7 @@ function Timeline({
             </span>
           </span>
         );
-        items.push(
+        show(
           linked ? (
             <Collapsible
               key={e.seq}
@@ -1218,7 +1306,7 @@ function Timeline({
         break;
       }
       case "plan_approved":
-        items.push(
+        activity(e.seq,
           <Collapsible
             key={e.seq}
             className="divider-c"
@@ -1235,7 +1323,7 @@ function Timeline({
         // Superseded by the verification chip that links the same review.
         if (e.level === "review" && e.link && verifiedLinks.has(e.link)) break;
         const linked = e.link ? agentsById.get(e.link)?.agent : undefined;
-        items.push(
+        const notice = (
           linked ? (
             <Collapsible
               key={e.seq}
@@ -1248,27 +1336,28 @@ function Timeline({
             <div key={e.seq} className={`notice ${e.level}`}>
               {e.text}
             </div>
-          ),
+          )
         );
+        if (["info", "check", "progress"].includes(e.level) && !linked) activity(e.seq, notice);
+        else show(notice);
         break;
       }
     }
   }
   const s = streams[agentId];
-  if (s) {
-    items.push(
+  if (s?.reasoning.trim()) {
+    activity(Infinity, <Thinking key="live-thinking" text={s.reasoning} live={!s.text.trim()} />);
+  }
+  if (s?.text.trim()) {
+    reply(
       <div key="live" className="row assistant live">
-        <Thinking text={s.reasoning} live={!s.text} />
-        {s.text && <Markdown text={s.text + " ▍"} />}
+        <Markdown text={s.text + " ▍"} />
       </div>,
     );
   }
+  const items = render();
   if (nested && !items.length)
-    items.push(
-      <div key="empty" className="muted small">
-        Starting…
-      </div>,
-    );
+    return <div className="muted small">Starting…</div>;
   return <>{items}</>;
 }
 
