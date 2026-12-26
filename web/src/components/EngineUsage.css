@@ -1,32 +1,75 @@
-.usage-open {
+.side-label.usage-label {
+  padding: 0 4px 7px;
+}
+.engines-mini {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 7px 6px;
-  width: 100%;
-  margin-bottom: 6px;
-  color: var(--text);
-  background: transparent;
-  font-size: 13px;
-  border: 0;
-  border-radius: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+  max-height: min(216px, 30dvh);
+  overflow-y: auto;
 }
-.usage-open:hover {
-  background: var(--bubble);
+.engine-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 4px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-.usage-open b {
-  margin-left: auto;
+.engine-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.engine-chip b {
   color: var(--ok);
   font-weight: 600;
-  font-size: 12px;
 }
-.usage-open.low {
+.engine-chip.low {
   background: var(--warn-soft);
+  border-color: var(--warn);
 }
-.usage-open.low b,
+.engine-chip.low b,
 .usage-warning {
   color: var(--warn);
   font-weight: 600;
+}
+.engine-chip:hover {
+  background: var(--bubble);
+  border-color: var(--border-strong);
+}
+.engine-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+@media (pointer: coarse) {
+  .engine-chip {
+    min-height: 36px;
+  }
+}
+.usage-engine,
+.usage-health {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.usage-engine select {
+  flex: 1;
+  width: 0;
+}
+.usage-health {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
 }
 .modal.usage-dialog {
   color: var(--text);
@@ -164,7 +207,7 @@
 .usage-table tr + tr {
   border-top: 1px solid var(--border);
 }
-.usage-table :is(th, td):nth-child(n + 3) {
+.usage-table :is(th, td):nth-last-child(-n + 3) {
   text-align: right;
   white-space: nowrap;
 }

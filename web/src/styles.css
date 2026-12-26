@@ -293,22 +293,6 @@ code {
   border-top: 1px solid var(--border);
   padding: 10px 12px;
 }
-.engines-mini {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-.engine-chip {
-  font-size: 12px;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 20px;
-  padding: 1px 8px;
-}
 .foot-actions {
   display: flex;
   align-items: center;

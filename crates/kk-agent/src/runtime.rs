@@ -37,6 +37,9 @@ pub struct EngineHealth {
     /// key exchange when the server supports it), `local` (plain HTTP to this
     /// machine) or `plain` (plain HTTP over the network: readable on the way).
     pub transport: String,
+    /// Which shared allowance this engine uses, without any account data.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowance: Option<&'static str>,
     /// Claude Code and Codex engines: version and sign-in state (no
     /// account details).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -533,6 +536,8 @@ impl Runtime {
                 transport: engine_transport(&e.base_url).into(),
                 backend_context: None,
                 limits: None,
+                allowance: (e.backend == EngineBackend::Codex && e.api_key.is_empty())
+                    .then_some("chatgpt"),
                 claude: None,
             };
             if e.backend == EngineBackend::ClaudeCode {
@@ -609,6 +614,10 @@ impl Runtime {
                             .is_empty()
                             .then(Vec::new)
                             .unwrap_or_else(|| vec![e.model.clone()]);
+                        // Codex itself can be signed in with an API key.
+                        if v["method"] == "api_key" {
+                            h.allowance = None;
+                        }
                         h.claude = Some(v);
                     }
                     Err(err) => {

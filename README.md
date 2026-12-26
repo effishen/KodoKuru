@@ -176,9 +176,9 @@ Open **Settings → Engines → Codex (ChatGPT)** to manage Codex. **Install Cod
 
 KodoKuru checks the package checksum and starts both programs to verify them before switching versions. It keeps `codex` and `codex-code-mode-host` together in `~/KodoKuruData/tools/codex/<version>/` or the same location in your configured home. The repair control applies only to copies managed by KodoKuru.
 
-Select **Engine usage** at the bottom of the sidebar. On a phone, open the menu first.
+Select an engine pill at the bottom of the sidebar to see its calls and tokens. On a phone, open the menu first. Use the **Engine** list in the dialog to switch engines or choose **All engines** for combined totals.
 
-- **ChatGPT allowance** is visible to administrators. Sign in with ChatGPT in **Settings → Engines**. The sidebar shows the lowest percentage left in the main Codex limits. It warns you below 20%. Open the panel for reset times, model limits and credits when Codex reports them. Other apps can use the same allowance. Select **Refresh** to check again.
+- **ChatGPT allowance** is visible to administrators. Sign in with ChatGPT in **Settings → Engines**. Each online ChatGPT pill shows the lowest percentage left in the main Codex limits and warns you below 20%. ChatGPT engines share one account allowance. Each engine has its own call and token counts. Local and API-key engines show no ChatGPT percentage. Open the panel for reset times, model limits and credits when Codex reports them. Other apps can use the same allowance. Select **Refresh** to check again.
 - **Workspace usage** counts the calls and tokens that KodoKuru recorded. Choose the last 24 hours, the last 7 days or all time. Select a workspace to see each agent and engine. A Codex or Claude Code run can include multiple calls. A rewind keeps previous usage in the totals. Missing counts are marked. Members see only their own workspaces.
 
 ### ChatGPT safeguards

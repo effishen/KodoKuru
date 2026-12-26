@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../api";
 import type { EngineHealth } from "../types";
-import { Activity, Close } from "./Icons";
+import { Close } from "./Icons";
 import "./EngineUsage.css";
 
 type WindowLimit = {
@@ -75,9 +75,11 @@ const hint: Record<string, string> = {
 
 function Account({
   data,
+  shared,
   openEngines,
 }: {
   data: Snapshot | null;
+  shared: boolean;
   openEngines: () => void;
 }) {
   if (!data) return <p className="muted">Checking ChatGPT allowance…</p>;
@@ -94,7 +96,7 @@ function Account({
   return (
     <section className="allowances" aria-label="ChatGPT account">
       <div className="usage-heading">
-        <h3>ChatGPT allowance</h3>
+        <h3>{shared ? "Shared ChatGPT allowance" : "ChatGPT allowance"}</h3>
         <span className="muted small">Checked {when(data.checked_at)}</span>
       </div>
       {data.limits.map((limit, i) => (
@@ -167,8 +169,10 @@ function Account({
         </div>
       )}
       <div className="muted small">
-        These limits apply to the signed-in account. Activity outside KodoKuru
-        can also use this allowance.
+        {shared
+          ? "All ChatGPT engines here use the same account allowance."
+          : "These limits apply to the signed-in account."}{" "}
+        Activity outside KodoKuru can also use this allowance.
       </div>
     </section>
   );
@@ -302,9 +306,13 @@ function sum(rows: Call[], key: "input" | "output") {
 
 function WorkspaceUsage({
   workspace,
+  engine,
+  safeguards,
   refresh,
 }: {
   workspace: string | null;
+  engine: string;
+  safeguards: boolean;
   refresh: number;
 }) {
   const [period, setPeriod] = useState("week");
@@ -336,7 +344,11 @@ function WorkspaceUsage({
     };
   }, [period, refresh, revision]);
   const selected = items.find((w) => w.id === selection);
-  const view = selected ? [selected] : items;
+  // Scope every total, incomplete-count warning and table row together.
+  const workspaces = selected ? [selected] : items;
+  const view = engine
+    ? workspaces.map((w) => ({ ...w, rows: w.rows.filter((r) => r.engine === engine) }))
+    : workspaces;
   const rows = view.flatMap((w) => w.rows);
   const partial = rows.reduce((n, r) => n + r.partial, 0);
   const calls = rows.reduce((n, r) => n + r.calls, 0);
@@ -372,7 +384,9 @@ function WorkspaceUsage({
         </span>
       )}
       {!status && !rows.length && (
-        <p className="muted">No model calls in this period.</p>
+        <p className="muted">
+          {engine ? "No calls for this engine in this period." : "No model calls in this period."}
+        </p>
       )}
       {!status && rows.length > 0 && (
         <>
@@ -392,7 +406,7 @@ function WorkspaceUsage({
               <thead>
                 <tr>
                   <th>{selected ? "Agent" : "Workspace"}</th>
-                  <th>Engine</th>
+                  {!engine && <th>Engine</th>}
                   <th>Calls</th>
                   <th>Input</th>
                   <th>Output</th>
@@ -417,7 +431,7 @@ function WorkspaceUsage({
                           </>
                         )}
                       </td>
-                      <td>{r.engine}</td>
+                      {!engine && <td>{r.engine}</td>}
                       <td>{fmt(r.calls)}</td>
                       <td>{fmt(r.input)}</td>
                       <td>{fmt(r.output)}</td>
@@ -439,14 +453,14 @@ function WorkspaceUsage({
           </div>
         </>
       )}
-      {selected?.guard && (
+      {safeguards && selected?.guard && (
         <Safeguards
           key={selected.id}
           ws={selected}
           reload={() => revise((n) => n + 1)}
         />
       )}
-      {!selected && items.some((w) => w.guard) && (
+      {safeguards && !selected && items.some((w) => w.guard) && (
         <span className="small muted">
           Select a workspace to manage ChatGPT safeguards.
         </span>
@@ -464,7 +478,15 @@ export function EngineUsage({
   workspace: string | null;
   health: EngineHealth[];
 }) {
-  const [open, setOpen] = useState(false);
+  // null closes the dialog. An empty ID shows all recorded engines.
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const open = selectedId !== null;
+  const engine = selectedId ?? "";
+  const selected = health.find((h) => h.id === engine);
+  const chatGPT = health.filter((h) => h.allowance === "chatgpt");
+  const canCheck = admin && chatGPT.length > 0;
+  const showAccount = canCheck && (!engine || selected?.allowance === "chatgpt");
+  const shared = chatGPT.length > 1;
   const dialog = useRef<HTMLDialogElement>(null);
   const [data, setData] = useState<Snapshot | null>(null);
   const [busy, setBusy] = useState(false);
@@ -472,11 +494,11 @@ export function EngineUsage({
   const [time, setTime] = useState(() => Date.now() / 1000);
   const serial = useRef(0);
   const signed = JSON.stringify(
-    health.map((h) => [h.id, h.claude?.method, h.claude?.signed_in]),
+    chatGPT.map((h) => [h.id, h.claude?.method, h.claude?.signed_in]),
   );
   const load = useCallback(
     async (manual = false) => {
-      if (!admin || document.hidden) return;
+      if (!canCheck || document.hidden) return;
       const id = ++serial.current;
       setBusy(true);
       try {
@@ -500,11 +522,12 @@ export function EngineUsage({
         }
       }
     },
-    [admin],
+    [canCheck],
   );
   useEffect(() => {
     setData(null);
-    if (!admin) return;
+    setBusy(false);
+    if (!canCheck) return;
     const check = () => void load();
     check();
     const interval = window.setInterval(check, 60000);
@@ -514,14 +537,16 @@ export function EngineUsage({
       clearInterval(interval);
       document.removeEventListener("visibilitychange", check);
     };
-  }, [load, signed, admin]);
+  }, [load, signed, canCheck]);
   useEffect(() => {
     if (!open) return;
     const el = dialog.current!;
     el.showModal();
-    void load();
     return () => el.close();
-  }, [open, load]);
+  }, [open]);
+  useEffect(() => {
+    if (open && showAccount) void load();
+  }, [open, showAccount, load]);
   useEffect(() => {
     const next = data?.limits
       .flatMap((b) => b.windows)
@@ -538,7 +563,7 @@ export function EngineUsage({
     );
     return () => clearTimeout(t);
   }, [data, time, load]);
-  const main = data?.limits.find((b) => b.main);
+  const main = canCheck && data?.status === "ok" ? data.limits.find((b) => b.main) : null;
   const left = main?.windows.length
     ? Math.min(...main.windows.map((w) => w.remaining))
     : null;
@@ -553,30 +578,56 @@ export function EngineUsage({
         : null;
   return (
     <>
-      <button
-        className={"usage-open" + (low ? " low" : "")}
-        aria-haspopup="dialog"
-        aria-label={
-          "Engine usage" +
-          (low ? ", low allowance" : "") +
-          (label ? ", ChatGPT " + label : "")
-        }
-        title={low ? "Low ChatGPT allowance" : "Engine usage"}
-        onClick={() => setOpen(true)}
-      >
-        <Activity size={16} />
-        <span>Engine usage</span>
-        {label && <b>{label}</b>}
-      </button>
+      <div className="side-label usage-label" id="usage-label">Engine usage</div>
+      <div className="engines-mini" role="group" aria-labelledby="usage-label">
+        {health.map((h) => {
+          const remaining = h.allowance === "chatgpt" && h.status === "online"
+            ? label
+            : null;
+          const warning = !!remaining && low;
+          const slots = h.busy > 0 ? `${h.busy}/${h.capacity}` : "";
+          const description = [
+            h.id,
+            h.status,
+            slots && `${slots} slots busy`,
+            remaining && `${shared ? "Shared " : ""}ChatGPT allowance, ${remaining}`,
+            warning && "Low allowance",
+          ].filter(Boolean).join(" · ");
+          return (
+            <button
+              key={h.id}
+              type="button"
+              className={"engine-chip" + (warning ? " low" : "")}
+              aria-haspopup="dialog"
+              aria-label={"View usage for " + description}
+              title={description + (h.detail ? " · " + h.detail : "")}
+              onClick={() => setSelectedId(h.id)}
+            >
+              <span aria-hidden="true" className={`dot-s ${h.status}`} />
+              <span className="engine-chip-name">{h.id}</span>
+              {slots && <span className="muted">{slots}</span>}
+              {remaining && <b>{remaining}</b>}
+            </button>
+          );
+        })}
+        {!health.length && (
+          <>
+            <span className="muted small">No engines configured</span>
+            <button type="button" className="engine-chip" aria-haspopup="dialog" onClick={() => setSelectedId("")}>
+              Past usage
+            </button>
+          </>
+        )}
+      </div>
       {open &&
         createPortal(
           <dialog
             className="modal usage-dialog"
             ref={dialog}
             aria-labelledby="usage-title"
-            onCancel={() => setOpen(false)}
+            onCancel={() => setSelectedId(null)}
             onClick={(e) => {
-              if (e.target === e.currentTarget) setOpen(false);
+              if (e.target === e.currentTarget) setSelectedId(null);
             }}
           >
             <div>
@@ -584,27 +635,48 @@ export function EngineUsage({
                 <h2 id="usage-title">Engine usage</h2>
                 <button
                   className="btn ghost small"
-                  disabled={busy}
+                  disabled={showAccount && busy}
                   onClick={() => {
-                    void load(true);
+                    if (showAccount) void load(true);
                     setRefresh((n) => n + 1);
                   }}
                 >
-                  {busy ? "Checking…" : "Refresh"}
+                  {showAccount && busy ? "Checking…" : "Refresh"}
                 </button>
                 <button
                   className="icon-btn"
                   aria-label="Close usage"
-                  onClick={() => setOpen(false)}
+                  onClick={() => setSelectedId(null)}
                 >
                   <Close />
                 </button>
               </div>
-              {admin && (
+              <label className="usage-engine">
+                Engine
+                <select
+                  value={engine}
+                  onChange={(e) => setSelectedId(e.target.value)}
+                >
+                  <option value="">All engines</option>
+                  {health.map((h) => (
+                    <option key={h.id} value={h.id}>{h.id}</option>
+                  ))}
+                  {engine && !selected && <option value={engine}>{engine} (unavailable)</option>}
+                </select>
+              </label>
+              {selected && (
+                <div className="usage-health small muted">
+                  <span aria-hidden="true" className={`dot-s ${selected.status}`} />
+                  {selected.status} · {selected.busy}/{selected.capacity} slots busy
+                  {selected.detail && <span>{selected.detail}</span>}
+                </div>
+              )}
+              {showAccount && (
                 <Account
                   data={data}
+                  shared={shared}
                   openEngines={() => {
-                    setOpen(false);
+                    setSelectedId(null);
                     window.dispatchEvent(
                       new CustomEvent("kk-open-settings", {
                         detail: { tab: "engines" },
@@ -613,7 +685,12 @@ export function EngineUsage({
                   }}
                 />
               )}
-              <WorkspaceUsage workspace={workspace} refresh={refresh} />
+              <WorkspaceUsage
+                workspace={workspace}
+                engine={engine}
+                safeguards={admin && (showAccount || !engine)}
+                refresh={refresh}
+              />
             </div>
           </dialog>,
           document.body,
