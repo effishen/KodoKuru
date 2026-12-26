@@ -207,6 +207,7 @@ pub async fn run_prepared(
     let id = now().format("%Y%m%d-%H%M%S-%f").to_string();
     let dir = rt.home.evals_dir().join("runs").join(&id);
     let mut report = EvalReport {
+        scoped_usage: true,
         id: id.clone(),
         started_at: now(),
         finished_at: None,
@@ -483,7 +484,7 @@ async fn run_task(
     // total unknown rather than silently too low.
     let add = |acc: &mut Option<u64>, v: Option<u64>| {
         *acc = match (*acc, v) {
-            (Some(a), Some(b)) => Some(a + b),
+            (Some(a), Some(b)) => a.checked_add(b),
             _ => None,
         }
     };
@@ -491,6 +492,7 @@ async fn run_task(
     for e in &events {
         match &e.kind {
             EventKind::LlmCall {
+                usage_scope,
                 prompt_tokens,
                 completion_tokens,
                 first_token_ms,
@@ -498,8 +500,13 @@ async fn run_task(
                 ..
             } if outcome != "cancelled" => {
                 r.llm_calls += 1;
-                add(&mut r.prompt_tokens, prompt_tokens.map(u64::from));
-                add(&mut r.completion_tokens, completion_tokens.map(u64::from));
+                if matches!(usage_scope, Some(UsageScope::Request | UsageScope::Turn)) {
+                    add(&mut r.prompt_tokens, prompt_tokens.map(u64::from));
+                    add(&mut r.completion_tokens, completion_tokens.map(u64::from));
+                } else {
+                    r.prompt_tokens = None;
+                    r.completion_tokens = None;
+                }
                 add(&mut r.prefill_ms, *first_token_ms);
             }
             EventKind::Assistant {

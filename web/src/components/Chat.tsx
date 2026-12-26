@@ -332,58 +332,91 @@ const fmtMs = (ms: number) =>
       ? `${Math.round(ms / 1000)} s`
       : `${(ms / 1000).toFixed(1)} s`;
 
-/** "312 tok · 8.2 s · 38 tok/s" (speed only when the span is long enough
- *  to mean something). */
+// A stream span tells us when chunks arrived, not the model's decode rate.
 function sectionText(s: SectionSpeed) {
   const tok = `${s.estimated ? "~" : ""}${s.tokens.toLocaleString()} tok`;
-  if (s.ms < 250 || s.tokens < 8) return tok;
-  return `${tok} · ${fmtMs(s.ms)} · ${(s.tokens / (s.ms / 1000)).toFixed(1)} tok/s`;
+  return s.ms >= 250 ? `${tok} · ${fmtMs(s.ms)}` : tok;
 }
 
-/** Speeds under an assistant turn: the reply (and tool calls) as they
- *  streamed, and how long the prompt took to process. */
-function SpeedLine({ usage }: { usage?: Usage | null }) {
-  if (!usage) return null;
-  const secs = usage.sections ?? [];
-  const reply = secs.find((s) => s.kind === "reply");
-  const tools = secs.find((s) => s.kind === "tool_calls");
-  const parts: { label: string; text: string; title?: string }[] = [];
-  if (reply) parts.push({ label: "Reply", text: sectionText(reply) });
-  if (tools) parts.push({ label: "Tool calls", text: sectionText(tools) });
-  const ft = usage.first_token_ms;
-  if (ft != null && ft > 0) {
-    const p = usage.prompt_tokens;
+type UsagePart = { label: string; text: string; title?: string };
+
+function usageParts(u: Usage) {
+  const parts: UsagePart[] = [];
+  const request = u.scope === "request";
+  const turn = u.scope === "turn";
+  const input = u.prompt_tokens;
+  const output = u.completion_tokens;
+  const cached = u.cached_input_tokens;
+  const written = u.cache_creation_input_tokens;
+  if (request || turn) {
+    if (input > 0) {
+      const counts = [`${input.toLocaleString()} tok`];
+      if (cached != null && cached > 0 && cached <= input) {
+        counts.push(`${cached.toLocaleString()} cached`, `${(input - cached).toLocaleString()} new`);
+      }
+      if (written != null && written > 0 && written <= input - (cached ?? 0)) {
+        counts.push(`${written.toLocaleString()} written to cache`);
+      }
+      parts.push({
+        label: turn ? "Turn input" : "Input",
+        text: counts.join(" · "),
+        title: "Input includes cache reads and writes. A turn can include several model calls.",
+      });
+    }
+    if (output > 0) {
+      parts.push({ label: turn ? "Turn output" : "Output", text: `${output.toLocaleString()} tok` });
+    }
+  } else if (u.scope === "session") {
     parts.push({
-      label: "Prompt",
-      text:
-        p > 0
-          ? `${p.toLocaleString()} tok · ${fmtMs(ft)}${ft >= 250 ? ` · ${Math.round(p / (ft / 1000)).toLocaleString()} tok/s` : ""}`
-          : fmtMs(ft),
-      title:
-        "Time until the first token: the server reading the prompt (prefill), plus the network.",
+      label: "Turn tokens",
+      text: "unavailable",
+      title: "Codex may have included earlier turns. This report is excluded from totals.",
     });
   }
-  if (!parts.length) return null;
-  const total = usage.elapsed_ms;
-  return (
-    <div
-      className="speed-line"
-      title={
-        secs.some((s) => s.estimated)
-          ? "~ = estimated: the server's token count shared out by length, or about 4 characters per token when it gives none."
-          : undefined
+  if (request) {
+    for (const s of u.sections ?? []) {
+      if (s.kind === "thinking" || (!s.estimated && output > 0)) continue;
+      parts.push({ label: s.kind === "reply" ? "Reply" : "Tool calls", text: sectionText(s) });
+    }
+    for (const [label, rate] of [
+      ["Prefill", u.prompt_tokens_per_second],
+      ["Generation", u.generation_tokens_per_second],
+    ] as const) {
+      if (rate != null && Number.isFinite(rate) && rate > 0) {
+        parts.push({
+          label,
+          text: `${rate.toLocaleString(undefined, { maximumFractionDigits: 1 })} tok/s`,
+          title: "Based on the server's own timing for this request.",
+        });
       }
-    >
+    }
+    const first = u.first_token_ms;
+    if (first != null && first > 0 && first <= u.elapsed_ms) {
+      parts.push({
+        label: "First output",
+        text: fmtMs(first),
+        title: "Includes time in the queue and on the network.",
+      });
+    }
+  }
+  // Legacy records have no reliable scope. Their wall time is still useful.
+  if (u.elapsed_ms > 0) parts.push({ label: "Total", text: fmtMs(u.elapsed_ms) });
+  return parts;
+}
+
+function SpeedLine({ usage }: { usage?: Usage | null }) {
+  if (!usage) return null;
+  const parts = usageParts(usage);
+  if (!parts.length) return null;
+  return (
+    <div className="speed-line" title={usage.sections?.some((s) => s.estimated)
+      ? "~ means the token count is estimated from the text length."
+      : undefined}>
       {parts.map((p) => (
         <span key={p.label} title={p.title}>
           <b>{p.label}</b> {p.text}
         </span>
       ))}
-      {total > 0 && (
-        <span>
-          <b>Total</b> {fmtMs(total)}
-        </span>
-      )}
     </div>
   );
 }

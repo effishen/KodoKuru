@@ -1279,7 +1279,8 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
             )}
             {tab === "envs" && (
               <Envs key={detail.manifest.id} ws={detail} logs={envLogs} events={events}
-                terminal={isAdmin && !!app.terminal && !detail.manifest.standing?.plan.paused}
+                terminal={!isAdmin ? undefined : !app.terminal ? "unavailable"
+                  : detail.manifest.standing?.plan.paused ? "paused" : "ready"}
                 refresh={refresh} />
             )}
             {tab === "files" && (

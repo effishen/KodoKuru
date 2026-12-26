@@ -185,6 +185,13 @@ Select an engine pill at the bottom of the sidebar to see its calls and tokens. 
 - **ChatGPT allowance** is visible to administrators. Sign in with ChatGPT in **Settings → Engines**. Each online ChatGPT pill shows the lowest percentage left in the main Codex limits and warns you below 20%. ChatGPT engines share one account allowance. Each engine has its own call and token counts. Local and API-key engines show no ChatGPT percentage. Open the panel for reset times, model limits and credits when Codex reports them. Other apps can use the same allowance. Select **Refresh** to check again.
 - **Workspace usage** counts the calls and tokens that KodoKuru recorded. Choose the last 24 hours, the last 7 days or all time. Select a workspace to see each agent and engine. A Codex or Claude Code run can include multiple calls. A rewind keeps previous usage in the totals. Missing counts are marked. Members see only their own workspaces.
 
+### Read the numbers under a reply
+
+- **Input** includes cached tokens. If the server reports cache hits, you can see how many tokens were reused and how many were new. Cache writes are part of the new input. **Output** includes any reasoning tokens the engine counts.
+- **First output** is the time you waited for streamed output, including network and queue delays. **Total** is elapsed time. **Prefill** and **Generation** speeds only appear when the server supplies timing data for that work. A tilde (~) marks a token estimate.
+- A **turn** can include several requests. On a resumed chat, some Codex versions report counts for the entire session. KodoKuru uses the change between consecutive readings for the same session on managed Codex 0.175.0 through 0.180.0. If it cannot confirm a turn count, the turn stays uncounted. Open **Inference** to inspect available session totals.
+- Older chats keep their elapsed times. Workspace totals exclude older Codex calls with no reliable count. Older eval reports keep their scores and mark token totals as unverified.
+
 ### ChatGPT safeguards
 
 Safeguards are off by default. As an administrator, select your workspace or agent in **Engine usage**. Open **ChatGPT safeguards**, choose an action and save it. The action applies to new ChatGPT runs, including helpers, below 5% or when Codex reports a limit. It does not interrupt a run.
@@ -206,7 +213,7 @@ Replies, attachments, warnings and pending approval requests stay visible. A col
 Sign in as an admin over HTTPS. Run KodoKuru on Linux as a regular user. The browser uses KodoKuru's existing HTTPS port. You do not need a public SSH port.
 
 - **Workspace VM** — Open the workspace and select **VMs**. Start the VM if necessary. Select **Terminal** next to the running VM. The shell opens in `/workspace`. The VM's network policy still applies. End the session before you rebuild or remove the VM.
-- **Host** — Go to **Settings → Host terminal → Open host terminal**. Check the server name. Enter your KodoKuru admin password and select **Connect to host**. This shell starts in the home directory of the Linux account that runs KodoKuru. It can read and change the data that account can access, including other workspaces. Only give admin accounts to people you trust with that access.
+- **Host** — Go to **Settings → Host terminal → Open host terminal**. You can also open **Host terminal settings** from the **VMs** panel, even in an empty workspace. Check the server name. Enter your KodoKuru admin password and select **Connect to host**. This shell starts in the home directory of the Linux account that runs KodoKuru. It can read and change the data that account can access, including other workspaces. Only give admin accounts to people you trust with that access.
 
 Check the **VM** or **Host** label before you run a command. Use **Expand** for more space. Select **End session** to disconnect. A session also closes when you sign out, lose admin access or send no input for 15 minutes. A disconnected terminal cannot resume. Programs that you deliberately detach can keep running.
 

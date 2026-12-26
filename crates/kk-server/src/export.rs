@@ -200,10 +200,24 @@ fn transcript(
             } => {
                 out.push_str(&format!("### {} · {at} · {engine}", agent.name));
                 if let Some(u) = usage {
-                    out.push_str(&format!(
-                        " · {} in / {} out tok, {} ms",
-                        u.prompt_tokens, u.completion_tokens, u.elapsed_ms
-                    ));
+                    match u.scope {
+                        Some(UsageScope::Session) => out.push_str(" · Turn tokens unavailable (session report)"),
+                        Some(scope) => {
+                            let label = if scope == UsageScope::Turn { "Turn" } else { "Request" };
+                            let tokens = |n: u32| if n > 0 { n.to_string() } else { "–".into() };
+                            if u.prompt_tokens > 0 || u.completion_tokens > 0 {
+                                out.push_str(&format!(" · {label} {} in / {} out tok",
+                                    tokens(u.prompt_tokens), tokens(u.completion_tokens)));
+                                if let Some(cached) = u.cached_input_tokens {
+                                    out.push_str(&format!(" ({cached} cached input)"));
+                                }
+                            }
+                        }
+                        None => out.push_str(" · Legacy token scope unknown"),
+                    }
+                    if u.elapsed_ms > 0 {
+                        out.push_str(&format!(" · {} ms", u.elapsed_ms));
+                    }
                 }
                 out.push_str("\n\n");
                 if thinking {

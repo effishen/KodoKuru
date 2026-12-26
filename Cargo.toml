@@ -14,7 +14,7 @@ kk-core = { path = "crates/kk-core" }
 kk-home = { path = "crates/kk-home" }
 kk-store = { path = "crates/kk-store" }
 # Keep the Rust import name kk_llm while using a fixed revision of KCore.
-kk-llm = { package = "kcore", git = "https://github.com/effishen/KCore.git", rev = "2261867dc0b406e4490fff10677b427f84ac09ea" }
+kk-llm = { package = "kcore", git = "https://github.com/effishen/KCore.git", rev = "c53e011be9cfa862d487f240f474864106fa2c43" }
 kk-env = { path = "crates/kk-env" }
 kk-agent = { path = "crates/kk-agent" }
 kk-server = { path = "crates/kk-server" }
