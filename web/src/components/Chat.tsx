@@ -1970,6 +1970,11 @@ export function Chat({
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const ctx: Ctx = { ws, events, streams, showInternal };
+  const empty = !events.some(
+    (e) =>
+      e.agent_id === main?.agent.id &&
+      (e.type === "message" || e.type === "assistant"),
+  );
 
   const onScroll = () => {
     const el = scroller.current;
@@ -1978,7 +1983,8 @@ export function Chat({
   };
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
+    // Keep the welcome title in view until the conversation starts.
+    if (el && stick.current && !empty) el.scrollTop = el.scrollHeight;
   });
   useEffect(() => {
     stick.current = true;
@@ -2051,11 +2057,6 @@ export function Chat({
   const stop = () => api.post(`/workspaces/${ws.manifest.id}/stop`);
   const running = main.running;
   const st = main.run_state;
-  const empty = !events.some(
-    (e) =>
-      e.agent_id === main.agent.id &&
-      (e.type === "message" || e.type === "assistant"),
-  );
 
   return (
     <div

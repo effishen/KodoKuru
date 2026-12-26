@@ -196,6 +196,28 @@ code {
   font-weight: 650;
   letter-spacing: -0.025em;
 }
+.brand > svg, .auth-brand > svg {
+  flex: none;
+}
+.brand .host-label {
+  font-size: 13px;
+  gap: 6px;
+}
+.host-label {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+  font-size: clamp(13px, 0.75em, 18px);
+  font-weight: 500;
+  letter-spacing: normal;
+  color: var(--muted);
+}
+.host-label bdi, .workspace-heading b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .side-scroll {
   flex: 1;
   overflow-y: auto;
@@ -362,6 +384,7 @@ code {
   min-height: 0;
 }
 .topbar {
+  container-type: inline-size;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -370,18 +393,41 @@ code {
   gap: 12px;
 }
 .topbar-title {
-  flex: 0 1 auto;
-  min-width: 90px;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
+}
+.workspace-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.topbar-title > .muted {
+  margin-left: 5px;
+  overflow: hidden;
   text-overflow: ellipsis;
+}
+.topbar-title .menu-btn {
+  flex: none;
+}
+@container (max-width: 520px) {
+  .topbar-title > .muted { display: none; }
+  .topbar-title > .ref-pill { max-width: 17cqw; }
+  .workspace-heading { flex-direction: column; align-items: flex-start; gap: 0; }
+  .workspace-heading > * { max-width: 100%; }
+  .workspace-heading .host-label > span { display: none; }
+  .workspace-heading .host-label { font-size: 12px; }
+  .topbar-right .state-text { max-width: 23cqw; }
 }
 .topbar-right {
   display: flex;
   align-items: center;
   gap: 10px;
-  flex: 0 1 auto;
-  min-width: 0;
+  flex: none;
 }
 .topbar-right > :not(.state-text) {
   flex: none;
@@ -389,7 +435,7 @@ code {
 .state-text {
   font-size: 12px;
   color: var(--muted);
-  max-width: 340px;
+  max-width: min(340px, 30cqw);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -463,12 +509,17 @@ code {
 .welcome {
   margin: 12vh 0 4vh;
   text-align: center;
+  overflow-wrap: anywhere;
 }
 .welcome h2 {
   font-weight: 600;
   letter-spacing: -0.025em;
   font-size: 28px;
   margin: 0 0 10px;
+}
+@media (max-height: 600px) {
+  .welcome { margin: 0; }
+  .welcome h2 { font-size: 22px; }
 }
 .row.user {
   display: flex;
@@ -1263,15 +1314,9 @@ pre.plain {
   font-weight: 600;
   margin-bottom: 28px;
 }
-.auth-brand > svg {
-  flex: none;
-}
-.auth-host {
-  min-width: 0;
+.auth-brand .host-label bdi {
   overflow-wrap: anywhere;
-  color: var(--muted);
-  font-size: 18px;
-  font-weight: 500;
+  white-space: normal;
 }
 .auth h1 {
   font-weight: 600;
@@ -1427,10 +1472,15 @@ label.check {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 14px;
   padding: 20px 28px 16px;
   border-bottom: 1px solid var(--border);
 }
 .settings-head h1 {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 10px;
   font-weight: 600;
   letter-spacing: -0.025em;
   margin: 0;
@@ -2444,6 +2494,7 @@ details.budgets > label {
 }
 .engine-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-bottom: 4px;
@@ -4521,7 +4572,14 @@ textarea.code-edit {
   padding: 24px;
 }
 .update-restart div { max-width: 380px; }
-.update-restart h2 { margin-top: 10px; }
+.update-restart h2 {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
 .update-restart p { color: var(--muted); }
 @container (max-width: 380px) {
   .update-actions > .btn, .update-top > .btn { width: 100%; }

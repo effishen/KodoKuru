@@ -1,32 +1,49 @@
-import { useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { api } from "../api";
 import { Logo } from "./Icons";
 import { VmCheck } from "./VmCheck";
 
+const ServerName = createContext("");
+
+// Use the server's name even when the browser connects through an alias.
+export function ServerIdentity({ machine, children }: {
+  machine: string;
+  children: React.ReactNode;
+}) {
+  const name = machine.trim();
+  const host = name === "unknown" ? "" : name;
+  useEffect(() => {
+    document.title = host ? `KodoKuru | ${host}` : "KodoKuru";
+  }, [host]);
+  return <ServerName.Provider value={host}>{children}</ServerName.Provider>;
+}
+
+export function HostLabel() {
+  const host = useContext(ServerName);
+  return host ? (
+    <span className="host-label" title={host}>
+      <span aria-hidden="true">|</span>
+      <bdi>{host}</bdi>
+    </span>
+  ) : null;
+}
+
 function Shell({
-  hostname,
   title,
   subtitle,
   children,
 }: {
-  hostname?: string;
   title: string;
   subtitle?: string;
   children: React.ReactNode;
 }) {
-  const host = hostname?.trim();
   return (
     <div className="auth">
       <div className="auth-card">
         <div className="auth-brand">
           <Logo size={34} />
           <span>KodoKuru</span>
-          {host && host !== "unknown" && (
-            <>
-              <span className="muted" aria-hidden="true">|</span>
-              <bdi className="auth-host">{host}</bdi>
-            </>
-          )}
+          <HostLabel />
         </div>
         <h1>{title}</h1>
         {subtitle && <p className="muted">{subtitle}</p>}
@@ -211,11 +228,9 @@ export function Setup({ onDone }: { onDone: () => void }) {
 export function Login({
   onDone,
   locked,
-  hostname,
 }: {
   onDone: () => void;
   locked: boolean;
-  hostname: string;
 }) {
   const [name, setName] = useState(lastName);
   const [pw, setPw] = useState("");
@@ -300,7 +315,6 @@ export function Login({
 
   return (
     <Shell
-      hostname={hostname}
       title={locked ? "Unlock KodoKuru" : "Log in"}
       subtitle={
         locked
