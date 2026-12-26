@@ -894,14 +894,41 @@ function caseScore(runs: RunResult[]) {
   return ` · ${Math.round((graded.filter((r) => r.passed).length / graded.length) * 100)}% passed`;
 }
 
+type ResultSort = "newest" | "model" | "test";
+
+function testNames(rep: EvalReport) {
+  const cases = rep.cases.map((c) => c.id);
+  return (cases.length ? cases : rep.options.cases).join(", ") || "Eval";
+}
+
+function taskModels(rep: EvalReport) {
+  const names = rep.cases.map((c) => c.model || c.engine || "").filter(Boolean);
+  return [...new Set(names)].join(", ") || rep.options.engine || "Default engine";
+}
+
+function sortedReports(reports: EvalReport[], sort: ResultSort) {
+  const key = sort === "model" ? taskModels : testNames;
+  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+  return [...reports].sort((a, b) => {
+    const byName = sort === "newest" ? 0 : collator.compare(key(a), key(b));
+    return byName || Date.parse(b.started_at) - Date.parse(a.started_at) || b.id.localeCompare(a.id);
+  });
+}
+
 function EvalResults({
   rep,
   open,
   toggle,
+  activeRun,
+  deleting,
+  remove,
 }: {
   rep: EvalReport;
   open: boolean;
   toggle: () => void;
+  activeRun: boolean;
+  deleting: boolean;
+  remove: () => void;
 }) {
   const [history, setHistory] = useState<PreviousActions[] | null>(null);
   const legacy = rep.cases.some((c) =>
@@ -929,56 +956,77 @@ function EvalResults({
     st.skipped && `${st.skipped} skipped`,
   ].filter(Boolean);
   const active =
-    rep.status === "running" &&
+    activeRun &&
     rep.cases.find((c) => c.runs.length < (c.planned_runs ?? 0));
   const tasks = [...new Set(rep.cases.map((c) => c.engine).filter(Boolean))];
+  const model = taskModels(rep);
+  const tests = testNames(rep);
   const judges = [
     ...new Set(rep.cases.map((c) => c.judge_engine).filter(Boolean)),
   ];
   return (
     <div className="report">
-      <button className="report-head" aria-expanded={open} onClick={toggle}>
-        <b>
-          {open ? "▾ " : "▸ "}
-          {rep.options.label || rep.id}
-        </b>
-        <span className="muted small">
-          {rep.status}
-          {!!st.planned &&
-            ` · ${st.finished}/${st.planned} ${st.planned === 1 ? "run" : "runs"} finished`}
-        </span>
-        <span className="report-score">{scores.join(" · ")}</span>
-        {active && (
-          <span className="eval-meta small" role="status">
-            {active.id} · Run {active.runs.length + 1} of {active.planned_runs}
-            {rep.phase && ` · ${rep.phase}`}
+      <div className="report-summary">
+        <button className="report-head" aria-expanded={open} onClick={toggle}>
+          <b>
+            {open ? "▾ " : "▸ "}
+            {tests}
+          </b>
+          <span className="muted small">
+            {!activeRun && rep.status === "running" ? "interrupted" : rep.status}
+            {!!st.planned &&
+              ` · ${st.finished}/${st.planned} ${st.planned === 1 ? "run" : "runs"} finished`}
           </span>
-        )}
-        <span className="muted small eval-meta">
-          Task: {tasks.join(", ") || rep.options.engine || "default engine"}
-          {judges.length > 0 && ` · Judge: ${judges.join(", ")}`}
-          {" · "}Agent check:{" "}
-          {rep.options.verification?.replace("_", " ") ?? "template default"}
-        </span>
-        {st.graded + st.ungraded > 0 && (
+          <span className="report-score">{scores.join(" · ")}</span>
+          <span className="muted small eval-meta" title={rep.id}>
+            {rep.options.label && <b>{rep.options.label} · </b>}
+            {new Date(rep.started_at).toLocaleString()}
+            {open && ` · ${rep.id}`}
+          </span>
+          {active && (
+            <span className="eval-meta small" role="status">
+              {active.id} · Run {active.runs.length + 1} of {active.planned_runs}
+              {rep.phase && ` · ${rep.phase}`}
+            </span>
+          )}
           <span className="muted small eval-meta">
-            {st.finished - st.skipped > 1 &&
-              `Average task time: ${st.avgSeconds} s · `}
-            {st.input == null || st.output == null
-              ? "Task tokens unavailable"
-              : `Task tokens across runs: ${st.input.toLocaleString()} in · ${st.output.toLocaleString()} out`}
-            {rep.limits &&
-              !legacy &&
-              Object.entries(rep.limits).map(([id, l]) => (
-                <span key={id}>
-                  {" "}
-                  · {id} limits: {l.context_window.toLocaleString()} context /{" "}
-                  {l.max_output_tokens.toLocaleString()} output
-                </span>
-              ))}
+            Model: {model}
+            {!!tasks.length && tasks.join(", ") !== model && ` · Engine: ${tasks.join(", ")}`}
+            {judges.length > 0 && ` · Judge: ${judges.join(", ")}`}
+            {" · "}Agent check:{" "}
+            {rep.options.verification?.replace("_", " ") ?? "template default"}
           </span>
+          {st.graded + st.ungraded > 0 && (
+            <span className="muted small eval-meta">
+              {st.finished - st.skipped > 1 &&
+                `Average task time: ${st.avgSeconds} s · `}
+              {st.input == null || st.output == null
+                ? "Task tokens unavailable"
+                : `Task tokens across runs: ${st.input.toLocaleString()} in · ${st.output.toLocaleString()} out`}
+              {rep.limits &&
+                !legacy &&
+                Object.entries(rep.limits).map(([id, l]) => (
+                  <span key={id}>
+                    {" "}
+                    · {id} limits: {l.context_window.toLocaleString()} context /{" "}
+                    {l.max_output_tokens.toLocaleString()} output
+                  </span>
+                ))}
+            </span>
+          )}
+        </button>
+        {!activeRun && (
+          <button
+            type="button"
+            className="link danger small"
+            aria-label={`Delete result for ${tests}, ${rep.options.label || rep.id}`}
+            disabled={deleting}
+            onClick={remove}
+          >
+            Delete
+          </button>
         )}
-      </button>
+      </div>
       {open &&
         rep.cases.map((c) => (
           <section className="eval-detail" key={c.id}>
@@ -1002,7 +1050,7 @@ function EvalResults({
             {!c.runs.length && (
               <span className="muted small">
                 {" "}
-                · {rep.status === "running" ? "Waiting for result" : "Not run"}
+                · {activeRun ? "Waiting for result" : "Not run"}
               </span>
             )}
             {c.runs.map((r) => (
@@ -1184,6 +1232,8 @@ function Evals() {
   const [engines, setEngines] = useState<EvalEngine[]>([]);
   const [judge, setJudge] = useState("");
   const [reports, setReports] = useState<EvalReport[]>([]);
+  const [sort, setSort] = useState<ResultSort>("newest");
+  const [deleting, setDeleting] = useState(false);
   const [running, setRunning] = useState(false);
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [engine, setEngine] = useState("");
@@ -1239,6 +1289,47 @@ function Evals() {
         setOpen(rep.id);
     });
   }, []);
+  const isActive = (rep: EvalReport) => running && rep.status === "running";
+  const removable = reports.filter((rep) => !isActive(rep));
+  const removeResults = async (targets: EvalReport[]) => {
+    if (!targets.length || deleting) return;
+    // Snapshot the exact selection before waiting for confirmation.
+    const ids = new Set(targets.map((r) => r.id));
+    const first = targets[0];
+    const name = [
+      testNames(first),
+      first.options.label,
+      new Date(first.started_at).toLocaleString(),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const ok = await confirmDialog({
+      title: ids.size === 1 ? "Delete this result?" : `Clear ${ids.size} results?`,
+      message: (
+        <>
+          {ids.size === 1 && <p>{name}</p>}
+          This permanently deletes the selected reports, saved replies and
+          temporary eval workspaces. Your test cases, regular workspaces and
+          active runs stay intact.
+        </>
+      ),
+      ok: ids.size === 1 ? "Delete result" : "Clear results",
+      danger: true,
+    });
+    if (!ok) return;
+    setDeleting(true);
+    setErr(null);
+    try {
+      await api.post("/evals/reports/delete", { ids: [...ids] });
+      setReports((rs) => rs.filter((rep) => !ids.has(rep.id)));
+      setOpen((id) => (id && ids.has(id) ? null : id));
+    } catch (e: any) {
+      setErr(e.message);
+      await load();
+    } finally {
+      setDeleting(false);
+    }
+  };
   const selected = cases.filter((c) => sel.has(c.case.id));
   const runnable = selected.filter((c) => !c.skip_reason);
   const skipped = selected.filter((c) => c.skip_reason);
@@ -1547,7 +1638,32 @@ function Evals() {
         )}
       </div>
       {err && <div className="error">{err}</div>}
-      <h3>Results</h3>
+      <div className="row-actions eval-history">
+        <h3 className="grow">Results</h3>
+        {!!reports.length && (
+          <>
+            <label className="small">
+              Sort by{" "}
+              <select
+                value={sort}
+                onChange={(e) => setSort(e.target.value as ResultSort)}
+              >
+                <option value="newest">Newest first</option>
+                <option value="model">Model</option>
+                <option value="test">Test</option>
+              </select>
+            </label>
+            <button
+              type="button"
+              className="btn small ghost danger"
+              disabled={deleting || !removable.length}
+              onClick={() => removeResults(removable)}
+            >
+              {deleting ? "Deleting…" : "Clear results"}
+            </button>
+          </>
+        )}
+      </div>
       {!!reports.length && (
         <p className="muted small">
           Only runs marked Passed or Failed count toward a score. Expand Tool
@@ -1555,9 +1671,12 @@ function Evals() {
         </p>
       )}
       {!reports.length && <p className="muted small">No eval runs yet.</p>}
-      {reports.map((rep) => (
+      {sortedReports(reports, sort).map((rep) => (
         <EvalResults
           rep={rep}
+          activeRun={isActive(rep)}
+          deleting={deleting}
+          remove={() => removeResults([rep])}
           key={rep.id}
           open={open === rep.id}
           toggle={() => setOpen(open === rep.id ? null : rep.id)}

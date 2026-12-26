@@ -739,6 +739,19 @@ pub async fn codex_install(State(st): State<AppState>, _a: Admin) -> R {
     Ok(Json(json!({"job": st.rt.codex.job()})))
 }
 
+/// Repair only the selected managed installation. Never replace a custom command.
+pub async fn codex_repair(State(st): State<AppState>, _a: Admin) -> R {
+    let root = &st.rt.home.root;
+    let engine = st.rt.codex_engine().await;
+    if !kk_agent::codex::program(&engine, root)
+        .is_ok_and(|p| kk_agent::codex_setup::is_managed(root, &p.path))
+    {
+        return Err(err(StatusCode::CONFLICT, "Select a managed Codex installation to repair."));
+    }
+    st.rt.codex.start_repair(root.clone())?;
+    Ok(Json(json!({"job": st.rt.codex.job()})))
+}
+
 /// Start a device-code sign-in: the link and code to show the user.
 pub async fn codex_login(State(st): State<AppState>, _a: Admin) -> R {
     let engine = st.rt.codex_engine().await;
@@ -1042,6 +1055,71 @@ pub async fn list_evals(State(st): State<AppState>, _a: Admin) -> R {
     Ok(Json(
         json!({"cases": cases, "engines": engines, "reports": reports, "running": running}),
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteReports {
+    ids: Vec<String>,
+}
+
+/// Only the reports in the confirmation are eligible. Do not rescan for
+/// "all", or trust the workspace paths saved by another machine.
+pub async fn delete_reports(
+    State(st): State<AppState>,
+    _a: Admin,
+    Json(req): Json<DeleteReports>,
+) -> R {
+    let ids: std::collections::BTreeSet<_> = req.ids.into_iter().collect();
+    if ids.is_empty() || ids.iter().any(|id| !valid_ident(id)) {
+        return Err(err(StatusCode::BAD_REQUEST, "Select valid eval results."));
+    }
+    let deleted = tokio::task::spawn_blocking(move || -> Result<usize, ApiError> {
+        let unsafe_path = || err(StatusCode::CONFLICT, "Check the eval folders. KodoKuru cannot delete a linked result.");
+        let missing = || err(StatusCode::CONFLICT, "The results changed. Review the list and try again.");
+        let runs = st.rt.home.evals_dir().join("runs");
+        for folder in [st.rt.home.evals_dir(), st.rt.home.eval_results_dir(), runs.clone()] {
+            match folder.symlink_metadata() {
+                Ok(m) if m.is_dir() => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                _ => return Err(unsafe_path()),
+            }
+        }
+        let mut targets = Vec::new();
+        for id in ids {
+            let path = kk_agent::evals::results_path(&st.rt, &id);
+            if !path.symlink_metadata().map_err(|_| missing())?.is_file() {
+                return Err(unsafe_path());
+            }
+            let report: eval::EvalReport = serde_json::from_slice(
+                &std::fs::read(&path).map_err(|_| missing())?,
+            ).map_err(|_| missing())?;
+            if report.id != id {
+                return Err(missing());
+            }
+            // An interrupted run can still say "running" after a restart.
+            if report.status == "running" && st.evals.lock().unwrap().is_some() {
+                return Err(err(StatusCode::CONFLICT, "This eval is still running."));
+            }
+            let dir = runs.join(&id);
+            let workspace = match dir.symlink_metadata() {
+                Ok(m) if m.is_dir() => Some(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                _ => return Err(unsafe_path()),
+            };
+            targets.push((path, workspace));
+        }
+        // Keep the report if its temporary workspace could not be removed.
+        let failed = |_| err(StatusCode::INTERNAL_SERVER_ERROR, "Could not delete all selected results. Check folder permissions and try again.");
+        for (path, workspace) in &targets {
+            if let Some(dir) = workspace {
+                std::fs::remove_dir_all(dir).map_err(failed)?;
+            }
+            std::fs::remove_file(path).map_err(failed)?;
+        }
+        Ok(targets.len())
+    }).await.map_err(anyhow::Error::from)??;
+    Ok(Json(json!({"deleted": deleted})))
 }
 
 /// Resolve a run under the current home, even after a move. Never open the

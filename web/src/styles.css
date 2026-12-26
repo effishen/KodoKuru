@@ -1703,6 +1703,27 @@ table.evals td {
   margin-bottom: 8px;
   overflow-wrap: anywhere;
 }
+.eval-history h3 {
+  margin: 0;
+}
+.eval-history label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.eval-history select {
+  width: auto;
+  padding: 6px 8px;
+}
+.report-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 10px;
+}
+.report-summary .link {
+  padding: 3px 0 5px 4px;
+}
 .report-head {
   display: flex;
   flex-wrap: wrap;
@@ -2192,6 +2213,20 @@ details.budgets > label {
   gap: 10px;
   padding: 8px 0;
   border-top: 1px solid var(--border);
+}
+.codex-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+@media (max-width: 540px) {
+  .codex-actions {
+    flex-direction: column;
+  }
+  .eval-history h3 {
+    flex-basis: 100%;
+  }
 }
 .claude-row .dot-s {
   margin-top: 6px;
