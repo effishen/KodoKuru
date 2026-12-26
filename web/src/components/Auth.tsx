@@ -4,20 +4,29 @@ import { Logo } from "./Icons";
 import { VmCheck } from "./VmCheck";
 
 function Shell({
+  hostname,
   title,
   subtitle,
   children,
 }: {
+  hostname?: string;
   title: string;
   subtitle?: string;
   children: React.ReactNode;
 }) {
+  const host = hostname?.trim();
   return (
     <div className="auth">
       <div className="auth-card">
         <div className="auth-brand">
           <Logo size={34} />
           <span>KodoKuru</span>
+          {host && host !== "unknown" && (
+            <>
+              <span className="muted" aria-hidden="true">|</span>
+              <bdi className="auth-host">{host}</bdi>
+            </>
+          )}
         </div>
         <h1>{title}</h1>
         {subtitle && <p className="muted">{subtitle}</p>}
@@ -202,9 +211,11 @@ export function Setup({ onDone }: { onDone: () => void }) {
 export function Login({
   onDone,
   locked,
+  hostname,
 }: {
   onDone: () => void;
   locked: boolean;
+  hostname: string;
 }) {
   const [name, setName] = useState(lastName);
   const [pw, setPw] = useState("");
@@ -289,6 +300,7 @@ export function Login({
 
   return (
     <Shell
+      hostname={hostname}
       title={locked ? "Unlock KodoKuru" : "Log in"}
       subtitle={
         locked

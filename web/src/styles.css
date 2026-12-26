@@ -1207,6 +1207,16 @@ pre.plain {
   font-weight: 600;
   margin-bottom: 28px;
 }
+.auth-brand > svg {
+  flex: none;
+}
+.auth-host {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 18px;
+  font-weight: 500;
+}
 .auth h1 {
   font-weight: 600;
   letter-spacing: -0.025em;

@@ -1281,7 +1281,9 @@ export function App() {
   if (!state) return null;
   if (state.setup_required) return <Setup onDone={load} />;
   if (!state.authenticated)
-    return <Login locked={state.locked} onDone={load} />;
+    return (
+      <Login locked={state.locked} hostname={state.machine} onDone={load} />
+    );
   return <Main key={state.user?.id} app={state} onLocked={onLocked} />;
 }
 
