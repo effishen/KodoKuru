@@ -281,7 +281,9 @@ impl Pty {
             .custom_flags(libc::O_NOCTTY | libc::O_NOFOLLOW)
             .open(format!("/dev/pts/{number}"))?;
         resize(&file, cols, rows)?;
-        let master = AsyncFd::new(file)?;
+        // SAFETY: File owns the open, nonblocking master. We only borrow
+        // it for I/O and resize. Its descriptor never changes until drop.
+        let master = unsafe { AsyncFd::register(file)? };
         cmd.stdin(slave.try_clone()?).stdout(slave.try_clone()?).stderr(slave)
             .env("TERM", "xterm-256color").env("COLORTERM", "truecolor")
             .kill_on_drop(true);
