@@ -377,6 +377,8 @@ export interface WorkspaceSettings {
 }
 
 export interface WorkspaceDetail {
+  /** Set by the server when the owner is a member. */
+  confined: boolean;
   manifest: {
     standing?: import("./components/Agents").Standing | null;
     id: string;

@@ -33,7 +33,7 @@ import {
 } from "./Icons";
 import { ContextMenu, menuAt, type MenuAt } from "./Menu";
 import { rawUrl } from "./Explorer";
-import { defaultChat, engineList, type EnginesInfo } from "./Engines";
+import { defaultChat, useEngineCatalog, workspaceEngines } from "./Engines";
 import {
   dragHasFiles,
   filesFromDrop,
@@ -1635,7 +1635,7 @@ function ComposerBar({
   ws: WorkspaceDetail;
   onAttach: () => void;
 }) {
-  const [info, setInfo] = useState<EnginesInfo | null>(null);
+  const { info, error: catalogError } = useEngineCatalog();
   const [menu, setMenu] = useState<{
     at: MenuAt;
     which: "engine" | "thinking" | "mode";
@@ -1645,36 +1645,31 @@ function ComposerBar({
     Partial<WorkspaceDetail["manifest"]["settings"]>
   >({});
   useEffect(() => setLocal({}), [ws.manifest.id, ws.manifest.settings]);
-  useEffect(() => {
-    api.get<EnginesInfo>("/engines").then(setInfo, () => {});
-  }, [ws.manifest.id]);
   const settings = { ...ws.manifest.settings, ...local };
   const save = async (patch: Partial<typeof settings>) => {
     setLocal((l) => ({ ...l, ...patch }));
     setErr(null);
     try {
-      await api.put(`/workspaces/${ws.manifest.id}/settings`, {
-        ...settings,
-        ...patch,
-      });
+      // A stale chat must never write an older permission list back to the server.
+      await api.patch(`/workspaces/${ws.manifest.id}/settings`, patch);
     } catch (e: any) {
       setLocal({});
       setErr(e.message);
     }
   };
 
-  // The agent's engine: its own, else the workspace's, else the default.
-  const chat = engineList(info).filter((e) => (e.kind ?? "chat") === "chat");
+  const { chat, current } = workspaceEngines(info, settings, ws.confined);
   const main = ws.agents.find((a) => a.agent.kind === "main");
   const fixed =
     main?.agent.engine ||
     (ws.manifest.standing ? settings.default_engine : undefined);
   const globalDefault = defaultChat(info);
-  const engineId =
-    fixed || settings.default_engine || globalDefault || chat[0]?.id;
-  const engine = chat.find((e) => e.id === engineId);
+  const engine = fixed ? chat.find((e) => e.id === fixed) : current;
+  const engineId = engine?.id ?? "";
+  const empty = catalogError ? "Engines unavailable" : !info ? "Loading engines…" : !chat.length
+    ? "No allowed chat engine" : fixed ? "Engine unavailable" : "Choose an engine";
   const health = (id: string) => info?.health.find((h) => h.id === id)?.status;
-  const levels = effortLevels(engine);
+  const levels = engine ? effortLevels(engine) : [];
   const thinking = levels.includes(settings.thinking ?? "")
     ? settings.thinking
     : null;
@@ -1754,16 +1749,17 @@ function ComposerBar({
           <Plus size={17} />
         </button>
       )}
-      {err && <span className="bar-err">{err}</span>}
+      {(err || catalogError) && <span className="bar-err">{err || catalogError}</span>}
       <div className="bar-right">
         <button
           className="bar-btn"
           title={
-            fixed
-              ? `This agent always uses ${fixed}`
+            !info ? "Loading engines"
+              : !chat.length ? "Check Workspace settings → Permissions for an allowed chat engine."
+              : fixed ? "Change this engine in Agent settings."
               : "Engine for this workspace's agent (from the next message)"
           }
-          disabled={!!fixed}
+          disabled={!!fixed || !chat.length}
           aria-haspopup="menu"
           onClick={open("engine")}
         >
@@ -1771,12 +1767,12 @@ function ComposerBar({
             <span className="status-dot error" />
           )}
           <span className="bar-label">
-            {engine?.model || engineId || "Engine"}
+            {engine?.model || engineId || empty}
           </span>
           <span className="bar-sub">
             {engine?.model && engine.model !== engineId ? engineId : ""}
           </span>
-          <Chevron open size={12} />
+          {!fixed && chat.length > 0 && <Chevron open size={12} />}
         </button>
         <button
           className={`bar-btn ${thinking ? "set" : ""}`}
@@ -1806,7 +1802,7 @@ function ComposerBar({
           </button>
         )}
       </div>
-      {menu && (
+      {menu && (menu.which !== "engine" || (!fixed && chat.length > 0)) && (
         <ContextMenu at={menu.at} items={items} onClose={() => setMenu(null)} />
       )}
     </div>
@@ -2117,7 +2113,7 @@ export function Chat({
             </button>
           </div>
         </div>
-        <ComposerBar ws={ws} onAttach={() => pick.current?.click()} />
+        <ComposerBar key={ws.manifest.id} ws={ws} onAttach={() => pick.current?.click()} />
       </div>
     </div>
   );

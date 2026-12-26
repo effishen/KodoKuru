@@ -130,7 +130,10 @@ pub fn router(state: AppState) -> Router {
             "/workspaces/{id}",
             get(get_workspace).delete(delete_workspace),
         )
-        .route("/workspaces/{id}/settings", put(put_settings))
+        .route(
+            "/workspaces/{id}/settings",
+            put(put_settings).patch(patch_settings),
+        )
         .route("/workspaces/{id}/events", get(get_events))
         .route("/workspaces/{id}/messages", post(post_message))
         .route("/workspaces/{id}/stop", post(stop_agent))

@@ -306,6 +306,20 @@ impl WorkspaceSettings {
         (self.allowed_engines.is_empty() || self.allowed_engines.contains(&e.id))
             && (!self.confined || e.shared)
     }
+
+    /// A positive permission list with exactly one usable chat engine is
+    /// unambiguous, even if it also contains image or voice engines.
+    pub fn only_allowed_chat<'a>(&self, file: &'a EnginesFile) -> Option<&'a EngineConfig> {
+        if self.allowed_engines.is_empty() {
+            return None;
+        }
+        let mut choices = file
+            .engines
+            .iter()
+            .filter(|e| e.kind == EngineKind::Chat && self.engine_allowed(e));
+        let first = choices.next()?;
+        choices.next().is_none().then_some(first)
+    }
 }
 
 /// A persistent responsibility. A normal workspace never has this record.

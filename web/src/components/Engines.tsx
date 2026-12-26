@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { api, live } from "../api";
 import { confirmDialog } from "./Dialog";
 import { Check, Field } from "./Field";
 import {
@@ -8,7 +8,7 @@ import {
   selectedModel,
   useModelCatalog,
 } from "./ModelPicker";
-import type { EngineHealth } from "../types";
+import type { EngineHealth, WorkspaceSettings } from "../types";
 
 /** An engine as stored in engines.toml (only the fields the UI uses). */
 export interface EngineEntry {
@@ -45,6 +45,59 @@ export function engineList(info: EnginesInfo | null): EngineEntry[] {
 
 export function defaultChat(info: EnginesInfo | null): string {
   return (info?.engines as any)?.default_chat ?? "";
+}
+
+/** Reload the caller's catalog when an admin changes engines or sharing. */
+export function useEngineCatalog() {
+  const [info, setInfo] = useState<EnginesInfo | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let latest = 0;
+    const reload = () => {
+      const request = ++latest;
+      setInfo(null);
+      setError(null);
+      api.get<EnginesInfo>("/engines").then(
+        (result) => {
+          if (latest === request) setInfo(result);
+        },
+        () => {
+          if (latest === request) setError("Could not load engines. Reopen the workspace to try again.");
+        },
+      );
+    };
+    reload();
+    const unsubscribe = live.subscribe((m) => {
+      if (m.live === "engines_changed" || m.live === "connected" || m.live === "resync") reload();
+    });
+    return () => {
+      latest++;
+      unsubscribe();
+    };
+  }, []);
+  return { info, error };
+}
+
+/** Match WorkspaceSettings::engine_allowed, including an admin viewing a member's workspace.
+ * The permissions editor needs all visible kinds. Selectors only get permitted chat engines. */
+export function workspaceEngines(
+  info: EnginesInfo | null,
+  settings: Pick<WorkspaceSettings, "allowed_engines" | "default_engine"> | undefined,
+  confined = false,
+) {
+  const allowed = settings?.allowed_engines ?? [];
+  const visible = engineList(info).filter((e) => !confined || e.shared);
+  const chat = visible.filter(
+    (e) => (e.kind ?? "chat") === "chat" && (!allowed.length || allowed.includes(e.id)),
+  );
+  const global = defaultChat(info);
+  const inherited = chat.find((e) => e.id === global) ?? chat[0];
+  const only = allowed.length && chat.length === 1 ? chat[0] : undefined;
+  const id = settings?.default_engine;
+  // Keep a permitted explicit choice. If it is stale, never pick between
+  // multiple providers for the user.
+  const current = id ? chat.find((e) => e.id === id) ?? only : inherited;
+  return { visible, chat, inherited, only, current };
 }
 
 type EngineType =

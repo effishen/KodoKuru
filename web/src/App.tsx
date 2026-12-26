@@ -45,7 +45,7 @@ import {
   WorkspaceSettingsDialog,
 } from "./components/Settings";
 import { Explorer, ExplorerWindow } from "./components/Explorer";
-import { defaultChat, type EnginesInfo } from "./components/Engines";
+import { useEngineCatalog, workspaceEngines } from "./components/Engines";
 
 function NewWorkspace({
   home,
@@ -79,16 +79,20 @@ function NewWorkspace({
       !folder.startsWith(".") &&
       folder === folder.trim() &&
       new TextEncoder().encode(folder).length <= 128);
-  const canCreate = !!name.trim() && valid;
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [engines, setEngines] = useState<EnginesInfo | null>(null);
+  const { info: engines, error: catalogError } = useEngineCatalog();
   const [engine, setEngine] = useState("");
+  const template = templates.find((t) => t.id === tpl);
+  const choices = workspaceEngines(engines, template?.settings, me?.role === "member");
+  const pick = choices.chat.some((e) => e.id === engine) ? engine : choices.only?.id ?? "";
+  const needsChoice = !pick && !choices.current &&
+    !!(template?.settings.allowed_engines.length || template?.settings.default_engine);
+  const canCreate = !!name.trim() && valid && !!template && !needsChoice;
   useEffect(() => {
     api
       .get<{ templates: { template: Template }[] }>("/templates")
       .then((r) => setTemplates(r.templates.map((t) => t.template)));
-    api.get<EnginesInfo>("/engines").then(setEngines);
   }, []);
   const create = async () => {
     if (busy || !canCreate) return;
@@ -99,7 +103,7 @@ function NewWorkspace({
         name,
         folder,
         template: tpl,
-        engine: engine || null,
+        engine: pick || null,
         ...refs,
         references: previewRefs(refs, workspaces),
       });
@@ -211,11 +215,17 @@ function NewWorkspace({
           <EngineSelect
             label="Engine of the agent"
             hint="The model that the agent of this workspace uses. You can change it later in the chat box or in the workspace settings."
-            info={engines}
-            value={engine}
+            chat={choices.chat}
+            value={pick}
             onChange={setEngine}
-            emptyLabel={`Default engine (${defaultChat(engines) || "none configured"})`}
+            emptyLabel={choices.only ? undefined : choices.current
+              ? `Automatic (${choices.current.id})` : "Choose an allowed engine"}
           />
+          {engines && needsChoice && !choices.chat.length && (
+            <div className="error small" role="alert">
+              This template has no chat engine available to you. Select another template or check engine sharing.
+            </div>
+          )}
         </div>
         {(me?.role === "admin" || workspaces.length > 0) && (
           <div className="refs-new">
@@ -234,6 +244,7 @@ function NewWorkspace({
             />
           </div>
         )}
+        {catalogError && <div className="error">{catalogError}</div>}
         {err && <div className="error">{err}</div>}
         <div className="row-actions">
           <button
@@ -983,8 +994,15 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           name={workspaces.find((w) => w.id === wsSettings)?.name ?? ""}
           isAdmin={isAdmin}
           workspaces={ordinary}
-          onChanged={loadWs}
-          onClose={() => (setWsSettings(null), loadWs())}
+          onChanged={() => {
+            loadWs();
+            if (wsSettings === wsId) refresh();
+          }}
+          onClose={() => {
+            setWsSettings(null);
+            loadWs();
+            if (wsSettings === wsId) refresh();
+          }}
         />
       )}
       <main className="main">

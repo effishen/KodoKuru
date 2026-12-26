@@ -35,19 +35,21 @@ export function useWorkspace(id: string | null) {
   const timer = useRef<number | null>(null);
   // Late responses from a different workspace must never enter this chat.
   const generation = useRef(0);
+  const latestDetail = useRef(0);
 
   const refresh = useCallback(() => {
     if (!id) return;
     if (timer.current) window.clearTimeout(timer.current);
     const request = generation.current;
+    const detailRequest = ++latestDetail.current;
     timer.current = window.setTimeout(() => {
       api
         .get<WorkspaceDetail>(`/workspaces/${id}`)
         .then((value) => {
-          if (request === generation.current) setDetail(value);
+          if (request === generation.current && detailRequest === latestDetail.current) setDetail(value);
         })
         .catch((e) => {
-          if (request === generation.current) setError(String(e.message ?? e));
+          if (request === generation.current && detailRequest === latestDetail.current) setError(String(e.message ?? e));
         });
     }, 120);
   }, [id]);
@@ -86,8 +88,15 @@ export function useWorkspace(id: string | null) {
         refresh();
         return;
       }
+      if (m.live === "workspaces_changed") {
+        // Ownership and pinned agent settings can change in another tab.
+        refresh();
+        return;
+      }
       if (m.workspace_id !== id) return;
-      if (m.live === "event") {
+      if (m.live === "settings_changed") {
+        refresh();
+      } else if (m.live === "event") {
         const ev: KEvent = m.event;
         if (ev.seq <= lastSeq.current) return;
         lastSeq.current = ev.seq;
