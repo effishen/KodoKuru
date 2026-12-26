@@ -438,6 +438,8 @@ Run KodoKuru as your usual user, not as root. Lima does not run as root. `kodoku
 
 ## Development
 
+KodoKuru uses [KCore](https://github.com/effishen/KCore) for the model client, model discovery, engine settings and TLS provider. Cargo fetches the exact Git revision in the workspace manifest when you first build it. A source build needs access to that revision and the Rust dependencies, or a populated Cargo cache. The application needs no separate KCore checkout or service. Existing engine settings and workspace data stay in place.
+
 ```sh
 ./kodokuru.sh start --foreground --no-update   # build and run in the foreground
 cargo test --workspace

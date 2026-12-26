@@ -7,7 +7,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-rustls.workspace = true
+kk-llm.workspace = true
 aws-lc-rs.workspace = true
 base64.workspace = true
 sha2.workspace = true
@@ -20,4 +20,3 @@ anyhow.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 chrono.workspace = true
-rand.workspace = true

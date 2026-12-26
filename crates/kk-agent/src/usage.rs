@@ -373,7 +373,7 @@ pub(crate) async fn before_run(
                     "warn",
                     format!("{reason} Using {} for this run.", target.id),
                 );
-                return Ok(target.with_thinking(&settings));
+                return Ok(target.with_thinking(settings.thinking.as_deref()));
             }
             UsageAction::Wait => {
                 let at = main
