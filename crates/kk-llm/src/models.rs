@@ -19,7 +19,7 @@ fn level(v: &Value) -> Option<&str> {
         .or_else(|| v["reasoning_effort"].as_str())
         .or_else(|| v["effort"].as_str())
         .or_else(|| v["value"].as_str())
-        .filter(|s| kk_core::valid_effort(s))
+        .filter(|s| crate::valid_effort(s))
 }
 
 fn effort_choices(m: &Value) -> Option<Vec<String>> {
@@ -78,12 +78,12 @@ fn effort_choices(m: &Value) -> Option<Vec<String>> {
         }
     }
     // Anthropic supplies a separate support flag for each level.
-    if kk_core::CLAUDE_EFFORTS
+    if crate::CLAUDE_EFFORTS
         .iter()
         .any(|k| effort[*k]["supported"].is_boolean())
     {
         return Some(
-            kk_core::CLAUDE_EFFORTS
+            crate::CLAUDE_EFFORTS
                 .iter()
                 .filter(|k| effort[**k]["supported"] == true)
                 .map(|k| k.to_string())

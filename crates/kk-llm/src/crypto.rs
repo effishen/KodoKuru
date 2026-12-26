@@ -1,14 +1,6 @@
-//! Process-wide TLS crypto. KodoKuru's rule is post-quantum protection
-//! wherever possible, so every TLS connection — the web UI server and all
-//! outbound HTTPS (engines, GitHub releases, Lima downloads) — uses rustls
-//! with the aws-lc-rs backend, which offers the hybrid key exchange
-//! **X25519MLKEM768** (classical X25519 + ML-KEM-768, FIPS 203) first and
-//! falls back to X25519 only for peers that don't support it.
-//!
-//! Hybrid key exchange protects recorded traffic from being decrypted later
-//! by a quantum computer ("harvest now, decrypt later"). Certificate
-//! signatures stay classical (ECDSA): browsers don't accept post-quantum
-//! certificates yet, and signatures only matter at connection time.
+//! TLS settings for the engine client. Install the provider before building
+//! a client. The selected rustls features prefer X25519MLKEM768 and allow
+//! a classical fallback when the server does not support the hybrid group.
 
 use std::sync::{Arc, Once};
 

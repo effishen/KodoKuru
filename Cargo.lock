@@ -1195,6 +1195,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "kcore"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "futures",
+ "rand 0.8.8",
+ "regex",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "toml",
+]
+
+[[package]]
 name = "kk-agent"
 version = "0.1.0"
 dependencies = [
@@ -1206,10 +1225,10 @@ dependencies = [
  "flate2",
  "futures",
  "globset",
+ "kcore",
  "kk-core",
  "kk-env",
  "kk-home",
- "kk-llm",
  "kk-store",
  "libc",
  "rand 0.8.8",
@@ -1237,9 +1256,8 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "hex",
- "rand 0.8.8",
+ "kcore",
  "regex",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1291,25 +1309,6 @@ dependencies = [
  "tracing",
  "uuid",
  "zeroize",
-]
-
-[[package]]
-name = "kk-llm"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "futures",
- "kk-core",
- "regex",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "tokio-util",
- "toml",
- "tracing",
 ]
 
 [[package]]

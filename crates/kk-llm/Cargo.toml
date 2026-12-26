@@ -1,24 +1,26 @@
 [package]
-name = "kk-llm"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
-rust-version.workspace = true
+name = "kcore"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "GPL-3.0-or-later"
+description = "Shared model client, engine settings and streaming tools"
+repository = "https://github.com/effishen/KCore"
+publish = false
 
 [dependencies]
-kk-core.workspace = true
-anyhow.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-toml.workspace = true
-reqwest.workspace = true
-futures.workspace = true
-tokio.workspace = true
-tokio-util.workspace = true
-tracing.workspace = true
-regex.workspace = true
-base64.workspace = true
+anyhow = "1"
+base64 = "0.22"
+futures = "0.3"
+rand = "0.8"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-webpki-roots-no-provider", "rustls-tls-native-roots-no-provider"] }
+rustls = { version = "0.23.27", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+toml = "0.8"
 
 [dev-dependencies]
-axum.workspace = true
+axum = "0.8"

@@ -1,7 +1,7 @@
 //! Robustness helpers for local models: inline `<think>` blocks, tool calls
 //! written as text, and optional JSON repair for non-executable data.
 
-use kk_core::ToolCall;
+use crate::ToolCall;
 use std::sync::OnceLock;
 
 /// Splits streamed text into reasoning (`<think>…</think>`) and answer text,
@@ -113,7 +113,7 @@ pub fn extract_text_tool_calls(content: &str) -> (String, Vec<ToolCall>) {
             other => other.to_string(),
         };
         calls.push(ToolCall {
-            id: format!("{}_{i}", kk_core::short_id("call_text")),
+            id: format!("{}_{i}", crate::short_id("call_text")),
             name: name.to_string(),
             arguments: args,
         });

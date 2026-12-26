@@ -3,7 +3,6 @@
 
 pub mod builtin;
 pub mod config;
-pub mod crypto;
 pub mod eval;
 pub mod event;
 pub mod host;
@@ -14,6 +13,7 @@ pub mod task;
 pub use config::*;
 pub use eval::{Check, EvalCase};
 pub use event::*;
+pub use kk_llm::{crypto, short_id, valid_ident};
 pub use skill::Skill;
 pub use task::*;
 
@@ -28,17 +28,6 @@ pub type Timestamp = chrono::DateTime<chrono::Utc>;
 
 pub fn now() -> Timestamp {
     chrono::Utc::now()
-}
-
-/// Short random id with a readable prefix, e.g. `a-3f9k2q`.
-pub fn short_id(prefix: &str) -> String {
-    use rand::Rng;
-    const ALPHABET: &[u8] = b"abcdefghijkmnpqrstuvwxyz23456789";
-    let mut rng = rand::thread_rng();
-    let tail: String = (0..6)
-        .map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char)
-        .collect();
-    format!("{prefix}-{tail}")
 }
 
 /// Turn a display name into a safe identifier / folder name.
@@ -62,16 +51,6 @@ pub fn slugify(name: &str) -> String {
     } else {
         out.chars().take(48).collect()
     }
-}
-
-/// Validate an identifier used for roles, engines and environments.
-pub fn valid_ident(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-        && !id.starts_with('.')
 }
 
 #[cfg(test)]

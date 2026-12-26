@@ -13,7 +13,7 @@ rust-version = "1.89"
 kk-core = { path = "crates/kk-core" }
 kk-home = { path = "crates/kk-home" }
 kk-store = { path = "crates/kk-store" }
-kk-llm = { path = "crates/kk-llm" }
+kk-llm = { package = "kcore", path = "crates/kk-llm" }
 kk-env = { path = "crates/kk-env" }
 kk-agent = { path = "crates/kk-agent" }
 kk-server = { path = "crates/kk-server" }

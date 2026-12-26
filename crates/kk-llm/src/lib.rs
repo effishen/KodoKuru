@@ -1,13 +1,17 @@
 //! OpenAI-compatible client: streaming chat completions with tool calls,
 //! health checks, and the audio/image endpoints used by capability engines.
 
+pub mod config;
+pub mod crypto;
 mod models;
 pub mod parse;
+mod types;
 
+pub use config::*;
 pub use models::ModelInfo;
+pub use types::{short_id, valid_ident, SectionSpeed, ToolCall, Usage};
 
 use futures::StreamExt;
-use kk_core::{EngineConfig, SectionSpeed, ToolCall, Usage};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
@@ -473,7 +477,7 @@ fn model_context(m: &Value) -> Option<u32> {
 
 impl Client {
     pub fn new() -> Self {
-        kk_core::crypto::install();
+        crate::crypto::install();
         Client {
             http: Default::default(),
         }
@@ -578,7 +582,7 @@ impl Client {
         }
         for (k, v) in &engine.extra {
             // Validation rejects reserved fields; never let one through.
-            if kk_core::RESERVED_EXTRA.iter().any(|(r, _)| r == k) {
+            if crate::RESERVED_EXTRA.iter().any(|(r, _)| r == k) {
                 continue;
             }
             body[k] = toml_to_json(v);
@@ -1209,7 +1213,7 @@ mod tests {
         let l = e.limits(None);
         assert_eq!(
             (l.context_window, l.context_source.as_str()),
-            (kk_core::FALLBACK_CONTEXT, "fallback")
+            (crate::FALLBACK_CONTEXT, "fallback")
         );
         assert!(!l.notes.is_empty());
         // A configured million-token context is used as is.
