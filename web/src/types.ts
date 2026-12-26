@@ -622,6 +622,7 @@ export interface AppState {
   home: string;
   home_label?: string;
   machine: string;
+  terminal?: boolean;
   vm_checked?: boolean | null;
   tls?: TlsInfo | null;
   user?: User | null;

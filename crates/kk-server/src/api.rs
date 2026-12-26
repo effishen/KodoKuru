@@ -75,6 +75,7 @@ pub async fn get_state(
         "home": st.rt.home.root,
         "home_label": (st.rt.home.root == kk_home::default_home_root()).then_some("~/KodoKuruData"),
         "machine": st.rt.home.machine.hostname,
+        "terminal": crate::terminals_enabled(&st) && user.as_ref().is_some_and(|u| u.is_admin()),
         "vm_checked": st.rt.vm_check_result().map(|r| r.ok),
         // This browser connection: null when serving plain HTTP (--no-tls).
         "tls": tls.map(|t| t.0),

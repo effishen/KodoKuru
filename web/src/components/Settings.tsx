@@ -8,6 +8,7 @@ import { Close, Download } from "./Icons";
 import { confirmDialog } from "./Dialog";
 import { WorkspaceReferences } from "./References";
 import { GitHub } from "./GitHub";
+import { TerminalButton } from "./Terminal";
 import { Check, Field, FieldGroup, InfoTip } from "./Field";
 import {
   Engines,
@@ -36,6 +37,7 @@ type Tab =
   | "users"
   | "engines"
   | "github"
+  | "terminal"
   | "secrets"
   | "prompts"
   | "skills"
@@ -65,6 +67,7 @@ export function Settings({
         "engines",
         "monitoring",
         "github",
+        "terminal",
         "secrets",
         "skills",
         "prompts",
@@ -105,6 +108,17 @@ export function Settings({
         {tab === "engines" && <Engines health={health} />}
         {isAdmin && tab === "monitoring" && <MonitoringSettings />}
         {isAdmin && tab === "github" && <GitHub />}
+        {isAdmin && tab === "terminal" && (
+          <section className="term-settings">
+            <h2>Host terminal · {app.machine}</h2>
+            <p>Open a shell as the Linux user that runs KodoKuru. Commands here affect the server and can change any workspace that this user can access.</p>
+            <p>For a workspace VM, select <b>VMs → Terminal</b> in the workspace instead.</p>
+            {app.terminal
+              ? <TerminalButton target={{ kind: "host", machine: app.machine }} />
+              : <p role="alert" className="error">Use HTTPS and run KodoKuru as a regular Linux user to open a terminal.</p>}
+            <p className="small muted">Enter your KodoKuru admin password each time. KodoKuru closes the shell after 15 minutes without input. It keeps terminal input and output out of chat and diagnostics.</p>
+          </section>
+        )}
         {tab === "secrets" && <Secrets />}
         {tab === "prompts" && <Prompts />}
         {tab === "skills" && <Skills />}
@@ -122,6 +136,7 @@ const TAB_LABELS: Record<Tab, string> = {
   engines: "Engines",
   monitoring: "Monitoring",
   github: "GitHub",
+  terminal: "Host terminal",
   secrets: "Secrets",
   skills: "Skills",
   prompts: "Working styles",

@@ -8,6 +8,8 @@ mod monitor;
 pub mod monitor_link;
 mod services;
 mod telemetry;
+#[cfg(target_os = "linux")]
+mod terminal;
 mod usage;
 
 mod api;
@@ -48,6 +50,13 @@ pub struct ServeOpts {
     pub tls: bool,
     /// One-time code required to create the vault on first run.
     pub setup_code: Option<String>,
+}
+
+pub(crate) fn terminals_enabled(state: &AppState) -> bool {
+    #[cfg(target_os = "linux")]
+    { state.tls && unsafe { libc::geteuid() } != 0 }
+    #[cfg(not(target_os = "linux"))]
+    { let _ = state; false }
 }
 
 pub fn router(state: AppState) -> Router {
@@ -158,6 +167,8 @@ pub fn router(state: AppState) -> Router {
         .route("/workspaces/{id}/state", get(get_world_state))
         .route("/workspaces/{id}/envs/{name}/{action}", post(env_action))
         .route("/ws", get(ws_handler));
+    #[cfg(target_os = "linux")]
+    let api = api.route("/terminal", get(terminal::upgrade));
     Router::new()
         .nest("/api", api)
         .fallback(static_handler)
@@ -325,7 +336,7 @@ pub async fn serve(rt: Arc<Runtime>, opts: ServeOpts) -> Result<()> {
     let sessions = Arc::new(Sessions::new(opts.setup_code));
     let state = AppState {
         rt: rt.clone(),
-        sessions,
+        sessions: sessions.clone(),
         tls: opts.tls,
         evals: Default::default(),
     };
@@ -335,11 +346,13 @@ pub async fn serve(rt: Arc<Runtime>, opts: ServeOpts) -> Result<()> {
     let handle = axum_server::Handle::new();
     let h2 = handle.clone();
     let rt2 = rt.clone();
+    let active_sessions = sessions.clone();
     tokio::spawn(async move {
         shutdown_signal().await;
         tracing::info!(
             "shutting down: pausing agent runs (they resume on next start) and stopping VMs"
         );
+        active_sessions.clear();
         rt2.shutdown().await;
         h2.graceful_shutdown(Some(std::time::Duration::from_secs(5)));
     });

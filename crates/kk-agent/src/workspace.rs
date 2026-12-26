@@ -1039,6 +1039,24 @@ impl Workspace {
         Ok((recipe, revision))
     }
 
+    /// Keep this lease until the browser closes its shell. Rebuild and
+    /// removal need exclusive access, so they cannot replace an open target.
+    pub async fn vm_terminal(
+        &self,
+        name: &str,
+        expected: &str,
+    ) -> Result<(tokio::process::Command, tokio::sync::OwnedRwLockReadGuard<u64>)> {
+        anyhow::ensure!(self.eval_mode.is_none() && !self.monitors() && self.armed_here(),
+            "This workspace cannot open a terminal.");
+        let lease = self.use_env(name)?;
+        let (recipe, env) = self.saved_vm(name)?;
+        let state = env.status().await;
+        anyhow::ensure!(matches!(state, EnvStatus::Running)
+            && self.vm_stamp(&recipe, &state, *lease)? == expected,
+            "Check that the selected VM is still running.");
+        Ok((env.terminal_command().await?, lease))
+    }
+
     /// Validate the confirmation under the exclusive lease before spawning.
     /// Once accepted, a browser disconnect or cancelled run cannot leave a
     /// half-deleted VM. Agent calls wait for the actual result.
