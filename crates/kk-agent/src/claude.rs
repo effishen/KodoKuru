@@ -162,6 +162,10 @@ pub struct Sandbox {
 impl Sandbox {
     /// bubblewrap arguments: an empty root with only what is listed here.
     pub fn bwrap_args(&self) -> Vec<OsString> {
+        self.plugin_args(true)
+    }
+
+    fn plugin_args(&self, native_skills: bool) -> Vec<OsString> {
         let mut a = sandbox_head(
             &self.program,
             &self.files,
@@ -177,7 +181,12 @@ impl Sandbox {
         push(&[&"--bind", &self.config, &"/kk/claude"]);
         push(&[&"--bind", &self.projects, &"/kk/claude/projects"]);
         push(&[&"--ro-bind", &self.plugin, &"/kk/plugin"]);
-        push(&[&"--ro-bind", &self.skills, &"/kk/plugin/skills"]);
+        if native_skills {
+            push(&[&"--ro-bind", &self.skills, &"/kk/plugin/skills"]);
+        } else {
+            // Do not let native discovery bypass global activation rules.
+            push(&[&"--tmpfs", &"/kk/plugin/skills"]);
+        }
         for (dir, at) in &self.refs {
             push(&[&"--ro-bind-try", dir, at]);
         }
@@ -720,7 +729,14 @@ fn system_append(
     if read_only {
         s.push_str("- You are read-only here: KodoKuru does not let you change files, and your commands run read-only.\n");
     }
-    crate::prompt::append_shared_skills(&mut s, ws, agent, only);
+    if ws.eval_mode.is_none() && !ws.rt.rules().modes.is_empty()
+        && only.is_none_or(|tools| tools.contains(&"use_skill"))
+    {
+        for skill in ws.skills().unwrap_or_default() {
+            s.push_str(&format!("- Load with use_skill: {} — {}\n", skill.name, skill.description));
+        }
+    }
+    crate::prompt::append_shared_skills(&mut s, ws, agent, only, &[]);
     s.push_str(&crate::prompt::setting_rules(&settings));
     if !settings.prompt_extra.trim().is_empty() {
         s.push_str(&format!(
@@ -978,7 +994,11 @@ async fn invoke(
     );
 
     let mut cmd = tokio::process::Command::new("bwrap");
-    cmd.args(sandbox.bwrap_args());
+    if ws.eval_mode.is_some() || rt.rules().modes.is_empty() {
+        cmd.args(sandbox.bwrap_args());
+    } else {
+        cmd.args(sandbox.plugin_args(false));
+    }
     cmd.arg("--").arg(&program.path).args(&args);
     cmd.env_clear();
     for (k, v) in child_env(engine, &program, key.as_deref()) {

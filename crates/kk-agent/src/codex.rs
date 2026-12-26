@@ -704,7 +704,7 @@ fn instructions(
             s.push_str(&format!("- Skill {}: {}\n", skill.name, skill.description));
         }
     }
-    crate::prompt::append_shared_skills(&mut s, ws, agent, only);
+    crate::prompt::append_shared_skills(&mut s, ws, agent, only, &[]);
     s.push_str(&crate::prompt::setting_rules(&settings));
     if !settings.prompt_extra.trim().is_empty() {
         s.push_str(&format!(

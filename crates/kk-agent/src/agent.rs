@@ -282,7 +282,12 @@ fn unlocked_groups(
         })
         .collect();
     for name in loaded {
-        if let Some(s) = ws.skills()?.into_iter().find(|s| s.name == name) {
+        let skill = match ws.activation(&name) {
+            kk_core::SkillActivation::Disabled => None,
+            kk_core::SkillActivation::Always => ws.rt.home.skill(&name)?,
+            kk_core::SkillActivation::OnDemand => ws.skills()?.into_iter().find(|s| s.name == name),
+        };
+        if let Some(s) = skill {
             g.extend(s.tools);
         }
     }
@@ -337,7 +342,7 @@ async fn prepare(
         refs: crate::refs::prompt_section(ws),
         ledger: &ws.store().ledger().unwrap_or_default(),
     });
-    prompt::append_shared_skills(&mut system, ws, agent, only);
+    prompt::append_shared_skills(&mut system, ws, agent, only, preloaded);
     let specs = if text_mode {
         vec![]
     } else {
@@ -466,6 +471,7 @@ async fn run_turns(
     for n in &preload_names {
         match ws.find_skill(n)? {
             Some(s) => preloaded.push(s),
+            None if ws.activation(n) == kk_core::SkillActivation::Disabled => {}
             None => ws.notice(
                 Some(&agent.id),
                 "warn",

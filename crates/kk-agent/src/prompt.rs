@@ -183,25 +183,50 @@ pub(crate) fn program_eval_context(
     Some(text)
 }
 
-/// Do not put another workspace's prose into the system prompt. Offer only
-/// validated names. Descriptions are searchable as data, bodies load on demand.
+/// Include administrator-selected instructions. Offer other shared skills by
+/// validated name and load their bodies on demand.
 pub(crate) fn append_shared_skills(
     text: &mut String,
     ws: &crate::Workspace,
     agent: &AgentInfo,
     only: Option<&[&str]>,
+    preloaded: &[Skill],
 ) {
-    if ws.eval_mode.is_some()
-        || ws.monitors()
+    if ws.eval_mode.is_some() {
+        return;
+    }
+    let rules = ws.rt.rules();
+    if !rules.instructions.trim().is_empty() {
+        text.push_str("\n## Global standing instructions\n");
+        text.push_str(rules.instructions.trim());
+        text.push('\n');
+    }
+    // Sharing instructions never adds tools to helpers or monitoring agents.
+    if rules.modes.values().any(|m| *m == kk_core::SkillActivation::Always) {
+        if let Ok(skills) = ws.rt.home.skills() {
+            for (s, _) in skills {
+                if rules.activation(&s.name) == kk_core::SkillActivation::Always
+                    && !preloaded.iter().any(|item| item.name == s.name)
+                {
+                    text.push_str(&format!("\n## Standing skill: {}\n{}\n", s.name, s.body.trim()));
+                    if !s.tools.is_empty() && !ws.monitors() && only.is_none() {
+                        text.push_str("Use use_skill by name if you need this skill's permitted tools.\n");
+                    }
+                }
+            }
+        }
+    }
+    if ws.monitors()
         || only.is_some_and(|names| !names.contains(&"search_skills"))
     {
         return;
     }
     if agent.is_main()
         && !agent.read_only
+        && rules.activation("skill-authoring") != kk_core::SkillActivation::Disabled
         && ws.skill_publishing() != kk_core::SkillPublishing::Disabled
     {
-        text.push_str("\nFor a reusable procedure, load skill-authoring and save it locally first. To share it with everyone, call publish_skill with the saved name. Only share general instructions free of private data.\n");
+        text.push_str("\nFor a reusable procedure, load skill-authoring and save it locally first. To share it with everyone, call publish_skill with the saved name. Only share general instructions free of private data. To rename or remove a custom shared skill, use rename_shared_skill or delete_shared_skill when available. Each requires an admin decision. Do not write redirects or delete local copies.\n");
     }
     let Ok(shared) = ws.shared_skills() else {
         return;

@@ -110,6 +110,9 @@ function toolSummary(c: ToolCall): string {
     case "use_skill":
       return a.name ?? "";
     case "save_skill":
+    case "rename_shared_skill":
+      return `${a.name ?? ""} → ${a.new_name ?? ""}`;
+    case "delete_shared_skill":
     case "publish_skill":
       return a.name ?? "";
     case "search_skills":
@@ -173,6 +176,8 @@ const TOOL_LABEL: Record<string, string> = {
   use_skill: "Loaded skill",
   save_skill: "Saved skill locally",
   publish_skill: "Share skill",
+  rename_shared_skill: "Rename shared skill",
+  delete_shared_skill: "Delete shared skill",
   search_skills: "Searched shared skills",
   board_update: "Updated board",
   board_create: "Added task",
@@ -415,6 +420,9 @@ function ApprovalCard({
   );
   const isPlan = ev.tool === "submit_plan";
   const isPublish = ev.tool === "publish_skill";
+  const isRename = ev.tool === "rename_shared_skill";
+  const isDelete = ev.tool === "delete_shared_skill";
+  const change = isRename || isDelete ? parseArgs(ev.arguments) : null;
   const preview = isPublish ? parseArgs(ev.arguments).preview : null;
   const planText = isPlan
     ? (parseArgs(resolved?.arguments || ev.arguments).plan ?? "")
@@ -481,6 +489,26 @@ function ApprovalCard({
       ) : (
         <div className="approval-summary">{ev.summary}</div>
       )}
+      {change && (
+        <>
+          <p className="small">
+            Existing workspace copies keep their names and instructions.
+            Check any references to the old name in templates and other skills.
+          </p>
+          {Array.isArray(change.copies) && (
+            <div className="small">
+              <b>Workspaces with a copy ({change.copies.length})</b>
+              <ul>{change.copies.map((name: string, i: number) => <li key={i}>{name}</li>)}</ul>
+            </div>
+          )}
+          {typeof change.preview === "string" && (
+            <details>
+              <summary>Review shared instructions</summary>
+              <pre className="skill-body">{change.preview}</pre>
+            </details>
+          )}
+        </>
+      )}
       {isPublish && typeof preview === "string" && (
         <>
           <pre className="skill-body">{preview}</pre>
@@ -513,7 +541,7 @@ function ApprovalCard({
             onChange={(e) => setNote(e.target.value)}
           />
           <button
-            className="btn primary"
+            className={isDelete ? "btn danger" : "btn primary"}
             disabled={busy}
             onClick={() => act(true)}
           >
@@ -523,7 +551,7 @@ function ApprovalCard({
                 ? "Approve plan"
                 : isPublish
                   ? "Share skill"
-                  : "Approve"}
+                  : isRename ? "Rename shared skill" : isDelete ? "Delete shared skill" : "Approve"}
           </button>
           <button
             className="btn ghost"

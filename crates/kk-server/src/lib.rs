@@ -89,6 +89,7 @@ pub fn router(state: AppState) -> Router {
         .route("/secrets", get(list_secrets))
         .route("/secrets/{name}", put(put_secret).delete(delete_secret))
         .route("/skills", get(list_skills))
+        .route("/skill-rules", put(put_skill_rules))
         .route("/prompts", get(list_prompts))
         .route("/prompts/{name}", put(save_prompt).delete(delete_prompt))
         .route("/workspaces/{id}/inspector", get(inspector))

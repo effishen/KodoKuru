@@ -412,6 +412,8 @@ export interface WorkspaceStatus {
   agents?: number;
 }
 
+export type ReferenceScope = "selected" | "admins" | "all";
+
 export interface WorkspaceSummary {
   standing?: import("./components/Agents").Standing | null;
   agent_engine?: string;
@@ -428,6 +430,9 @@ export interface WorkspaceSummary {
   /** Owning user's id ("" = admins only). */
   owner: string;
   owner_name: string | null;
+  admin_owned?: boolean;
+  reference_scope?: ReferenceScope;
+  reference_exclusions?: string[];
   /** Workspaces that this workspace reads. */
   references?: WorkspaceRefView[];
   /** Workspaces that read this workspace. */

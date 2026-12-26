@@ -594,11 +594,24 @@ impl Workspace {
 
     // ------------------------------------------------------------ skills
 
-    /// Skills available in this workspace.
+    /// Evals use an isolated skill set so that global instructions do not
+    /// change the answer format or the skill under test.
+    pub fn activation(&self, name: &str) -> SkillActivation {
+        if self.eval_mode.is_some() {
+            SkillActivation::OnDemand
+        } else {
+            self.rt.activation(name)
+        }
+    }
+
+    /// The local, on-demand catalog. Always-active instructions come from
+    /// the admin's library, never a same-named private workspace copy.
     pub fn skills(&self) -> Result<Vec<Skill>> {
         let mut skills = self.dir.skills()?;
         if self.eval_mode.is_some() {
             skills.retain(|s| s.name != "environments");
+        } else {
+            skills.retain(|s| self.activation(&s.name) == SkillActivation::OnDemand);
         }
         Ok(skills)
     }
@@ -610,7 +623,10 @@ impl Workspace {
             .home
             .skills()?
             .into_iter()
-            .filter_map(|(s, source)| (source != kk_home::Source::Builtin).then_some(s))
+            .filter_map(|(s, source)| {
+                (source != kk_home::Source::Builtin && self.activation(&s.name) != SkillActivation::Disabled)
+                    .then_some(s)
+            })
             .collect())
     }
 
@@ -618,6 +634,11 @@ impl Workspace {
     pub fn find_skill(&self, name: &str) -> Result<Option<Skill>> {
         if self.eval_mode.is_some() && name == "environments" {
             return Ok(None);
+        }
+        match self.activation(name) {
+            SkillActivation::Disabled => return Ok(None),
+            SkillActivation::Always => return self.rt.home.skill(name),
+            SkillActivation::OnDemand => {}
         }
         if let Some(s) = self.dir.skill(name)? {
             return Ok(Some(s));
@@ -955,6 +976,9 @@ impl Workspace {
 
     /// Start an environment, streaming progress to the UI.
     pub async fn start_env(self: &Arc<Self>, name: &str) -> Result<()> {
+        if self.eval_mode.is_none() && !self.is_standing() {
+            self.refresh_refs().await;
+        }
         let env = self.env(name).await?;
         let _ = self.emit(
             None,

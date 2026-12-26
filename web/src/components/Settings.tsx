@@ -407,17 +407,99 @@ function Secrets() {
   );
 }
 
+type Activation = "always" | "on_demand" | "disabled";
+interface SkillRules {
+  instructions: string;
+  modes: Record<string, Activation>;
+}
+
+function StandingInstructions({
+  value, busy, save,
+}: {
+  value: string;
+  busy: boolean;
+  save: (text: string) => Promise<boolean>;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const current = draft ?? value;
+  return (
+    <section className="global-instructions">
+      <h3>Global standing instructions</h3>
+      <p className="muted small">
+        These instructions go to every workspace and agent, including helpers.
+        Evals use their own instructions. Keep private information out.
+      </p>
+      <textarea
+        rows={3}
+        aria-label="Global standing instructions"
+        placeholder="For example, include a brief test summary with every code change."
+        value={current}
+        disabled={busy}
+        onChange={(e) => setDraft(e.target.value)}
+      />
+      <div className="row-actions">
+        <button
+          className="btn small primary"
+          disabled={busy || current === value}
+          onClick={async () => { if (await save(current)) setDraft(null); }}
+        >
+          Save instructions
+        </button>
+        {draft !== null && (
+          <button className="btn small ghost" disabled={busy} onClick={() => setDraft(null)}>
+            Cancel
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
 function Skills() {
   const [skills, setSkills] = useState<SkillReport[]>([]);
   const [groups, setGroups] = useState<[string, string][]>([]);
+  const [rules, setRules] = useState<SkillRules | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState<{ name: string; error: boolean; text: string } | null>(null);
   const [edit, setEdit] = useState<Skill | null>(null);
   const [isNew, setIsNew] = useState(false);
   const [expected, setExpected] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const load = () =>
     api
-      .get<{ skills: SkillReport[]; groups: [string, string][] }>("/skills")
-      .then((r) => (setSkills(r.skills), setGroups(r.groups)));
+      .get<{ skills: SkillReport[]; groups: [string, string][]; rules: SkillRules }>("/skills")
+      .then((r) => {
+        setSkills(r.skills);
+        setGroups(r.groups);
+        setRules(r.rules);
+      })
+      .catch((e) => setErr(e.message));
+  const changeRules = async (next: SkillRules, name = "") => {
+    if (!rules || saving) return false;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const r = await api.put<{ rules: SkillRules }>("/skill-rules", {
+        expected: rules,
+        rules: next,
+        revisions: Object.fromEntries(skills.map((s) => [s.skill.name, s.revision])),
+      });
+      setRules(r.rules);
+      setFeedback({ name, error: false, text: "Saved. Applies from the next run." });
+      return true;
+    } catch (e: any) {
+      setFeedback({ name, error: true, text: e.message });
+      await load();
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+  const feedbackFor = (name: string) => feedback?.name === name && (
+    <span role="status" className={feedback.error ? "small error" : "small ok"}>
+      {feedback.text}
+    </span>
+  );
   useEffect(() => {
     load();
     return live.subscribe((m) => {
@@ -521,11 +603,20 @@ function Skills() {
   }
   return (
     <div>
-      <p className="muted">
-        Everyone can use this library. Workspaces and General Agents can find
-        shared skills and load them when needed. Each keeps its own copy. Edits
-        here apply to future copies. Keep private information out of shared
-        instructions.
+      {rules && (
+        <StandingInstructions
+          busy={saving}
+          value={rules.instructions}
+          save={(instructions) => changeRules({ ...rules, instructions })}
+        />
+      )}
+      {feedbackFor("")}
+      {err && <p role="alert" className="error">{err}</p>}
+      <h3>Skill activation</h3>
+      <p className="muted small">
+        Everyone can use this library. Always active adds the shared instructions
+        to every run. Load when relevant uses the local copy first. Disabled
+        blocks new loads and keeps existing copies. Permissions stay the same.
       </p>
       <button
         className="btn"
@@ -557,6 +648,24 @@ function Skills() {
               )}
             </div>
             <div className="muted small">{r.skill.description}</div>
+            {rules && (
+              <div className="skill-activation" onClick={(e) => e.stopPropagation()}>
+                <select
+                  aria-label={`Activation for ${r.skill.name}`}
+                  value={Object.prototype.hasOwnProperty.call(rules.modes, r.skill.name) ? rules.modes[r.skill.name] : "on_demand"}
+                  disabled={saving}
+                  onChange={(e) => {
+                    const modes = { ...rules.modes, [r.skill.name]: e.target.value as Activation };
+                    void changeRules({ ...rules, modes }, r.skill.name);
+                  }}
+                >
+                  <option value="always">Always active</option>
+                  <option value="on_demand">Load when relevant</option>
+                  <option value="disabled">Disabled</option>
+                </select>
+                {feedbackFor(r.skill.name)}
+              </div>
+            )}
             <div className="small">
               Used {r.uses}× · in {r.workspaces} workspace
               {r.workspaces === 1 ? "" : "s"} · about {r.tokens} tokens ·{" "}
