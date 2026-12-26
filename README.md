@@ -42,6 +42,8 @@ Select **1** to install. Use **4** to start an installed program. The installed 
 
 The menu compares **Source version** with **Installed version**. The short ID beside each version identifies the Rust and web files used for that build. Two builds can have the same version number and different IDs. A new clone of the same files keeps the same ID. Older installations can have no ID.
 
+If you use several servers, check the hostname in the browser tab or beside the KodoKuru title. The workspace, Settings and KuruCho headers show the same server name. On narrow screens, the name appears below the workspace title.
+
 ### Update the application
 
 If you do not see **Software update** in **Settings → About**, update once from a Linux terminal on the server or an SSH session. In the KodoKuru checkout, run `./kodokuru.sh` and choose **3 → 3** for a running installation. This updates the checkout, builds the app and restarts it. **Do not restart KodoKuru from its own host terminal.** Closing the server can stop the command before it starts KodoKuru again.
@@ -397,17 +399,20 @@ Select **New case** or **Edit**. The editor uses TOML. A saved edit to a built-i
 
 ## KuruCho
 
-As an admin, open **KuruCho** above Workspaces. On a phone, open the sidebar first. Select a name in **Crew status** to open its chat. Use **+** to prepare a task.
+As an admin, select **KuruCho** above Workspaces to open the main chat. On a phone, open the sidebar first. Use **Side panel** to see **Crew**, **Tasks** and **Alerts**. In **Crew**, select a name to open its chat or **+** to prepare a task.
 
 - Select **Get a briefing** to read the current status without calling a model or waking any agent. **Verified** means the latest request passed the configured check and has no open checklist items. **Replied** means the agent answered without a pass. A stopped or idle agent gives no proof that the project is complete.
-- In local mode, ask for the status of a named project or type “Tell Shop to review the checkout page”. Try “When Backend is complete, ask Shop to test checkout”. For more flexible questions, select a compatible chat API model under the gear. KuruCho sends it your question, recent KuruCho chat, instructions, notes, links, names and status. It does not send workspace files or transcripts. Codex and Claude Code work as task recipients.
+- With **Local commands**, ask for the status of a named project or type “Tell Shop to review the checkout page”. Try “When Backend is complete, ask Shop to test checkout”.
+- For more flexible questions, select a local or hosted chat API in **Settings → KuruCho** under **Agent tools**. The gear in chat opens this section. To add a hosted service, use **Settings → Engines → Add engine → Another API provider**. KuruCho sends the selected model your question, recent KuruCho chat, instructions, notes, links, names and status. It does not send workspace files or transcripts. Codex and Claude Code can receive tasks as agents.
 - Under **Review task**, check the target, condition and exact instruction. Select **Confirm and send** or **Confirm and queue**. The message uses your normal permissions. Approvals stay in the target chat. **Sent** confirms delivery only.
-- For a dependency, select **After verification passes** and choose the source request. Use **After a reply** only if an unverified answer is enough. A new request or a change of owner blocks an old handoff. Cancel waiting work in **Tasks**. Under the gear, use **Project links** to set a default dependency. A link gives no file access.
-- **Alerts** shows approvals, errors, replies and runs with no recent activity. The default interval for an inactivity alert is 30 minutes. The server checks the queue and alerts every 10 seconds while running and unlocked. You can close the browser. After a server restart, sign in to unlock KodoKuru.
+- For a dependency, select **After verification passes** and choose the source request. Use **After a reply** only if an unverified answer is enough. A new request or a change of owner blocks an old handoff. Cancel waiting work in **Tasks**. Use **Project links** in **Settings → KuruCho** to set a default dependency. A link gives no file access.
+- **Alerts** shows approvals, errors, replies and runs with no recent activity. By default, KuruCho alerts you if a running workspace or agent records no new activity for 30 minutes. Each new event resets that workspace’s timer. Idle workspaces and pending approvals are excluded. A long model call can trigger an alert even while work continues. To change the interval, go to **Settings → KuruCho** and select **Save settings** after you make your changes.
+
+The server checks the queue and alerts every 10 seconds while running and unlocked. You can close the browser. After a server restart, sign in to unlock KodoKuru.
 
 ### Talk to KuruCho
 
-Open the gear and choose **Speech input**. For a local speech server, add an engine with `kind = "stt"` in **Settings → Engines → Advanced**. Use a server that accepts WAV files at `/audio/transcriptions` under its API base URL. Browser speech recognition, where available, can send audio to your browser provider. Choose a local device voice for spoken replies if one is installed.
+Open **Settings → KuruCho**, choose **Speech input** and select **Save settings**. For a local speech server, add an engine with `kind = "stt"` in **Settings → Engines → Advanced**. Use a server that accepts WAV files at `/audio/transcriptions` under its API base URL. Browser speech recognition, where available, can send audio to your browser provider. Choose a local device voice for spoken replies if one is installed.
 
 On HTTPS, select the microphone or press **Alt + Shift + K**. Tap again to finish a recording. The speech server option records up to one minute. KuruCho sends the transcript to its chat. Review any task before you confirm it. The microphone stays off between requests.
 

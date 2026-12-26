@@ -2,6 +2,8 @@ import interLicense from "@fontsource-variable/inter/LICENSE?raw";
 import { effortLabel, effortLevels } from "./ModelPicker";
 import { useEffect, useState } from "react";
 import { api, live } from "../api";
+import { HostLabel } from "./Auth";
+import { KuruChoSettings } from "./KuruCho";
 import { MonitoringSettings, SkillPublishingField } from "./Agents";
 import { VmCheck } from "./VmCheck";
 import { Close, Download } from "./Icons";
@@ -39,6 +41,7 @@ type Tab =
   | "engines"
   | "github"
   | "terminal"
+  | "kurucho"
   | "secrets"
   | "prompts"
   | "skills"
@@ -59,14 +62,14 @@ export function Settings({
   health: EngineHealth[];
   onClose: () => void;
   /** Open on this tab (e.g. "export"), optionally for one workspace. */
-  initial?: { tab?: string; ws?: string };
+  initial?: { tab?: string; ws?: string; speech?: boolean };
 }) {
   const isAdmin = app.user?.role === "admin";
   // Members manage only their own workspaces and password.
   const groups: [string, Tab[]][] = isAdmin
     ? [
         ["Connections", ["engines", "monitoring", "github", "terminal"]],
-        ["Agent tools", ["skills", "prompts", "evals"]],
+        ["Agent tools", ["kurucho", "skills", "prompts", "evals"]],
         ["Administration", ["users", "secrets", "security", "export", "about"]],
       ]
     : [["Account", ["security", "export", "about"]]];
@@ -81,7 +84,7 @@ export function Settings({
   return (
     <div className="settings">
       <div className="settings-head">
-        <h1>Settings</h1>
+        <h1>Settings<HostLabel /></h1>
         <button className="btn ghost" onClick={onClose}>
           Done
         </button>
@@ -113,6 +116,7 @@ export function Settings({
           {tab === "engines" && <Engines health={health} />}
           {isAdmin && tab === "monitoring" && <MonitoringSettings />}
           {isAdmin && tab === "github" && <GitHub />}
+          {isAdmin && tab === "kurucho" && <KuruChoSettings speech={initial?.speech} />}
           {isAdmin && tab === "terminal" && (
             <section className="term-settings">
               <h2>Host terminal</h2>
@@ -153,6 +157,7 @@ const TAB_LABELS: Record<Tab, string> = {
   monitoring: "Monitoring",
   github: "GitHub",
   terminal: "Host terminal",
+  kurucho: "KuruCho",
   secrets: "Secrets",
   skills: "Skills",
   prompts: "Working styles",

@@ -1,4 +1,4 @@
-import { KuruCho } from "./components/KuruCho";
+import { KuruCho, KuruChoLink } from "./components/KuruCho";
 import { EngineUsage } from "./components/EngineUsage";
 import {
   AgentList,
@@ -19,7 +19,7 @@ import type {
   WorkspaceStatus,
   WorkspaceSummary,
 } from "./types";
-import { Login, Setup } from "./components/Auth";
+import { HostLabel, Login, ServerIdentity, Setup } from "./components/Auth";
 import { Chat, stateLabel } from "./components/Chat";
 import {
   Chevron,
@@ -263,6 +263,7 @@ function NewWorkspace({
 
 type UiPrefs = {
   workspace?: string | null;
+  kurucho?: boolean;
   panel?: boolean;
   panel_width?: number;
   overlay_width?: number;
@@ -608,9 +609,12 @@ function ResizablePanel({
 function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const { ui, saveUi, loaded } = useUiPrefs();
-  const wsId = ui.workspace ?? null;
+  const chief = app.user?.role === "admin" && ui.kurucho === true;
+  const wsId = chief ? null : ui.workspace ?? null;
+  const [talk, setTalk] = useState(false);
+  const [chiefText, setChiefText] = useState("");
   const setWsId = useCallback(
-    (workspace: string | null) => saveUi((prev) => ({ ...prev, workspace })),
+    (workspace: string | null) => saveUi((prev) => ({ ...prev, workspace, kurucho: false })),
     [],
   );
   const panel = ui.panel ?? true;
@@ -647,7 +651,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   }, []);
   const [settings, setSettings] = useState(false);
   const [settingsAt, setSettingsAt] = useState<
-    { tab?: string; ws?: string } | undefined
+    { tab?: string; ws?: string; speech?: boolean } | undefined
   >(undefined);
   useEffect(() => {
     if (location.hash === "#software-update") {
@@ -687,6 +691,17 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const vmChecked = vmLive === undefined ? app.vm_checked : vmLive;
   const me = app.user ?? null;
   const isAdmin = me?.role === "admin";
+  const openChief = useCallback((voice: boolean) => {
+    setNav(false);
+    setPanelOverlay(false);
+    setSettings(false);
+    setSettingsAt(undefined);
+    setTalk(voice);
+    saveUi((prev) => ({ ...prev, kurucho: true }));
+  }, []);
+  useEffect(() => {
+    if (!chief || settings) setTalk(false);
+  }, [chief, settings]);
   const feed = useMonitoring(isAdmin);
   const agents = workspaces.filter((w) => w.standing);
   const ordinary = useMemo(
@@ -696,6 +711,8 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const openAgent = (w: WorkspaceSummary) => {
     setWsId(w.id);
     setSettings(false);
+    setSettingsAt(undefined);
+    setPanelOverlay(false);
     setNav(false);
     if (w.standing?.plan.duty === "monitoring") {
       if (narrow) setPanelOverlay(true);
@@ -797,7 +814,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           </button>
           <button
             className={`ws-item ${w.id === wsId ? "on" : ""}`}
-            onClick={() => (setWsId(w.id), setSettings(false))}
+            onClick={() => (setWsId(w.id), setSettings(false), setSettingsAt(undefined))}
           >
             <span className={`status-dot ${dotClass(st(w))}`} />
             <span className="ws-text">
@@ -829,12 +846,12 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   );
   useEffect(() => {
     if (
-      loaded &&
+      loaded && !chief &&
       workspaces.length &&
       (!wsId || !workspaces.some((w) => w.id === wsId))
     )
       setWsId(workspaces[0].id);
-  }, [loaded, workspaces, wsId, setWsId]);
+  }, [loaded, workspaces, wsId, setWsId, chief]);
 
   const deleteWorkspace = async (id: string) => {
     const w = workspaces.find((x) => x.id === id);
@@ -953,12 +970,13 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const offline = health.filter(
     (h) => h.status === "offline" && h.kind === "chat",
   );
+  const hasPanel = panelOpen && (chief || !!detail) && !settings;
 
   return (
     <div
-      className={`app ${panelOpen && detail && !settings ? "with-panel" : ""} ${nav ? "nav-open" : ""}`}
+      className={`app ${hasPanel ? "with-panel" : ""} ${nav ? "nav-open" : ""}`}
     >
-      {narrow && (nav || (panelOverlay && detail && !settings)) && (
+      {narrow && (nav || hasPanel) && (
         <div
           className="overlay-backdrop"
           onClick={() => (setNav(false), setPanelOverlay(false))}
@@ -976,11 +994,9 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
       >
         <div className="brand">
           <Logo /> <span>KodoKuru</span>
+          <HostLabel />
         </div>
-        {isAdmin && <KuruCho key={me?.id} visit={id => {
-          const target = workspaces.find(w => w.id === id);
-          if (target) openAgent(target);
-        }} />}
+        {isAdmin && <KuruChoLink active={chief && !settings} open={openChief} />}
         <div className="side-scroll">
           <SidebarSection
             item="workspace"
@@ -1112,6 +1128,28 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           }}
         />
       )}
+      {chief && !settings ? (
+        <KuruCho
+          voice={talk}
+          onVoiceHandled={() => setTalk(false)}
+          question={chiefText}
+          setQuestion={setChiefText}
+          visit={(id) => {
+            const target = workspaces.find(w => w.id === id);
+            if (target) openAgent(target);
+          }}
+          openNav={() => setNav(true)}
+          settings={(speech) => {
+            setPanelOverlay(false);
+            setSettingsAt({ tab: "kurucho", speech });
+            setSettings(true);
+          }}
+          narrow={narrow}
+          panelOpen={panelOpen}
+          setPanelOpen={narrow ? setPanelOverlay : setPanel}
+          panel={(body) => <ResizablePanel key={widthKey} {...panelProps}>{body}</ResizablePanel>}
+        />
+      ) : (
       <main className="main">
         {settings ? (
           <Settings
@@ -1151,7 +1189,10 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
                 >
                   <Menu />
                 </button>
-                <b>{detail.manifest.name}</b>
+                <div className="workspace-heading">
+                  <b title={detail.manifest.name}>{detail.manifest.name}</b>
+                  <HostLabel />
+                </div>
                 {detail.manifest.owner && detail.manifest.owner !== me?.id && (
                   <span
                     className="pill owner-pill"
@@ -1248,8 +1289,9 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           </>
         )}
       </main>
+      )}
 
-      {panelOpen && detail && !settings && monitor && (
+      {hasPanel && !chief && detail && monitor && (
         <ResizablePanel key={widthKey} {...panelProps}>{monitorPanel(false)}</ResizablePanel>
       )}
       {expanded && monitor && (
@@ -1264,7 +1306,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           </div>
         </div>
       )}
-      {panelOpen && detail && !settings && !monitor && (
+      {hasPanel && !chief && detail && !monitor && (
         <ResizablePanel key={widthKey} {...panelProps}>
           <div className="tabs">
             {PANEL_TABS.map((t) => (
@@ -1353,6 +1395,8 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           onClose={() => setCreating(false)}
           onCreated={(id) => {
             setCreating(false);
+            setSettings(false);
+            setSettingsAt(undefined);
             loadWs().then(() => setWsId(id));
           }}
         />
@@ -1399,28 +1443,37 @@ export function App() {
     load();
   }, [load]);
 
-  if (restarting)
-    return (
-      <main className="update-restart" role="status">
-        <div>
-          <Logo size={34} />
-          <h2>{restarting === "wait" ? "Restarting KodoKuru" : "Could not reconnect"}</h2>
-          <p>{restarting === "wait"
-            ? "This page will reconnect when the server is ready. Sign in again to resume work."
-            : "Check the server with ./kodokuru.sh in a separate terminal."}</p>
-          {restarting === "timeout" && <button className="btn" onClick={() => location.reload()}>Try again</button>}
-        </div>
-      </main>
-    );
-  if (err)
+  if (err && !restarting)
     return <div className="empty-main">Cannot reach KodoKuru: {err}</div>;
   if (!state) return null;
-  if (state.setup_required) return <Setup onDone={load} />;
-  if (!state.authenticated)
-    return (
-      <Login locked={state.locked} hostname={state.machine} onDone={load} />
-    );
-  return <Main key={state.user?.id} app={state} onLocked={onLocked} />;
+  return (
+    <ServerIdentity machine={state.machine}>
+      {restarting ? (
+        <RestartScreen restarting={restarting} />
+      ) : state.setup_required ? (
+        <Setup onDone={load} />
+      ) : !state.authenticated ? (
+        <Login locked={state.locked} onDone={load} />
+      ) : (
+        <Main key={state.user?.id} app={state} onLocked={onLocked} />
+      )}
+    </ServerIdentity>
+  );
+}
+
+function RestartScreen({ restarting }: { restarting: "wait" | "timeout" }) {
+  return (
+    <main className="update-restart" role="status">
+      <div>
+        <Logo size={34} />
+        <h2>{restarting === "wait" ? "Restarting KodoKuru" : "Could not reconnect"}<HostLabel /></h2>
+        <p>{restarting === "wait"
+          ? "This page will reconnect when the server is ready. Sign in again to resume work."
+          : "Check the server with ./kodokuru.sh in a separate terminal."}</p>
+        {restarting === "timeout" && <button className="btn" onClick={() => location.reload()}>Try again</button>}
+      </div>
+    </main>
+  );
 }
 
 /** True on screens too narrow for the three-column layout (matches the CSS breakpoint). */
