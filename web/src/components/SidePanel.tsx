@@ -1,3 +1,4 @@
+import { TerminalButton } from "./Terminal";
 import { useEffect, useRef, useState } from "react";
 import { api, live } from "../api";
 import type {
@@ -199,11 +200,13 @@ const VM_STATE: Record<string, string> = {
 
 export function Envs({
   ws,
+  terminal,
   logs,
   events,
   refresh,
 }: {
   ws: WorkspaceDetail;
+  terminal: boolean;
   logs: Record<string, string[]>;
   events: KEvent[];
   refresh: () => void;
@@ -349,6 +352,10 @@ export function Envs({
             )}
             {recipe.kind === "lima" && (
               <div className="env-actions">
+                {terminal && state === "running" && revision && (
+                  <TerminalButton disabled={!!busy} target={{ kind: "vm", workspace: ws.manifest.id,
+                    label: ws.manifest.name, name: recipe.name, revision }} />
+                )}
                 <button
                   className="btn small"
                   disabled={!!busy || removing || starting || state === "running"}

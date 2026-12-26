@@ -407,6 +407,28 @@ impl LimaEnv {
         Ok(())
     }
 
+    /// Fixed interactive entry point for the administrator. The caller owns
+    /// the VM read lease. Never ask Lima to start an absent or stopped guest.
+    pub async fn terminal_command(&self) -> Result<Command> {
+        anyhow::ensure!(self.instance_status().await?.as_deref() == Some("Running"),
+            "Start the VM first.");
+        if !self.recipe.network && !self.network_locked().await {
+            self.apply_network_policy(&|_| {}).await?;
+        }
+        let mut cmd = self.cmd()?;
+        // Lima requests a guest TTY when stdout is a TTY. Disable the SSH
+        // escape key and forwarding even if the service has an agent.
+        cmd.env("SSH", "/usr/bin/ssh -e none -oForwardAgent=no -oForwardX11=no")
+            .env_remove("SSH_AUTH_SOCK")
+            .args(["shell", "--start=false", "--workdir", "/workspace", &self.instance, "--"]);
+        if !self.recipe.network {
+            cmd.args(["/usr/bin/setpriv", "--no-new-privs", "--"]);
+        }
+        cmd.args(["/usr/bin/env", "HISTFILE=/dev/null", "TERM=xterm-256color",
+            "/bin/bash", "--noprofile", "--norc", "-i"]);
+        Ok(cmd)
+    }
+
     /// Apply the egress lock now (also used by the VM check).
     pub async fn lock_network(&self) -> Result<()> {
         let script = format!(

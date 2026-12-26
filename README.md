@@ -201,6 +201,17 @@ KodoKuru groups consecutive tool calls and progress updates in chat. The current
 
 Replies, attachments, warnings and pending approval requests stay visible. A collapsed group shows its tool count and any failures. Opening or closing it does not change the saved conversation.
 
+## Open a terminal
+
+Sign in as an admin over HTTPS. Run KodoKuru on Linux as a regular user. The browser uses KodoKuru's existing HTTPS port. You do not need a public SSH port.
+
+- **Workspace VM** — Open the workspace and select **VMs**. Start the VM if necessary. Select **Terminal** next to the running VM. The shell opens in `/workspace`. The VM's network policy still applies. End the session before you rebuild or remove the VM.
+- **Host** — Go to **Settings → Host terminal → Open host terminal**. Check the server name. Enter your KodoKuru admin password and select **Connect to host**. This shell starts in the home directory of the Linux account that runs KodoKuru. It can read and change the data that account can access, including other workspaces. Only give admin accounts to people you trust with that access.
+
+Check the **VM** or **Host** label before you run a command. Use **Expand** for more space. Select **End session** to disconnect. A session also closes when you sign out, lose admin access or send no input for 15 minutes. A disconnected terminal cannot resume. Programs that you deliberately detach can keep running.
+
+The host shell starts without shell startup files, with a limited environment and Linux privilege elevation disabled. Both shells start with Bash history saving disabled. Terminal input and output stay out of chat, model requests and KodoKuru diagnostics. Programs you run can still save files and logs, and the workspace agent can read changes to shared files.
+
 ## Rebuild or remove a workspace VM
 
 Open the workspace and select **VMs** in the right panel. Drag the panel’s left edge to resize it. You can also focus the divider and press the left or right arrow key. Double-click the divider or press Enter to reset it. KodoKuru saves the width in your layout. Narrow screens have a separate width.
@@ -487,3 +498,5 @@ Release binaries (from a `v*` tag) do not need the launcher. They update themsel
 ## License
 
 GPL-3.0-or-later.
+
+The browser terminal uses [xterm.js and its Fit addon](https://github.com/xtermjs/xterm.js). Their MIT notices are in [Terminal.css](web/src/components/Terminal.css).

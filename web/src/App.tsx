@@ -1278,7 +1278,9 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
               />
             )}
             {tab === "envs" && (
-              <Envs key={detail.manifest.id} ws={detail} logs={envLogs} events={events} refresh={refresh} />
+              <Envs key={detail.manifest.id} ws={detail} logs={envLogs} events={events}
+                terminal={isAdmin && !!app.terminal && !detail.manifest.standing?.plan.paused}
+                refresh={refresh} />
             )}
             {tab === "files" && (
               <Explorer
