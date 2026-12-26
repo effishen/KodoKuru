@@ -33,8 +33,9 @@ function openSession(
   };
   const finish = (message: string) => {
     if (disposed || ended) return;
+    const retry = target.kind === "host" && !online;
     stop();
-    update({ phase: "closed", message });
+    update({ phase: retry ? "confirm" : "closed", message });
   };
   const sendControl = (value: object) => {
     if (online && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(value));
@@ -67,7 +68,7 @@ function openSession(
     term.loadAddon(fit);
     term.open(mount);
     const resize = () => {
-      if (disposed) return;
+      if (disposed || !mount.clientHeight) return;
       const dims = fit.proposeDimensions();
       if (!dims || !Number.isFinite(dims.cols) || !Number.isFinite(dims.rows)) return;
       const cols = Math.min(500, Math.max(2, dims.cols));
@@ -102,8 +103,10 @@ function openSession(
         online = true;
         term.options.disableStdin = false;
         sendControl({ kind: "resize", ...size });
-        term.focus();
         update({ phase: "online", message: "Connected" });
+        requestAnimationFrame(() => {
+          if (!disposed && online) { resize(); term.focus(); }
+        });
       } else if (event.data instanceof ArrayBuffer) {
         const bytes = new Uint8Array(event.data);
         term.write(bytes, () => sendControl({ kind: "ack", bytes: bytes.length }));
@@ -154,16 +157,27 @@ function TerminalDialog({ target, close }: { target: Target; close: () => void }
   const [wide, setWide] = useState(false);
   const [status, update] = useState<Status>({
     phase: target.kind === "host" ? "confirm" : "connecting",
-    message: target.kind === "host" ? "Confirm your identity" : "Connecting…",
+    message: target.kind === "host" ? "" : "Connecting…",
   });
   const connected = status.phase === "online";
-  const confirm = status.phase === "confirm";
+  const checking = target.kind === "host" && status.phase === "connecting";
+  const confirm = status.phase === "confirm" || checking;
   const closed = status.phase === "closed";
+  useEffect(() => {
+    if (connected) mount.current?.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")?.focus();
+  }, [connected]);
 
   const connect = (value: string) => {
     if (!mount.current || session.current) return;
     update({ phase: "connecting", message: "Connecting…" });
-    session.current = openSession(target, mount.current, value, update);
+    session.current = openSession(target, mount.current, value, (next) => {
+      if (next.phase === "confirm") {
+        session.current?.dispose();
+        session.current = null;
+        requestAnimationFrame(() => password.current?.focus());
+      }
+      update(next);
+    });
   };
 
   useEffect(() => {
@@ -206,11 +220,12 @@ function TerminalDialog({ target, close }: { target: Target; close: () => void }
           connect(field.value);
           field.value = "";
         }}>
-          <p>This shell runs on the KodoKuru server. It can read and change data for all workspaces.</p>
-          <label>Confirm your KodoKuru admin password
-            <input ref={password} type="password" autoComplete="current-password" required />
+          <p>This shell can read and change data across workspaces. Confirm your identity to continue.</p>
+          <label>KodoKuru admin password
+            <input ref={password} type="password" disabled={checking} autoComplete="current-password" required />
           </label>
-          <button type="submit" className="btn primary">Connect to host</button>
+          {status.message && !checking && <p className="error" role="alert">{status.message}</p>}
+          <button type="submit" disabled={checking} className="btn primary">{checking ? "Connecting…" : "Connect to host"}</button>
         </form>
       )}
       <div className="term-screen" hidden={confirm} ref={mount} />

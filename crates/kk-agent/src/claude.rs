@@ -871,6 +871,7 @@ pub(crate) fn session_state(
 }
 
 struct Invocation {
+    redirected: bool,
     seen_through: i64,
     end: End,
     used_tools: bool,
@@ -1030,12 +1031,14 @@ async fn invoke(
         Some(s) => SessionArg::Resume(s.clone()),
         None => SessionArg::New(uuid_v4()),
     };
+    let prompt_ctl = ctl.for_prompt(agent, new_upto);
     let registration = Registry::register(
         rt,
         McpSession {
+            active: Default::default(),
             ws: ws.clone(),
             agent: agent.clone(),
-            ctl: ctl.clone(),
+            ctl: prompt_ctl.clone(),
             only,
             all_tools: false,
         },
@@ -1094,15 +1097,33 @@ async fn invoke(
         },
     );
     let mut first_token_ms = None;
+    // These CLIs read stdin once. Resume with the new prompt at the next
+    // safe boundary, without cancelling an operation that already started.
+    let mut active_calls = std::collections::HashSet::new();
+    let mut redirected = false;
     let mut session_recorded = false;
     let mut cancelled = false;
     loop {
         let line = tokio::select! {
-            l = lines.next_line() => l,
+            biased;
             _ = ctl.cancel.cancelled() => { cancelled = true; break; }
+            _ = prompt_ctl.corrected(), if active_calls.is_empty() => {
+                redirected = true;
+                break;
+            }
+            l = lines.next_line() => l,
         };
         let Ok(Some(line)) = line else { break };
         for o in stream.feed(&line) {
+            match &o {
+                Out::Assistant { calls, .. } => {
+                    active_calls.extend(calls.iter().map(|c| c.id.clone()))
+                }
+                Out::ToolResult { call_id, .. } => {
+                    active_calls.remove(call_id);
+                }
+                _ => {}
+            }
             match o {
                 Out::Generating => {
                     rt.publish(
@@ -1197,7 +1218,7 @@ async fn invoke(
             }
         }
     }
-    if cancelled {
+    if cancelled || redirected {
         let _ = child.start_kill();
     }
     let status = tokio::time::timeout(Duration::from_secs(20), child.wait()).await;
@@ -1206,7 +1227,7 @@ async fn invoke(
     }
     let exit_ok = matches!(status, Ok(Ok(s)) if s.success());
     let stderr = err_task.await.unwrap_or_default();
-    for o in stream.finish() {
+    for o in stream.finish().into_iter().filter(|_| !redirected) {
         if let (
             true,
             Out::Assistant {
@@ -1231,8 +1252,13 @@ async fn invoke(
             )?;
         }
     }
+    if redirected {
+        // The bridge can start a tool before the CLI prints its ID.
+        // Wait for the result before starting the next invocation.
+        drop(registration.active.write().await);
+    }
     drop(registration);
-    let end = if cancelled {
+    let end = if cancelled || redirected {
         End::Failed("cancelled".into())
     } else {
         stream.end(exit_ok, &stderr)
@@ -1246,10 +1272,18 @@ async fn invoke(
         purpose,
         started,
         first_token_ms,
-        cancelled,
+        cancelled || redirected,
     );
-    if cancelled {
+    if cancelled || (redirected && !agent.is_main()) {
         return agent::exit_cancelled();
+    }
+    if redirected {
+        return Ok(Invocation {
+            seen_through: new_upto,
+            end,
+            used_tools: stream.used_tools,
+            redirected,
+        });
     }
     if !matches!(end, End::Done(_)) && !stderr.trim().is_empty() {
         tracing::warn!(
@@ -1258,6 +1292,7 @@ async fn invoke(
         );
     }
     Ok(Invocation {
+        redirected,
         seen_through: new_upto,
         end,
         used_tools: stream.used_tools,
@@ -1434,6 +1469,13 @@ pub(crate) async fn run_turns(
         let inv = invoke(ws, agent, engine, ctl, only, None, "turn").await?;
         gate.seen_through = inv.seen_through;
         did_work |= inv.used_tools;
+        if inv.redirected {
+            gate = Gate::default();
+            failures = 0;
+            continue;
+        }
+        let turn = ctl.for_prompt(agent, gate.seen_through);
+        let ctl = &turn;
         match inv.end {
             End::Done(text) => {
                 failures = 0;

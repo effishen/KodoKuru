@@ -1669,7 +1669,10 @@ function ActivityLine({
   let kind = "working";
   let title: React.ReactNode = "Working…";
   let detail: React.ReactNode = null;
-  if (st.state === "waiting_engine" && st.queued) {
+  if (phase === "steering") {
+    title = "Applying your follow-up";
+    detail = pending.length ? "The active tool will finish before the next request." : "Preparing a new request with your message.";
+  } else if (st.state === "waiting_engine" && st.queued) {
     kind = "queued";
     title = (
       <>

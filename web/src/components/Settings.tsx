@@ -62,22 +62,14 @@ export function Settings({
 }) {
   const isAdmin = app.user?.role === "admin";
   // Members manage only their own workspaces and password.
-  const tabs: Tab[] = isAdmin
+  const groups: [string, Tab[]][] = isAdmin
     ? [
-        "engines",
-        "monitoring",
-        "github",
-        "terminal",
-        "secrets",
-        "skills",
-        "prompts",
-        "evals",
-        "users",
-        "security",
-        "export",
-        "about",
+        ["Connections", ["engines", "monitoring", "github", "terminal"]],
+        ["Agent tools", ["skills", "prompts", "evals"]],
+        ["Administration", ["users", "secrets", "security", "export", "about"]],
       ]
-    : ["security", "export", "about"];
+    : [["Account", ["security", "export", "about"]]];
+  const tabs = groups.flatMap(([, items]) => items);
   const [tab, setTab] = useState<Tab>(
     tabs.includes(initial?.tab as Tab)
       ? (initial!.tab as Tab)
@@ -93,40 +85,62 @@ export function Settings({
           Done
         </button>
       </div>
-      <div className="tabs">
-        {tabs.map((t) => (
-          <button
-            key={t}
-            className={tab === t ? "on" : ""}
-            onClick={() => setTab(t)}
-          >
-            {TAB_LABELS[t]}
-          </button>
-        ))}
-      </div>
-      <div className="settings-body">
-        {tab === "engines" && <Engines health={health} />}
-        {isAdmin && tab === "monitoring" && <MonitoringSettings />}
-        {isAdmin && tab === "github" && <GitHub />}
-        {isAdmin && tab === "terminal" && (
-          <section className="term-settings">
-            <h2>Host terminal · {app.machine}</h2>
-            <p>Open a shell as the Linux user that runs KodoKuru. Commands here affect the server and can change any workspace that this user can access.</p>
-            <p>For a workspace VM, select <b>VMs → Terminal</b> in the workspace instead.</p>
-            {app.terminal
-              ? <TerminalButton target={{ kind: "host", machine: app.machine }} />
-              : <p role="alert" className="error">Use HTTPS and run KodoKuru as a regular Linux user to open a terminal.</p>}
-            <p className="small muted">Enter your KodoKuru admin password each time. KodoKuru closes the shell after 15 minutes without input. It keeps terminal input and output out of chat and diagnostics.</p>
-          </section>
-        )}
-        {tab === "secrets" && <Secrets />}
-        {tab === "prompts" && <Prompts />}
-        {tab === "skills" && <Skills />}
-        {tab === "evals" && <Evals />}
-        {tab === "users" && <Users app={app} />}
-        {tab === "security" && <Security app={app} />}
-        {tab === "export" && <Export isAdmin={isAdmin} only={initial?.ws} />}
-        {tab === "about" && <About app={app} />}
+      <div className="settings-layout">
+        <nav className="settings-nav" aria-label="Settings sections">
+          {groups.map(([title, items]) => (
+            <div key={title}>
+              <h2>{title}</h2>
+              {items.map(t => (
+                <button key={t} aria-current={tab === t ? "page" : undefined} onClick={() => setTab(t)}>
+                  {TAB_LABELS[t]}
+                </button>
+              ))}
+            </div>
+          ))}
+        </nav>
+        <label className="settings-picker">
+          Section
+          <select value={tab} onChange={e => setTab(e.target.value as Tab)}>
+            {groups.map(([title, items]) => (
+              <optgroup key={title} label={title}>
+                {items.map(t => <option value={t} key={t}>{TAB_LABELS[t]}</option>)}
+              </optgroup>
+            ))}
+          </select>
+        </label>
+        <div className="settings-body" key={tab}>
+          {tab === "engines" && <Engines health={health} />}
+          {isAdmin && tab === "monitoring" && <MonitoringSettings />}
+          {isAdmin && tab === "github" && <GitHub />}
+          {isAdmin && tab === "terminal" && (
+            <section className="term-settings">
+              <h2>Host terminal</h2>
+              <div className="term-host-card">
+                <div className="term-host-title">
+                  <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                    <rect x="2" y="4" width="20" height="16" rx="3" />
+                    <path d="m6 9 3 3-3 3m6 0h5" />
+                  </svg>
+                  <div><strong>{app.machine}</strong><div className="small muted">KodoKuru server · Admin only</div></div>
+                </div>
+                <p>Commands run as the Linux user that runs KodoKuru. They can change the server and any workspace this user can access.</p>
+                {app.terminal
+                  ? <TerminalButton target={{ kind: "host", machine: app.machine }} />
+                  : <p role="alert" className="error">Use HTTPS and run KodoKuru as a regular Linux user to open a terminal.</p>}
+                <p className="small muted">Enter your KodoKuru admin password each time. The shell closes after 15 minutes without input. Terminal input and output stay out of chat and diagnostics.</p>
+              </div>
+              <p className="term-hint">To work inside a VM, open the workspace and select <b>VMs → Terminal</b>.</p>
+            </section>
+          )}
+          {tab === "secrets" && <Secrets />}
+          {tab === "prompts" && <Prompts />}
+          {tab === "skills" && <Skills />}
+          {tab === "evals" && <Evals />}
+          {tab === "users" && <Users app={app} />}
+          {tab === "security" && <Security app={app} />}
+          {tab === "export" && <Export isAdmin={isAdmin} only={initial?.ws} />}
+          {tab === "about" && <About app={app} />}
+        </div>
       </div>
     </div>
   );

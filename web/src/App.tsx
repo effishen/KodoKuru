@@ -1,3 +1,4 @@
+import { KuruCho } from "./components/KuruCho";
 import { EngineUsage } from "./components/EngineUsage";
 import {
   AgentList,
@@ -969,6 +970,10 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
         <div className="brand">
           <Logo /> <span>KodoKuru</span>
         </div>
+        {isAdmin && <KuruCho key={me?.id} visit={id => {
+          const target = workspaces.find(w => w.id === id);
+          if (target) openAgent(target);
+        }} />}
         <div className="side-scroll">
           <SidebarSection
             item="workspace"

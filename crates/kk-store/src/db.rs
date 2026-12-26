@@ -21,6 +21,16 @@ pub struct EngineUsage {
     partial: u64,
 }
 
+/// Status of the latest request, without any conversation or tool text.
+#[derive(Default)]
+pub struct RequestProgress {
+    pub revision: i64,
+    pub changed: i64,
+    pub request: i64,
+    pub replied: bool,
+    pub verification: Option<VerificationStatus>,
+}
+
 pub struct Store {
     conn: Mutex<Connection>,
 }
@@ -117,6 +127,31 @@ impl Store {
     pub fn append(&self, ev: NewEvent) -> Result<Event> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let event = Self::insert(&tx, ev)?;
+        tx.commit()?;
+        Ok(event)
+    }
+
+    /// Commit the delivery receipt together with its message. A restart
+    /// between this commit and the scheduler update cannot duplicate it.
+    pub fn deliver_once(&self, key: &str, revision: i64, ev: NewEvent) -> Result<Event> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let tip: i64 = tx.query_row("SELECT COALESCE(MAX(seq),0) FROM events", [], |r| r.get(0))?;
+        anyhow::ensure!(
+            tip == revision,
+            "The workspace changed. Check its status again."
+        );
+        let event = Self::insert(&tx, ev)?;
+        tx.execute(
+            "INSERT INTO meta(key, value) VALUES (?1, ?2)",
+            params![key, event.seq.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(event)
+    }
+
+    fn insert(tx: &Connection, ev: NewEvent) -> Result<Event> {
         let ts = now();
         let data = serde_json::to_string(&ev.kind)?;
         let vis = match ev.visibility {
@@ -170,7 +205,6 @@ impl Store {
             }
             _ => {}
         }
-        tx.commit()?;
         Ok(Event {
             seq,
             ts,
@@ -178,6 +212,57 @@ impl Store {
             visibility: ev.visibility,
             kind: ev.kind,
         })
+    }
+
+    /// Walk backwards only to the current request. A rewind invalidates
+    /// earlier evidence, even when the previous answer is visible again.
+    pub fn request_progress(&self, agent: &str) -> Result<RequestProgress> {
+        let conn = self.conn();
+        let mut p = RequestProgress::default();
+        if let Some((seq, ts)) = conn
+            .query_row(
+                "SELECT seq, ts FROM events ORDER BY seq DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+        {
+            p.revision = seq;
+            p.changed = chrono::DateTime::parse_from_rfc3339(&ts)?.timestamp();
+        }
+        let mut st = conn.prepare(
+            "SELECT seq, type,
+                 CASE type WHEN 'message' THEN json_extract(data,'$.from.kind')
+                           WHEN 'verification' THEN json_extract(data,'$.status') END,
+                 CASE WHEN type='assistant' THEN
+                    json_extract(data,'$.cut_off') IS NULL AND
+                    coalesce(json_array_length(data,'$.tool_calls'),0)=0 AND
+                    length(trim(json_extract(data,'$.content')))>0 ELSE 0 END
+             FROM events WHERE type='rewind' OR
+                (agent_id=?1 AND type IN ('message','assistant','verification'))
+             ORDER BY seq DESC",
+        )?;
+        let mut rows = st.query([agent])?;
+        let mut answer = None;
+        while let Some(row) = rows.next()? {
+            match row.get::<_, String>(1)?.as_str() {
+                "rewind" => break,
+                "message" if row.get::<_, String>(2)? != "harness" => {
+                    p.request = row.get(0)?;
+                    p.replied = answer.unwrap_or(false);
+                    break;
+                }
+                "verification" if answer.is_none() && p.verification.is_none() => {
+                    p.verification = Some(serde_json::from_value(row.get::<_, String>(2)?.into())?);
+                }
+                "assistant" if answer.is_none() => answer = Some(row.get::<_, bool>(3)?),
+                _ => {}
+            }
+        }
+        if !p.replied {
+            p.verification = None;
+        }
+        Ok(p)
     }
 
     pub fn last_seq(&self) -> Result<i64> {

@@ -24,6 +24,7 @@ Each **workspace** is an isolated folder that you can move to a different machin
 - **It has a file explorer.** Each workspace has a file explorer. You can upload files and folders (also with drag and drop), download them (folders as .zip), and edit, rename, move and delete them. To give files to the agent, drop or paste them into the chat box.
 - **It has users and roles.** Admins see and manage all things, which include the workspaces and chats of all users. Members see only their own workspaces. They can use only the engines that an admin shares with them. Their workspaces run commands only in their own VMs. The password of an admin unlocks KodoKuru and decrypts your secrets, as in Proton. A recovery key is also available. The password of a member cannot decrypt anything.
 - **It uses post-quantum cryptography where possible.** The web UI and all outbound HTTPS use TLS 1.3 with the hybrid ML-KEM key exchange (X25519MLKEM768). The vault uses 256-bit symmetric keys. A release update must have an Ed25519 signature and an ML-DSA-65 signature. Settings → Security shows what your connection uses. KodoKuru does not encrypt the workspace data. Put the home folder on an encrypted disk (see [the assessment](docs/DESIGN.md#at-rest-protection-assessment)).
+- **KuruCho** is the Crew Chief. Check workspace and agent status in one place. Ask a question by voice or text and review a task before you send it.
 - **Agents** keep their own instructions, model, schedule and conversation. Use System Monitoring to check this machine or remote Linux machines. You can leave monitoring off.
 - **You can move it.** Copy the [data home](#where-kodokuru-keeps-data) to take the workspaces, agents, monitoring history and VM disks with you.
 
@@ -202,6 +203,12 @@ Safeguards are off by default. As an administrator, select your workspace or age
 
 If KodoKuru cannot verify the allowance, a protected run pauses. The allowance check uses the existing Codex sign-in. It opens no listening port. KodoKuru keeps the reading in memory and saves your choice in the workspace settings.
 
+## Send a correction while the agent works
+
+Send another message in the same chat. KodoKuru saves it immediately. For a direct API model, it cancels the old generation and builds a new request with your correction. For Codex and Claude Code, it interrupts the command-line turn and resumes the conversation with your message. A restart can take time and the provider can still charge for the interrupted request.
+
+An active tool can finish. KodoKuru skips remaining calls from the old request and closes superseded approval cards without granting permission. Completed changes stay in place. Use **Stop** to stop work.
+
 ## Review chat activity
 
 KodoKuru groups consecutive tool calls and progress updates in chat. The current group starts open. As soon as the agent sends visible reply text, earlier activity folds. If the agent keeps working, the next group starts open. Select a group heading to expand or collapse it. Select an individual tool to see the request and result.
@@ -371,6 +378,24 @@ Select **New case** or **Edit**. The editor uses TOML. A saved edit to a built-i
 - Use `text_equals` for text with either line ending and an optional final newline. Use `file_equals` for exact content. Use `json_equals` for structured data.
 - For a `command` check, supply a Lima recipe in `[vm]`. The command must exit with the specified `exit_code` (default 0). Optionally set `stdout` for exact text or `pattern` for a regular expression. An empty `stdout` requires silence. A short `label` identifies the check in the report.
 - Use a `judge` check for a result that needs human-like assessment. Keep objective checks separate. Only use trusted VM recipes and commands.
+
+## KuruCho
+
+As an admin, open **KuruCho** above Workspaces. On a phone, open the sidebar first. Select a name in **Crew status** to open its chat. Use **+** to prepare a task.
+
+- Select **Get a briefing** to read the current status without calling a model or waking any agent. **Verified** means the latest request passed the configured check and has no open checklist items. **Replied** means the agent answered without a pass. A stopped or idle agent gives no proof that the project is complete.
+- In local mode, ask for the status of a named project or type “Tell Shop to review the checkout page”. Try “When Backend is complete, ask Shop to test checkout”. For more flexible questions, select a compatible chat API model under the gear. KuruCho sends it your question, recent KuruCho chat, instructions, notes, links, names and status. It does not send workspace files or transcripts. Codex and Claude Code work as task recipients.
+- Under **Review task**, check the target, condition and exact instruction. Select **Confirm and send** or **Confirm and queue**. The message uses your normal permissions. Approvals stay in the target chat. **Sent** confirms delivery only.
+- For a dependency, select **After verification passes** and choose the source request. Use **After a reply** only if an unverified answer is enough. A new request or a change of owner blocks an old handoff. Cancel waiting work in **Tasks**. Under the gear, use **Project links** to set a default dependency. A link gives no file access.
+- **Alerts** shows approvals, errors, replies and runs with no recent activity. The default interval for an inactivity alert is 30 minutes. The server checks the queue and alerts every 10 seconds while running and unlocked. You can close the browser. After a server restart, sign in to unlock KodoKuru.
+
+### Talk to KuruCho
+
+Open the gear and choose **Speech input**. For a local speech server, add an engine with `kind = "stt"` in **Settings → Engines → Advanced**. Use a server that accepts WAV files at `/audio/transcriptions` under its API base URL. Browser speech recognition, where available, can send audio to your browser provider. Choose a local device voice for spoken replies if one is installed.
+
+On HTTPS, select the microphone or press **Alt + Shift + K**. Tap again to finish a recording. The speech server option records up to one minute. KuruCho sends the transcript to its chat. Review any task before you confirm it. The microphone stays off between requests.
+
+KodoKuru creates `kurucho.db` in your data home on first use. It keeps separate settings, notes, links, alerts, task records and the last 100 exchanges for each admin. Keep the file private like workspace history. KodoKuru does not store audio. **Clear chat history** keeps tasks and settings.
 
 ## Agents
 

@@ -28,6 +28,10 @@ pub enum StopReason {
 pub struct RunCtl {
     pub cancel: CancellationToken,
     pub reason: Arc<Mutex<StopReason>>,
+    /// Monotone message sequence. Each prompt holds its own snapshot, so
+    /// a correction also reaches tools and helpers from the previous prompt.
+    follow_up: tokio::sync::watch::Sender<i64>,
+    through: i64,
     /// New input arrived while the run was active.
     pub again: Arc<AtomicBool>,
 }
@@ -38,11 +42,27 @@ impl RunCtl {
             cancel: CancellationToken::new(),
             reason: Arc::new(Mutex::new(StopReason::None)),
             again: Arc::new(AtomicBool::new(false)),
+            follow_up: tokio::sync::watch::channel(0).0,
+            through: i64::MAX,
         }
     }
     /// A control block not tied to any run (for inspection).
     pub fn detached() -> Self {
         Self::new()
+    }
+    /// Main prompts advance the cursor. Helpers keep their parent's cursor.
+    pub(crate) fn for_prompt(&self, agent: &AgentInfo, seq: i64) -> Self {
+        Self {
+            through: if agent.is_main() { seq } else { self.through },
+            ..self.clone()
+        }
+    }
+    pub(crate) fn stale(&self) -> bool {
+        *self.follow_up.borrow() > self.through
+    }
+    pub(crate) async fn corrected(&self) {
+        let mut rx = self.follow_up.subscribe();
+        let _ = rx.wait_for(|seq| *seq > self.through).await;
     }
     pub fn stop_reason(&self) -> StopReason {
         *self.reason.lock().unwrap()
@@ -695,8 +715,47 @@ impl Workspace {
                 kind: MessageKind::Chat,
             },
         )?;
-        self.wake(&main.id);
+        self.wake_with_input(&main.id, ev.seq);
         Ok(ev)
+    }
+
+    /// Submit an administrator-confirmed message only to the idle
+    /// workspace they reviewed. Keep the normal visibility and run path.
+    pub fn deliver_confirmed(
+        self: &Arc<Self>,
+        receipt: &str,
+        revision: i64,
+        text: &str,
+    ) -> Result<i64> {
+        let main = self.main_agent()?;
+        anyhow::ensure!(
+            self.armed_here() && self.pending_approvals().is_empty() && !self.is_running(&main.id),
+            "The agent is not ready"
+        );
+        let kind = EventKind::Message {
+            to: main.id.clone(),
+            from: Sender::User,
+            text: text.to_owned(),
+            kind: MessageKind::Chat,
+        };
+        let ev = self.store().deliver_once(
+            receipt,
+            revision,
+            NewEvent {
+                agent_id: Some(main.id.clone()),
+                visibility: self.visibility(Some(&main.id), &kind),
+                kind,
+            },
+        )?;
+        let seq = ev.seq;
+        self.rt.publish(
+            Some(self.id()),
+            Live::Event {
+                event: Box::new(ev),
+            },
+        );
+        self.wake_with_input(&main.id, seq);
+        Ok(seq)
     }
 
     // -------------------------------------------------------------- runs
@@ -707,12 +766,26 @@ impl Workspace {
 
     /// Start a run for the agent, or flag the active run to pick up new input.
     pub fn wake(self: &Arc<Self>, agent_id: &str) {
+        self.wake_with_input(agent_id, 0);
+    }
+
+    fn wake_with_input(self: &Arc<Self>, agent_id: &str, seq: i64) {
         if !self.armed_here() {
             return;
         }
         let mut runs = self.runs.lock().unwrap();
         if let Some(ctl) = runs.get(agent_id) {
             ctl.again.store(true, Ordering::SeqCst);
+            if seq > 0 {
+                self.rt.publish(
+                    Some(self.id()),
+                    Live::Phase {
+                        agent_id: agent_id.into(),
+                        phase: "steering".into(),
+                    },
+                );
+                ctl.follow_up.send_modify(|last| *last = (*last).max(seq));
+            }
             return;
         }
         let ctl = RunCtl::new();
@@ -840,7 +913,7 @@ impl Workspace {
         call: &ToolCall,
         summary: String,
         editable: bool,
-        cancel: &CancellationToken,
+        ctl: &RunCtl,
     ) -> Result<Approval> {
         let id = short_id("ap");
         let (tx, rx) = oneshot::channel();
@@ -867,7 +940,12 @@ impl Workspace {
         self.set_run_state(agent_id, RunState::WaitingApproval);
         let res = tokio::select! {
             r = rx => r.unwrap_or(Approval { approved: false, note: "approval dropped".into(), edited: None }),
-            _ = cancel.cancelled() => {
+            _ = ctl.corrected() => {
+                let note = "Superseded by a new user message.";
+                let _ = self.resolve_approval(&id, false, note, None);
+                Approval { approved: false, note: note.into(), edited: None }
+            }
+            _ = ctl.cancel.cancelled() => {
                 self.approvals.lock().unwrap().remove(&id);
                 return Err(anyhow::anyhow!("cancelled while waiting for approval"));
             }

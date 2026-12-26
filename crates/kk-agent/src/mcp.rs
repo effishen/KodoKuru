@@ -51,6 +51,7 @@ pub struct McpSession {
     /// and a read-only view of the files, so all reading and changing goes
     /// through KodoKuru). Claude Code uses its own file tools instead.
     pub all_tools: bool,
+    pub active: Arc<tokio::sync::RwLock<()>>,
 }
 
 #[derive(Default)]
@@ -63,6 +64,7 @@ pub struct Registry {
 pub struct Registration {
     rt: Arc<Runtime>,
     pub token: String,
+    pub active: Arc<tokio::sync::RwLock<()>>,
 }
 
 impl Drop for Registration {
@@ -78,12 +80,14 @@ impl Registry {
             let b: [u8; 32] = rand::thread_rng().gen();
             b.iter().map(|x| format!("{x:02x}")).collect()
         };
+        let active = s.active.clone();
         rt.mcp
             .sessions
             .lock()
             .unwrap()
             .insert(token.clone(), Arc::new(s));
         Registration {
+            active,
             rt: rt.clone(),
             token,
         }
@@ -275,6 +279,7 @@ async fn handle(s: &McpSession, msg: &Value) -> Result<Value> {
             Ok(json!({"tools": list}))
         }
         "tools/call" => {
+            let _active = s.active.read().await;
             let name = params["name"].as_str().unwrap_or("").to_string();
             let args = params
                 .get("arguments")
@@ -321,6 +326,9 @@ async fn permission(s: &McpSession, args: &Value) -> Value {
     let input = args.get("input").cloned().unwrap_or_else(|| json!({}));
     let allow = || json!({"behavior": "allow", "updatedInput": input.clone()});
     let deny = |m: String| json!({"behavior": "deny", "message": m});
+    if s.ctl.stale() {
+        return deny("Superseded by a new user message.".into());
+    }
     let restriction = match s.ws.restriction(&s.agent) {
         Ok(r) => r,
         Err(e) => return deny(format!("KodoKuru could not check permissions: {e:#}")),
@@ -358,7 +366,7 @@ async fn permission(s: &McpSession, args: &Value) -> Value {
                     &call,
                     format!("Fetch a web page: {url}"),
                     false,
-                    &s.ctl.cancel,
+                    &s.ctl,
                 )
                 .await
             {
