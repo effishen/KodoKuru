@@ -195,6 +195,18 @@ Safeguards are off by default. As an administrator, select your workspace or age
 
 If KodoKuru cannot verify the allowance, a protected run pauses. The allowance check uses the existing Codex sign-in. It opens no listening port. KodoKuru keeps the reading in memory and saves your choice in the workspace settings.
 
+## Rebuild or remove a workspace VM
+
+Open the workspace and select **VMs** in the right panel. Drag the panel’s left edge to resize it. You can also focus the divider and press the left or right arrow key. Double-click the divider or press Enter to reset it. KodoKuru saves the width in your layout. Narrow screens have a separate width.
+
+- **Stop** shuts down the VM and keeps its disk. **Start** uses that disk again.
+- **Rebuild** stops the VM, deletes its disk, and starts a fresh VM with the same name. It runs the latest saved setup script and applies the recipe’s network setting after setup. A failed build keeps the recipe for another attempt. It cannot restore the old disk.
+- **Remove** deletes the VM disk and its recipe. Type the VM name to confirm. If it was the default VM, KodoKuru clears the default. The workspace keeps its VM-only setting.
+
+Before a rebuild or removal, copy anything you need from the VM disk to a shared folder under `/workspace`. This includes results in VM-local folders (`local_dirs`), even when they appear under `/workspace`. The shared workspace files and original inputs stay in place. Wait for active commands to finish.
+
+You can also ask in chat. For example, “Rebuild the dev VM from its saved recipe, then check that Unicorn imports.” The agent can use `env_list`, `env_rebuild` and `env_remove`. Both destructive actions require your approval each time, even if you allow automatic VM creation.
+
 ## Workspace access
 
 In **New workspace** or **Workspace settings → Workspace access**, choose what this workspace can read. The direction matters. A workspace you select does not gain access to yours.

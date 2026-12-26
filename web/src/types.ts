@@ -395,7 +395,11 @@ export interface WorkspaceDetail {
   agents: AgentView[];
   tasks: Task[];
   skills: { name: string; description: string }[];
-  envs: { recipe: EnvRecipe; status: { state: string; message?: string } }[];
+  envs: {
+    recipe: EnvRecipe;
+    status: { state: string; message?: string };
+    revision?: string | null;
+  }[];
   approvals: {
     approval_id: string;
     agent_id: string;

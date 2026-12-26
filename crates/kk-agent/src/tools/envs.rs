@@ -2,11 +2,12 @@
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use kk_core::{EnvKind, EnvRecipe, Policy};
+use kk_core::{EnvKind, EnvRecipe, Policy, ToolCall};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
 use super::{opt_b, opt_s, opt_u, s, Tool, ToolCtx};
+use crate::VmAction;
 
 /// Memory kept free for the host and KodoKuru itself.
 const HOST_RESERVE_GIB: f64 = 4.0;
@@ -200,7 +201,7 @@ impl Tool for ProposeEnvironments {
         for e in &p.environments {
             let r = e.recipe();
             if existing.iter().any(|x| x.name == r.name) {
-                out.push(format!("- `{}`: recipe updated; an already-created VM keeps its disk until it is rebuilt", r.name));
+                out.push(format!("- `{}`: recipe updated. Existing disks keep their previous setup. Use env_rebuild on this VM to apply the new recipe", r.name));
             }
             ctx.ws.define_env(r).await?;
         }
@@ -255,6 +256,8 @@ pub fn tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(EnvStart),
         Arc::new(EnvStop),
         Arc::new(EnvDefine),
+        Arc::new(VmAction::Rebuild),
+        Arc::new(VmAction::Remove),
     ]
 }
 
@@ -348,6 +351,72 @@ impl Tool for EnvStop {
     }
 }
 
+#[async_trait]
+impl Tool for VmAction {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Rebuild => "env_rebuild",
+            Self::Remove => "env_remove",
+        }
+    }
+
+    fn group(&self) -> &'static str {
+        "env"
+    }
+
+    fn description(&self) -> String {
+        match self {
+            Self::Rebuild => "Ask to replace this workspace VM's disk and start it from the latest saved recipe. Use after env_define to apply provisioning changes. Waits for the VM to start.",
+            Self::Remove => "Ask to permanently remove a named VM, its disk and its saved recipe from this workspace. To apply recipe changes use env_rebuild instead.",
+        }.into()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "additionalProperties": false, "required": ["name"],
+            "properties": {"name": {"type": "string", "description": "Exact VM name from env_list"}}})
+    }
+
+    async fn run(&self, ctx: &ToolCtx, args: Value) -> Result<String> {
+        let w = &ctx.ws;
+        let name = s(&args, "name")?;
+        anyhow::ensure!(args.as_object().is_some_and(|a| a.len() == 1), "Specify only the VM name.");
+        anyhow::ensure!(
+            !ctx.read_only && w.restriction(&ctx.agent)?.is_none()
+                && w.eval_mode.is_none() && !w.monitors(),
+            "VM changes are unavailable in this run."
+        );
+        let (r, revision) = w.review_vm(name).await?;
+        let action = match self {
+            Self::Rebuild => format!(
+                "Rebuild VM “{name}” from its saved recipe and start it now? {} CPU, {} memory, {} disk. Network after setup is {}.",
+                r.cpus, r.memory, r.disk, if r.network { "on" } else { "off" }
+            ),
+            Self::Remove => format!("Remove VM “{name}” and its saved recipe permanently?"),
+        };
+        let summary = format!(
+            "{action} This stops the VM and deletes its disk, including installed software and VM-local folders. Shared workspace files and inputs stay."
+        );
+        // Never rely on the automatic creation policy for disk deletion.
+        // Only show the VM name and folder list, never the provision script.
+        let call = ToolCall {
+            id: ctx.call_id.clone(),
+            name: self.name().into(),
+            arguments: json!({"name": name, "local_dirs": r.local_dirs}).to_string(),
+        };
+        let decision = w.request_approval(&ctx.agent.id, &call, summary, false, &ctx.cancel).await?;
+        anyhow::ensure!(decision.approved, "VM change declined. Do not retry. {}", decision.note.trim());
+        anyhow::ensure!(
+            !ctx.cancel.is_cancelled() && w.restriction(&ctx.agent)?.is_none(),
+            "Permission changed. Request a new review."
+        );
+        w.begin_vm_change(name, *self, &revision).await?.await??;
+        Ok(match self {
+            Self::Rebuild => format!("VM `{name}` was rebuilt and is running. Verify the requested dependencies with run_command in this VM."),
+            Self::Remove => format!("VM `{name}`, its disk and recipe were removed. Shared workspace files and inputs were kept."),
+        })
+    }
+}
+
 struct EnvDefine;
 #[async_trait]
 impl Tool for EnvDefine {
@@ -358,7 +427,7 @@ impl Tool for EnvDefine {
         "env"
     }
     fn description(&self) -> String {
-        "Create or change an environment recipe. kind=lima is an isolated Linux VM (Ubuntu by default) built from the recipe, with the workspace files at /workspace. Put every package the work needs in `provision` so the VM can be rebuilt anywhere. Changing an existing VM's recipe takes effect when it is rebuilt.".into()
+        "Create or change an environment recipe. kind=lima is an isolated Linux VM (Ubuntu by default) built from the recipe, with the workspace files at /workspace. Put every package the work needs in `provision` so the VM can be rebuilt anywhere. Use env_rebuild with the same name to apply changes to an existing VM.".into()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "required": ["name", "kind"], "properties": {
@@ -437,9 +506,10 @@ impl Tool for EnvDefine {
         }
         r.validate()?;
         ctx.ws.define_env(r.clone()).await?;
-        Ok(format!(
-            "Environment `{}` saved ({:?}). It is created on first start.",
-            r.name, r.kind
-        ))
+        Ok(if r.kind == EnvKind::Lima {
+            format!("Saved VM recipe `{name}`. Use env_start for the first build. An existing VM keeps its disk and installed packages until you call env_rebuild with this name.")
+        } else {
+            format!("Environment `{name}` saved ({:?}).", r.kind)
+        })
     }
 }

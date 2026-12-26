@@ -107,6 +107,8 @@ impl Tool for RunCommand {
     async fn run(&self, ctx: &ToolCtx, a: Value) -> Result<String> {
         let command = s(&a, "command")?;
         let name = pick_env(ctx, opt_s(&a, "environment"))?;
+        // A rebuild or removal cannot take the disk while the command is in flight.
+        let _lease = ctx.ws.use_env(&name)?;
         let env = ctx.ws.env(&name).await?;
         match env.status().await {
             EnvStatus::Absent if ctx.read_only => {

@@ -278,14 +278,38 @@ impl WorkspaceDir {
         }
     }
 
+    fn env_path(&self, name: &str) -> Result<PathBuf> {
+        anyhow::ensure!(valid_ident(name), "Invalid environment name.");
+        let root = self.envs_dir();
+        let dir = root.join(name);
+        // Do not operate through links in imported workspaces.
+        anyhow::ensure!(std::fs::symlink_metadata(&root)?.is_dir(), "Invalid environments folder.");
+        if dir.try_exists()? || dir.is_symlink() {
+            anyhow::ensure!(std::fs::symlink_metadata(&dir)?.is_dir(), "Invalid environment folder.");
+        }
+        let path = dir.join("env.toml");
+        anyhow::ensure!(!path.is_symlink(), "Linked VM recipes are not supported.");
+        Ok(path)
+    }
+
+    pub fn env_recipe(&self, name: &str) -> Result<EnvRecipe> {
+        let path = self.env_path(name)?;
+        anyhow::ensure!(path.is_file(), "No environment named {name:?}.");
+        let r: EnvRecipe = fsutil::read_toml(&path)?;
+        anyhow::ensure!(r.name == name, "VM name and recipe folder do not match.");
+        r.validate()?;
+        Ok(r)
+    }
+
     pub fn env_recipes(&self) -> Result<Vec<EnvRecipe>> {
         let mut out = Vec::new();
         for e in std::fs::read_dir(self.envs_dir())? {
-            let p = e?.path().join("env.toml");
-            if p.is_file() {
-                match fsutil::read_toml::<EnvRecipe>(&p) {
+            let e = e?;
+            if e.file_type()?.is_dir() && e.path().join("env.toml").is_file() {
+                let name = e.file_name();
+                match self.env_recipe(&name.to_string_lossy()) {
                     Ok(r) => out.push(r),
-                    Err(e) => tracing::warn!("skipping env {}: {e:#}", p.display()),
+                    Err(e) => tracing::warn!("skipping env {name:?}: {e:#}"),
                 }
             }
         }
@@ -295,9 +319,19 @@ impl WorkspaceDir {
 
     pub fn save_env_recipe(&self, recipe: &EnvRecipe) -> Result<()> {
         recipe.validate()?;
-        let dir = self.envs_dir().join(&recipe.name);
-        std::fs::create_dir_all(&dir)?;
-        fsutil::write_toml(&dir.join("env.toml"), recipe)
+        let path = self.env_path(&recipe.name)?;
+        std::fs::create_dir_all(self.envs_dir().join(&recipe.name))?;
+        fsutil::write_toml(&path, recipe)
+    }
+
+    /// Delete the recipe only after Lima has released the disk. Preserve
+    /// unrelated files, even if someone placed them beside the recipe.
+    pub fn remove_vm_recipe(&self, name: &str) -> Result<()> {
+        let r = self.env_recipe(name)?;
+        anyhow::ensure!(r.kind == EnvKind::Lima, "Select a Lima VM.");
+        std::fs::remove_file(self.env_path(name)?)?;
+        let _ = std::fs::remove_dir(self.envs_dir().join(name));
+        Ok(())
     }
 }
 

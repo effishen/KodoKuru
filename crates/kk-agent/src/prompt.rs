@@ -312,6 +312,9 @@ pub fn system_prompt(p: &PromptInput) -> String {
             ));
         }
         s.push_str("VMs start automatically on the first command (this can take minutes the first time).\n");
+        if has_vm && !p.agent.read_only {
+            s.push_str("For a recipe change, load the `environments` skill and use `env_rebuild` on the same VM. Use `env_remove` only to retire a VM and its recipe. Both delete the VM disk and require separate user approval.\n");
+        }
         if vm_only {
             s.push_str("Commands run only inside these VMs, never on the KodoKuru machine.\n");
         }

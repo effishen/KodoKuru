@@ -90,14 +90,18 @@ impl LimaEnv {
         self.data_dir().join(&self.instance)
     }
 
+    fn cache_home(&self) -> PathBuf {
+        use sha2::{Digest, Sha256};
+        let h = hex::encode(Sha256::digest(self.data_dir().to_string_lossy().as_bytes()));
+        self.ctx.cache_dir.join("lh").join(&h[..12])
+    }
+
     /// `LIMA_HOME`: a real, short folder in the cache (see the module notes),
     /// with links to `_config` and to the instance folder in the workspace.
     fn lima_home(&self) -> Result<PathBuf> {
-        use sha2::{Digest, Sha256};
         let data = self.data_dir();
         std::fs::create_dir_all(data.join("_config"))?;
-        let h = hex::encode(Sha256::digest(data.to_string_lossy().as_bytes()));
-        let home = self.ctx.cache_dir.join("lh").join(&h[..12]);
+        let home = self.cache_home();
         // Older versions made `LIMA_HOME` itself a link to the data folder.
         // Lima resolves that link, so the socket paths were still too long.
         if is_symlink(&home) {
@@ -113,6 +117,68 @@ impl LimaEnv {
             link_to(&here, &inst)?;
         }
         Ok(home)
+    }
+
+    /// Discard only this VM. The caller holds its workspace operation lock.
+    /// Do all local checks before stopping a working VM or deleting its disk.
+    pub async fn discard_instance(&self, rebuild: bool) -> Result<()> {
+        let data = self.data_dir();
+        let instance = self.instance_dir();
+        let config = data.join("_config");
+        for path in [&data, &instance, &config] {
+            anyhow::ensure!(
+                !path.is_symlink() && (!path.try_exists()? || path.is_dir()),
+                "Unexpected file or link in the VM data folder."
+            );
+        }
+        let home = self.cache_home();
+        let cached = home.join(&self.instance);
+        anyhow::ensure!(
+            !home.is_symlink() && !home.parent().is_some_and(|p| p.is_symlink()),
+            "Unexpected link in the Lima cache."
+        );
+        if cached.is_symlink() {
+            anyhow::ensure!(std::fs::read_link(&cached)? == instance, "The VM cache points elsewhere.");
+        } else if cached.try_exists()? {
+            // Recover a create interrupted before the disk reached the workspace.
+            anyhow::ensure!(cached.is_dir() && !instance.try_exists()?, "Conflicting VM data in the Lima cache.");
+            self.adopt(&self.lima_home()?)?;
+        }
+        if rebuild {
+            self.recipe.validate()?;
+            self.limactl()?;
+            self.check_socket_path(&home)?;
+            anyhow::ensure!(
+                !self.recipe.image.trim().is_empty()
+                    && !self.recipe.image.starts_with('-')
+                    && [&self.recipe.memory, &self.recipe.disk].iter().all(|v| {
+                        parse_gib(v).is_some_and(|n| n.is_finite() && n > 0.0)
+                    }),
+                "Check the saved VM image, memory and disk size before rebuilding."
+            );
+        }
+        // A recipe with no disk can be removed even without limactl.
+        if instance.try_exists()? {
+            self.stop().await.context("Could not stop the VM")?;
+            self.destroy().await.context("Could not delete the VM disk")?;
+        }
+        if cached.is_symlink() && std::fs::read_link(&cached)? == instance {
+            std::fs::remove_file(&cached)?;
+        }
+        anyhow::ensure!(!instance.try_exists()? && !cached.try_exists()?, "The VM disk is still present.");
+        if !rebuild {
+            let link = home.join("_config");
+            if link.is_symlink() && std::fs::read_link(&link)? == config {
+                std::fs::remove_file(&link)?;
+            }
+            if config.try_exists()? {
+                std::fs::remove_dir_all(&config)?;
+            }
+            // These directories may contain unrelated files. Remove only empty ones.
+            let _ = std::fs::remove_dir(home);
+            let _ = std::fs::remove_dir(data);
+        }
+        Ok(())
     }
 
     /// Move an instance folder that `limactl create` made in the cache into
@@ -526,8 +592,13 @@ impl Environment for LimaEnv {
         {
             bail!("limactl delete failed: {}", o.stderr.trim());
         }
-        // Lima removes only the link; the data is in the workspace.
+        // Lima removes only the link. Never unlink a disk with a live driver.
         let inst = self.instance_dir();
+        anyhow::ensure!(
+            !pid_alive(&inst.join("ha.pid"))
+                && !DRIVER_PID_FILES.iter().any(|p| pid_alive(&inst.join(p))),
+            "Lima still reports a running VM process. The disk was kept."
+        );
         if inst.exists() {
             std::fs::remove_dir_all(&inst).with_context(|| format!("remove {}", inst.display()))?;
         }

@@ -1,6 +1,6 @@
 ---
 name: environments
-description: Use when the work needs commands run (build, test, analyse, install), when choosing or proposing VMs for a workspace, or when creating, changing, rebuilding, starting or stopping one.
+description: Use when the work needs commands run (build, test, analyse, install), when choosing or proposing VMs for a workspace, or when creating, changing, rebuilding, removing, starting or stopping one.
 tools: [env]
 ---
 
@@ -17,6 +17,9 @@ Work that runs commands happens inside VMs that belong to the workspace. Each is
 
 ## Day to day
 - `env_list` shows status; `run_command` starts a stopped VM automatically.
-- If you install something by hand to try it, add it to the recipe (`env_define`) afterwards; a recipe change applies when the VM is rebuilt — tell the user.
+- Use `env_define` to update the existing recipe, including pinned tool versions and the network setting. An ordinary start keeps the old disk. If a package is missing after a recipe edit, rebuild the same VM instead of proposing a duplicate.
+- Before either destructive action, check `env_list`, explain the data loss and copy any needed VM-only results to the shared workspace outside `local_dirs`. Wait for active commands to finish.
+- Call `env_rebuild` with the exact VM `name` to replace its disk, run setup from the saved recipe and start it. Wait for user approval and the result. Then use `run_command` with that environment name to verify the dependency and run the requested build. Check the network policy if the work requires it.
+- Call `env_remove` with the exact VM `name` only when the user wants to retire the VM. This also deletes the recipe. Both tools always require separate approval. If declined, leave the VM alone.
 - Put results in `/workspace`. Anything else in the VM is lost on rebuild, and `local_dirs` content stays in the VM (copy build outputs you need into the workspace).
 - Never write to `/inputs`; it is the user's original material.

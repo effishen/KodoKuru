@@ -66,6 +66,12 @@ pub struct Approval {
     pub edited: Option<serde_json::Value>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum VmAction {
+    Rebuild,
+    Remove,
+}
+
 pub struct Workspace {
     pub rt: Arc<Runtime>,
     /// Set only by the runner. A manifest cannot enable eval permissions.
@@ -73,6 +79,8 @@ pub struct Workspace {
     dir: WorkspaceDir,
     manifest: RwLock<WorkspaceManifest>,
     envs: tokio::sync::Mutex<HashMap<String, Arc<dyn Environment>>>,
+    // Keep the lock across recipe changes, even when the cached driver changes.
+    env_ops: Mutex<HashMap<String, Arc<tokio::sync::RwLock<u64>>>>,
     runs: Mutex<HashMap<String, RunCtl>>,
     checkpoint_io: Mutex<()>,
     approvals: Mutex<HashMap<String, PendingApproval>>,
@@ -99,6 +107,7 @@ impl Workspace {
             dir,
             manifest: RwLock::new(manifest),
             envs: Default::default(),
+            env_ops: Default::default(),
             runs: Default::default(),
             checkpoint_io: Default::default(),
             approvals: Default::default(),
@@ -926,26 +935,41 @@ impl Workspace {
 
     // ------------------------------------------------------ environments
 
-    pub async fn env(&self, name: &str) -> Result<Arc<dyn Environment>> {
-        let mut envs = self.envs.lock().await;
-        if let Some(e) = envs.get(name) {
-            return Ok(e.clone());
-        }
-        let recipe = self
-            .dir
-            .env_recipes()?
-            .into_iter()
-            .find(|r| r.name == name)
-            .with_context(|| format!("no environment {name:?}"))?;
-        let ctx = EnvContext {
+    fn env_slot(&self, name: &str) -> Result<Arc<tokio::sync::RwLock<u64>>> {
+        anyhow::ensure!(valid_ident(name), "Invalid environment name.");
+        Ok(self.env_ops.lock().unwrap().entry(name.into())
+            .or_insert_with(|| Arc::new(tokio::sync::RwLock::new(rand::random())))
+            .clone())
+    }
+
+    pub(crate) fn use_env(&self, name: &str) -> Result<tokio::sync::OwnedRwLockReadGuard<u64>> {
+        self.env_slot(name)?.try_read_owned()
+            .with_context(|| format!("VM {name} is changing. Wait for it to finish."))
+    }
+
+    fn edit_env(&self, name: &str) -> Result<tokio::sync::OwnedRwLockWriteGuard<u64>> {
+        self.env_slot(name)?.try_write_owned()
+            .with_context(|| format!("VM {name} is busy. Wait for its current operation or command to finish."))
+    }
+
+    fn env_context(&self, name: &str) -> EnvContext {
+        EnvContext {
             workspace_id: self.id().to_string(),
             files_dir: self.files_dir(),
             inputs_dir: self.dir.inputs_dir(),
             env_dir: self.dir.envs_dir().join(name),
             cache_dir: self.rt.home.cache.clone(),
             ref_mounts: self.ref_mounts.clone(),
-        };
-        let e = kk_env::build(recipe, ctx);
+        }
+    }
+
+    pub async fn env(&self, name: &str) -> Result<Arc<dyn Environment>> {
+        let mut envs = self.envs.lock().await;
+        if let Some(e) = envs.get(name) {
+            return Ok(e.clone());
+        }
+        let recipe = self.dir.env_recipe(name)?;
+        let e = kk_env::build(recipe, self.env_context(name));
         envs.insert(name.to_string(), e.clone());
         Ok(e)
     }
@@ -955,27 +979,147 @@ impl Workspace {
     }
 
     pub async fn define_env(&self, recipe: EnvRecipe) -> Result<()> {
+        let mut rev = self.edit_env(&recipe.name)?;
+        let mut envs = self.envs.lock().await;
         self.dir.save_env_recipe(&recipe)?;
-        self.envs.lock().await.remove(&recipe.name);
+        envs.remove(&recipe.name);
+        *rev = rand::random();
+        drop(envs);
+        drop(rev);
+        self.rt.publish(Some(self.id()), Live::SettingsChanged);
         Ok(())
     }
 
     pub async fn env_statuses(&self) -> Vec<(EnvRecipe, EnvStatus)> {
+        self.env_views().await.into_iter().map(|(r, s, _)| (r, s)).collect()
+    }
+
+    pub async fn env_views(&self) -> Vec<(EnvRecipe, EnvStatus, Option<String>)> {
         let mut out = Vec::new();
         for r in self.env_recipes().unwrap_or_default() {
+            let Ok(lease) = self.use_env(&r.name) else {
+                out.push((r, EnvStatus::Starting, None));
+                continue;
+            };
             let st = match self.env(&r.name).await {
                 Ok(e) => e.status().await,
                 Err(err) => EnvStatus::Broken {
                     message: format!("{err:#}"),
                 },
             };
-            out.push((r, st));
+            let revision = if r.kind == EnvKind::Lima && !matches!(st, EnvStatus::Starting) {
+                self.vm_stamp(&r, &st, *lease).ok()
+            } else {
+                None
+            };
+            out.push((r, st, revision));
         }
         out
     }
 
+    // A review applies to one owner, one recipe and one instance. Reusing
+    // the same name after removal or rebuild must invalidate old approvals.
+    fn vm_stamp(&self, r: &EnvRecipe, state: &EnvStatus, generation: u64) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        let data = serde_json::to_vec(&(self.id(), self.owner(), generation, r, state))?;
+        Ok(format!("{:x}", Sha256::digest(data)))
+    }
+
+    fn saved_vm(&self, name: &str) -> Result<(EnvRecipe, kk_env::lima::LimaEnv)> {
+        let r = self.dir.env_recipe(name)?;
+        anyhow::ensure!(r.kind == EnvKind::Lima, "Select a Lima VM in this workspace.");
+        let env = kk_env::lima::LimaEnv::new(r.clone(), self.env_context(name));
+        Ok((r, env))
+    }
+
+    pub(crate) async fn review_vm(&self, name: &str) -> Result<(EnvRecipe, String)> {
+        let lease = self.use_env(name)?;
+        let (recipe, env) = self.saved_vm(name)?;
+        let revision = self.vm_stamp(&recipe, &env.status().await, *lease)?;
+        Ok((recipe, revision))
+    }
+
+    /// Validate the confirmation under the exclusive lease before spawning.
+    /// Once accepted, a browser disconnect or cancelled run cannot leave a
+    /// half-deleted VM. Agent calls wait for the actual result.
+    pub async fn begin_vm_change(
+        self: &Arc<Self>,
+        name: &str,
+        action: VmAction,
+        expected: &str,
+    ) -> Result<tokio::task::JoinHandle<Result<()>>> {
+        anyhow::ensure!(self.eval_mode.is_none() && !self.monitors(), "This workspace cannot change VMs.");
+        let mut generation = self.edit_env(name)?;
+        let (recipe, env) = self.saved_vm(name)?;
+        anyhow::ensure!(
+            self.vm_stamp(&recipe, &env.status().await, *generation)? == expected,
+            "The VM changed. Review its current settings and confirm again."
+        );
+        let rebuild = action == VmAction::Rebuild;
+        if rebuild {
+            anyhow::ensure!(
+                recipe.cpus <= self.rt.home.machine.max_vm_cpus.max(1),
+                "This recipe exceeds the host CPU limit. Update it before rebuilding."
+            );
+        }
+        *generation = rand::random();
+        let w = self.clone();
+        let name = name.to_owned();
+        Ok(tokio::spawn(async move {
+            let _ = w.emit(None, EventKind::EnvState {
+                name: name.clone(),
+                state: if rebuild { "rebuilding" } else { "removing" }.into(),
+                detail: String::new(),
+            });
+            let result: Result<()> = async {
+                w.envs.lock().await.remove(&name);
+                env.discard_instance(rebuild).await?;
+                if rebuild {
+                    if let Err(err) = w.start_env_locked(&name).await {
+                        // Do not leave an incompletely provisioned replacement running.
+                        env.stop().await.context("Failed to stop the incomplete replacement VM")?;
+                        return Err(err.context("Rebuild failed. The old disk is gone. The saved recipe remains available for another rebuild."));
+                    }
+                    anyhow::ensure!(env.status().await == EnvStatus::Running, "The rebuilt VM is not running.");
+                } else {
+                    if w.settings().default_environment.as_deref() == Some(name.as_str()) {
+                        w.update_manifest(|m| {
+                            if m.settings.default_environment.as_deref() == Some(name.as_str()) {
+                                m.settings.default_environment = None;
+                            }
+                        })?;
+                    }
+                    w.dir.remove_vm_recipe(&name)?;
+                }
+                Ok(())
+            }.await;
+            drop(generation);
+            w.report_env_result(&name, if rebuild { "running" } else { "removed" }, &result);
+            result
+        }))
+    }
+
     /// Start an environment, streaming progress to the UI.
     pub async fn start_env(self: &Arc<Self>, name: &str) -> Result<()> {
+        let _lease = self.use_env(name)?;
+        let result = self.start_env_locked(name).await;
+        self.report_env_result(name, "running", &result);
+        result
+    }
+
+    fn report_env_result(&self, name: &str, success: &str, result: &Result<()>) {
+        let (state, detail) = match result {
+            Ok(()) => (success, String::new()),
+            Err(e) => ("failed", format!("{e:#}")),
+        };
+        let _ = self.emit(None, EventKind::EnvState {
+            name: name.into(),
+            state: state.into(),
+            detail,
+        });
+    }
+
+    async fn start_env_locked(self: &Arc<Self>, name: &str) -> Result<()> {
         if self.eval_mode.is_none() && !self.is_standing() {
             self.refresh_refs().await;
         }
@@ -1000,33 +1144,11 @@ impl Workspace {
                 },
             )
         };
-        match env.start(&progress).await {
-            Ok(()) => {
-                let _ = self.emit(
-                    None,
-                    EventKind::EnvState {
-                        name: name.into(),
-                        state: "running".into(),
-                        detail: String::new(),
-                    },
-                );
-                Ok(())
-            }
-            Err(e) => {
-                let _ = self.emit(
-                    None,
-                    EventKind::EnvState {
-                        name: name.into(),
-                        state: "failed".into(),
-                        detail: format!("{e:#}"),
-                    },
-                );
-                Err(e)
-            }
-        }
+        env.start(&progress).await
     }
 
     pub async fn stop_env(&self, name: &str) -> Result<()> {
+        let _lease = self.use_env(name)?;
         self.env(name).await?.stop().await?;
         let _ = self.emit(
             None,
@@ -1050,11 +1172,8 @@ impl Workspace {
             .collect();
         let mut jobs = Vec::new();
         for r in recipes {
-            let Ok(e) = self.env(&r.name).await else {
-                continue;
-            };
             jobs.push(async move {
-                match e.stop().await {
+                match self.stop_env(&r.name).await {
                     Ok(()) => None,
                     Err(err) => Some(format!("{}: {err:#}", r.name)),
                 }
@@ -1084,7 +1203,9 @@ impl Workspace {
             "the agent did not stop; try again"
         );
         let mut problems = Vec::new();
-        for r in self.env_recipes().unwrap_or_default() {
+        let recipes = self.env_recipes()?;
+        let _guards = recipes.iter().map(|r| self.edit_env(&r.name)).collect::<Result<Vec<_>>>()?;
+        for r in recipes {
             let Ok(e) = self.env(&r.name).await else {
                 continue;
             };

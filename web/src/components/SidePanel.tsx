@@ -3,6 +3,7 @@ import { api, live } from "../api";
 import type {
   ChecklistItem,
   SkillReport,
+  KEvent,
   Task,
   TaskStatus,
   WorkspaceDetail,
@@ -199,43 +200,56 @@ const VM_STATE: Record<string, string> = {
 export function Envs({
   ws,
   logs,
+  events,
+  refresh,
 }: {
   ws: WorkspaceDetail;
   logs: Record<string, string[]>;
+  events: KEvent[];
+  refresh: () => void;
 }) {
+  const changes = new Map<string, Extract<KEvent, { type: "env_state" }>>();
+  for (const ev of events) {
+    if (ev.type === "env_state") changes.set(ev.name, ev);
+  }
   const [busy, setBusy] = useState<{ name: string; action: string } | null>(
     null,
   );
   const [err, setErr] = useState<string | null>(null);
   const act = async (
-    recipe: WorkspaceDetail["envs"][number]["recipe"],
-    action: string,
+    vm: WorkspaceDetail["envs"][number],
+    action: "start" | "stop" | "rebuild" | "remove",
   ) => {
+    const { recipe, revision, status } = vm;
     const name = recipe.name;
-    const absent =
-      ws.envs.find((e) => e.recipe.name === name)?.status.state === "absent";
+    const changesDisk = action === "rebuild" || action === "remove";
+    const local = recipe.local_dirs?.length
+      ? ` This includes VM-local folders such as ${recipe.local_dirs.join(", ")}.`
+      : "";
+    const loss = `This stops the VM and deletes its disk, including installed packages and VM-local data.${local} Shared workspace files and inputs stay.`;
     const ok = await confirmDialog(
       action === "start"
         ? {
             title: `Start VM “${name}”?`,
-            message: absent
-              ? `It does not exist yet. First KodoKuru downloads its image and makes it from the recipe. This can take some minutes. Then it runs with ${recipe.cpus} CPU and ${recipe.memory} of memory.`
+            message: status.state === "absent"
+              ? `KodoKuru downloads the image, creates the VM and runs setup. This can take several minutes.`
               : `It boots with ${recipe.cpus} CPU and ${recipe.memory} of memory.`,
             ok: "Start",
           }
         : action === "stop"
           ? {
               title: `Stop VM “${name}”?`,
-              message:
-                "All programs in it stop, also the commands of the agent. The files in /workspace stay, and the own disk of the VM stays.",
+              message: "All programs and commands in the VM stop. The VM disk and workspace files stay.",
               ok: "Stop",
               danger: true,
             }
           : {
-              title: `Rebuild VM “${name}”?`,
-              message:
-                "The VM is deleted and built again from its recipe on the next start. Changes made inside the VM (outside /workspace) are lost. Workspace files are kept.",
-              ok: "Delete and rebuild",
+              title: action === "remove" ? `Remove VM “${name}”?` : `Rebuild VM “${name}”?`,
+              message: action === "remove"
+                ? `${loss} KodoKuru also deletes the saved recipe and clears this VM as the default. This cannot be undone.`
+                : `${loss} KodoKuru creates a fresh VM from the saved recipe and starts it now. Network after setup is ${recipe.network ? "on" : "off"}.`,
+              ok: action === "remove" ? "Remove VM" : "Rebuild VM",
+              confirmText: action === "remove" ? name : undefined,
               danger: true,
             },
     );
@@ -243,11 +257,15 @@ export function Envs({
     setBusy({ name, action });
     setErr(null);
     try {
-      await api.post(`/workspaces/${ws.manifest.id}/envs/${name}/${action}`);
+      await api.post(
+        `/workspaces/${ws.manifest.id}/envs/${encodeURIComponent(name)}/${action}`,
+        changesDisk ? { confirm: name, revision } : {},
+      );
     } catch (e: any) {
       setErr(`${name}: ${e.message}`);
     } finally {
       setBusy(null);
+      refresh();
     }
   };
   if (!ws.envs.length)
@@ -261,10 +279,13 @@ export function Envs({
   return (
     <div className="envs">
       {err && <div className="error">{err}</div>}
-      {ws.envs.map(({ recipe, status }) => {
+      {ws.envs.map((vm) => {
+        const { recipe, status, revision } = vm;
+        const latest = changes.get(recipe.name);
         const mine = busy?.name === recipe.name ? busy.action : null;
         const state = mine === "start" ? "starting" : status.state;
-        const starting = state === "starting";
+        const removing = mine === "remove" || (state === "starting" && latest?.state === "removing");
+        const starting = state === "starting" && !removing;
         const stopping = mine === "stop";
         const lines = logs[recipe.name] ?? [];
         const prog = vmProgress(lines);
@@ -274,7 +295,7 @@ export function Envs({
               <b>{recipe.name}</b>{" "}
               <span className="muted small">{recipe.kind}</span>
               <span className={`pill env-${state}`}>
-                {stopping
+                {removing ? "removing" : stopping
                   ? "stopping"
                   : (VM_STATE[state] ?? state.replace("_", " "))}
               </span>
@@ -323,28 +344,38 @@ export function Envs({
             {status.state === "broken" && status.message && (
               <div className="error small">{status.message}</div>
             )}
+            {latest?.state === "failed" && latest.detail && (
+              <div className="error small" role="alert">{latest.detail}</div>
+            )}
             {recipe.kind === "lima" && (
               <div className="env-actions">
                 <button
                   className="btn small"
-                  disabled={!!busy || starting || state === "running"}
-                  onClick={() => act(recipe, "start")}
+                  disabled={!!busy || removing || starting || state === "running"}
+                  onClick={() => act(vm, "start")}
                 >
                   Start
                 </button>
                 <button
                   className="btn small ghost"
-                  disabled={!!busy || state === "stopped" || state === "absent"}
-                  onClick={() => act(recipe, "stop")}
+                  disabled={!!busy || removing || starting || state === "stopped" || state === "absent"}
+                  onClick={() => act(vm, "stop")}
                 >
                   Stop
                 </button>
                 <button
                   className="btn small ghost"
-                  disabled={!!busy || starting || state === "absent"}
-                  onClick={() => act(recipe, "rebuild")}
+                  disabled={!!busy || !revision || state === "absent"}
+                  onClick={() => act(vm, "rebuild")}
                 >
                   Rebuild
+                </button>
+                <button
+                  className="btn small ghost"
+                  disabled={!!busy || !revision}
+                  onClick={() => act(vm, "remove")}
+                >
+                  Remove
                 </button>
               </div>
             )}

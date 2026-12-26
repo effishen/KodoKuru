@@ -109,6 +109,13 @@ export function useWorkspace(id: string | null) {
             return n;
           });
         }
+        if (ev.type === "env_state" && ["starting", "rebuilding", "removing", "removed"].includes(ev.state)) {
+          setEnvLogs((logs) => {
+            const next = { ...logs };
+            delete next[ev.name];
+            return next;
+          });
+        }
         if (DETAIL_EVENTS.has(ev.type)) refresh();
       } else if (m.live === "delta") {
         setStreams((s) => {
