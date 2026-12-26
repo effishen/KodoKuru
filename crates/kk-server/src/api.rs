@@ -1907,10 +1907,10 @@ fn check_chat_choice(
 pub async fn get_workspace(State(st): State<AppState>, a: Authed, Path(id): Path<String>) -> R {
     let w = ws(&st, &a, &id).await?;
     let envs: Vec<Value> = w
-        .env_statuses()
+        .env_views()
         .await
         .into_iter()
-        .map(|(r, s)| json!({"recipe": r, "status": s}))
+        .map(|(r, s, revision)| json!({"recipe": r, "status": s, "revision": revision}))
         .collect();
     let mut manifest = w.manifest();
     manifest.settings.skill_publishing = w.skill_publishing();
@@ -2132,10 +2132,18 @@ pub async fn get_world_state(State(st): State<AppState>, a: Authed, Path(id): Pa
     Ok(Json(json!({"state": entries})))
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VmConfirmation {
+    confirm: String,
+    revision: String,
+}
+
 pub async fn env_action(
     State(st): State<AppState>,
     a: Authed,
     Path((id, name, action)): Path<(String, String, String)>,
+    body: Option<Json<VmConfirmation>>,
 ) -> R {
     let w = ws(&st, &a, &id).await?;
     match action.as_str() {
@@ -2149,15 +2157,31 @@ pub async fn env_action(
             });
         }
         "stop" => w.stop_env(&name).await?,
-        "rebuild" => {
-            let env = w.env(&name).await?;
-            env.stop().await?;
-            env.destroy().await?;
+        "rebuild" | "remove" => {
+            let review = body.map(|Json(v)| v).unwrap_or_default();
+            if review.confirm != name || review.revision.is_empty() {
+                return Err(err(StatusCode::BAD_REQUEST, "Review the VM and confirm its name."));
+            }
+            let change = if action == "rebuild" {
+                kk_agent::VmAction::Rebuild
+            } else {
+                kk_agent::VmAction::Remove
+            };
+            let job = w.begin_vm_change(&name, change, &review.revision).await
+                .map_err(|e| err(StatusCode::CONFLICT, e.to_string()))?;
+            // A rebuild can take several minutes. Stream progress and the
+            // final result to the VMs tab, even if the browser disconnects.
+            tokio::spawn(async move {
+                if let Err(e) = job.await {
+                    tracing::error!("VM operation interrupted: {e}");
+                }
+            });
+            return Ok(Json(json!({"accepted": true})));
         }
         _ => {
             return Err(err(
                 StatusCode::BAD_REQUEST,
-                "action must be start, stop or rebuild",
+                "action must be start, stop, rebuild or remove",
             ))
         }
     }

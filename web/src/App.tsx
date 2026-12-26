@@ -263,6 +263,8 @@ function NewWorkspace({
 type UiPrefs = {
   workspace?: string | null;
   panel?: boolean;
+  panel_width?: number;
+  overlay_width?: number;
   tab?: PanelTab;
   internal?: boolean;
   /** Workspace ids in the user's order, for each group. */
@@ -515,6 +517,93 @@ function useUiPrefs() {
   return { ui, saveUi, loaded };
 }
 
+function panelBounds(viewport: number, overlay: boolean) {
+  // Preserve the original defaults. Keep space for the chat or, on phones,
+  // a strip of the backdrop so the panel can still be dismissed.
+  const compact = viewport <= 1100;
+  const max = overlay
+    ? Math.floor(viewport * 0.92)
+    : Math.max(260, viewport - (compact ? 240 + 320 : 268 + 420));
+  const min = Math.min(260, max);
+  const initial = overlay ? 380 : compact ? 300 : 340;
+  const clamp = (n: number) => Math.max(min, Math.min(max, Math.round(n)));
+  return { min, max, initial, clamp };
+}
+
+function ResizablePanel({
+  overlay,
+  saved,
+  onSave,
+  children,
+}: {
+  overlay: boolean;
+  saved?: number;
+  onSave: (width?: number) => void;
+  children: React.ReactNode;
+}) {
+  const [viewport, setViewport] = useState(() => window.innerWidth);
+  const [draft, setDraft] = useState<number | null>(null);
+  const drag = useRef<{ id: number; x: number; width: number } | null>(null);
+  useEffect(() => {
+    const resize = () => setViewport(window.innerWidth);
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
+  const { min, max, initial, clamp } = panelBounds(viewport, overlay);
+  const width = clamp(draft ?? (typeof saved === "number" && Number.isFinite(saved) ? saved : initial));
+  const cancel = () => {
+    drag.current = null;
+    setDraft(null);
+  };
+  return (
+    <aside className="panel" id="workspace-panel" style={{ width }}>
+      <div
+        className={draft === null ? "panel-resize" : "panel-resize dragging"}
+        role="separator"
+        aria-label="Resize side panel"
+        aria-controls="workspace-panel"
+        aria-orientation="vertical"
+        aria-valuemin={min}
+        aria-valuemax={max}
+        aria-valuenow={width}
+        aria-valuetext={`${width} pixels`}
+        tabIndex={0}
+        title="Drag or use the left and right arrow keys to resize. Double-click to reset."
+        onPointerDown={(e) => {
+          if (e.button !== 0 || !e.isPrimary || drag.current) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          drag.current = { id: e.pointerId, x: e.clientX, width };
+        }}
+        onPointerMove={(e) => {
+          const d = drag.current;
+          if (d?.id === e.pointerId) setDraft(clamp(d.width + d.x - e.clientX));
+        }}
+        onPointerUp={(e) => {
+          const d = drag.current;
+          if (d?.id !== e.pointerId) return;
+          const next = clamp(d.width + d.x - e.clientX);
+          cancel();
+          if (next !== d.width) onSave(next);
+        }}
+        onLostPointerCapture={cancel}
+        onPointerCancel={cancel}
+        onDoubleClick={() => onSave(undefined)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") cancel();
+          else if (e.key === "ArrowLeft") onSave(clamp(width + 16));
+          else if (e.key === "ArrowRight") onSave(clamp(width - 16));
+          else if (e.key === "Home") onSave(min);
+          else if (e.key === "End") onSave(max);
+          else if (e.key === "Enter") onSave(undefined);
+          else return;
+          e.preventDefault();
+        }}
+      />
+      {children}
+    </aside>
+  );
+}
+
 function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const { ui, saveUi, loaded } = useUiPrefs();
@@ -534,6 +623,12 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const [nav, setNav] = useState(false);
   const [panelOverlay, setPanelOverlay] = useState(false);
   const panelOpen = narrow ? panelOverlay : panel;
+  const widthKey = narrow ? "overlay_width" : "panel_width";
+  const panelProps = {
+    overlay: narrow,
+    saved: ui[widthKey],
+    onSave: (width?: number) => saveUi((prev) => ({ ...prev, [widthKey]: width })),
+  };
   const showInternal = ui.internal ?? true;
   const setShowInternal = (internal: boolean) =>
     saveUi((prev) => ({ ...prev, internal }));
@@ -1143,7 +1238,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
       </main>
 
       {panelOpen && detail && !settings && monitor && (
-        <aside className="panel">{monitorPanel(false)}</aside>
+        <ResizablePanel key={widthKey} {...panelProps}>{monitorPanel(false)}</ResizablePanel>
       )}
       {expanded && monitor && (
         <div className="modal-bg agent-modal">
@@ -1158,7 +1253,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
         </div>
       )}
       {panelOpen && detail && !settings && !monitor && (
-        <aside className="panel">
+        <ResizablePanel key={widthKey} {...panelProps}>
           <div className="tabs">
             {PANEL_TABS.map((t) => (
               <button
@@ -1182,7 +1277,9 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
                 canPromote={isAdmin}
               />
             )}
-            {tab === "envs" && <Envs ws={detail} logs={envLogs} />}
+            {tab === "envs" && (
+              <Envs key={detail.manifest.id} ws={detail} logs={envLogs} events={events} refresh={refresh} />
+            )}
             {tab === "files" && (
               <Explorer
                 wsId={detail.manifest.id}
@@ -1199,7 +1296,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
               <Inspector wsId={detail.manifest.id} events={events} />
             )}
           </div>
-        </aside>
+        </ResizablePanel>
       )}
 
       {explorer && detail && (

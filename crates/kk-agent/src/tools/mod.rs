@@ -163,7 +163,7 @@ pub const GROUPS: &[(&str, &str)] = &[
     ),
     ("core", "Load skills, list engines, recall earlier context"),
     ("delegate", "Hand a task to a fresh-context helper"),
-    ("env", "Define, start, stop and rebuild environments"),
+    ("env", "Define, start, stop, rebuild and remove workspace VMs"),
     ("state", "Structured workspace records"),
     ("media", "Text-to-speech and image generation"),
     ("skills", "Save new skills"),

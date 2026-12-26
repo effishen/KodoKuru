@@ -21,7 +21,7 @@ pub mod usage;
 pub mod workspace;
 
 pub use runtime::{EngineHealth, Runtime};
-pub use workspace::Workspace;
+pub use workspace::{VmAction, Workspace};
 
 use kk_core::Event;
 use serde::Serialize;

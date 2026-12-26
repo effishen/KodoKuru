@@ -111,6 +111,8 @@ function toolSummary(c: ToolCall): string {
       return a.title ?? "";
     case "propose_environments":
       return (a.environments ?? []).map((e: any) => e.name).join(", ");
+    case "env_rebuild":
+    case "env_remove":
     case "use_skill":
       return a.name ?? "";
     case "save_skill":
@@ -195,6 +197,8 @@ const TOOL_LABEL: Record<string, string> = {
   env_list: "Checked environments",
   env_start: "Started environment",
   env_stop: "Stopped environment",
+  env_rebuild: "Rebuild VM",
+  env_remove: "Remove VM",
   text_to_speech: "Generated speech",
   generate_image: "Generated image",
   state_get: "Read state",
@@ -473,6 +477,9 @@ function ApprovalCard({
     proposal?.environments ?? null,
   );
   const github = ev.tool === "github_import" || ev.tool === "github_write" ? parseArgs(ev.arguments) : null;
+  const vmAction = ev.tool === "env_rebuild" ? "Rebuild VM"
+    : ev.tool === "env_remove" ? "Remove VM" : null;
+  const vmDirs = vmAction ? parseArgs(ev.arguments).local_dirs : null;
   const isPlan = ev.tool === "submit_plan";
   const isPublish = ev.tool === "publish_skill";
   const isRename = ev.tool === "rename_shared_skill";
@@ -544,6 +551,9 @@ function ApprovalCard({
       ) : (
         <div className="approval-summary">{ev.summary}</div>
       )}
+      {vmAction && Array.isArray(vmDirs) && vmDirs.length > 0 && (
+        <p className="small">VM-local folders in the saved recipe include {vmDirs.join(", ")}.</p>
+      )}
       {github && <GitHubReview request={github} />}
       {change && (
         <>
@@ -597,7 +607,7 @@ function ApprovalCard({
             onChange={(e) => setNote(e.target.value)}
           />
           <button
-            className={isDelete || github?.details?.pull_request ? "btn danger" : "btn primary"}
+            className={vmAction || isDelete || github?.details?.pull_request ? "btn danger" : "btn primary"}
             disabled={busy}
             onClick={() => act(true)}
           >
@@ -607,7 +617,7 @@ function ApprovalCard({
                 ? "Approve plan"
                 : isPublish
                   ? "Share skill"
-                  : isRename ? "Rename shared skill" : isDelete ? "Delete shared skill" : github?.action ?? "Approve"}
+                  : isRename ? "Rename shared skill" : isDelete ? "Delete shared skill" : vmAction ?? github?.action ?? "Approve"}
           </button>
           <button
             className="btn ghost"
