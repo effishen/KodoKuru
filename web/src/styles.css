@@ -655,6 +655,34 @@ pre.plain {
   }
 }
 
+/* A reply folds earlier activity. Each batch keeps its own toggle. */
+.chat-batch {
+  min-width: 0;
+}
+.chat-batch > .collapse-head {
+  min-height: 30px;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.chat-batch > .collapse-head:hover,
+.chat-batch > .collapse-head:focus-visible {
+  color: var(--text);
+}
+.batch-failed {
+  color: var(--err);
+}
+.batch-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 2px 6px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border-strong);
+}
+.batch-body > .row > .tools { margin-top: 0; }
+.batch-body > div > .thinking { margin-bottom: 0; }
+
 /* thinking & tools */
 .thinking {
   margin-bottom: 6px;
