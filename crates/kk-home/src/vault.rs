@@ -179,6 +179,10 @@ pub struct GitHubLink {
     pub repo_id: u64,
     pub private: bool,
     pub account: String,
+    #[serde(default)]
+    pub installation: u64,
+    // Read old per-workspace records, but only persist credentials on the account.
+    #[serde(default, skip_serializing)]
     pub token: String,
     pub write: bool,
     pub merge: bool,
@@ -187,6 +191,34 @@ pub struct GitHubLink {
 impl Drop for GitHubLink {
     fn drop(&mut self) {
         self.token.zeroize();
+    }
+}
+
+/// One host credential. Connecting never creates a workspace grant.
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub struct GitHubAccount {
+    pub revision: String,
+    pub admin: String,
+    pub machine: String,
+    pub account: String,
+    pub user_id: u64,
+    pub client_id: String,
+    pub token: String,
+    pub refresh_token: String,
+    pub expires_at: i64,
+    pub grants: Vec<GitHubLink>,
+}
+
+impl GitHubAccount {
+    pub fn touch(&mut self) {
+        self.revision = format!("{:032x}", rand::random::<u128>());
+    }
+}
+
+impl Drop for GitHubAccount {
+    fn drop(&mut self) {
+        self.token.zeroize();
+        self.refresh_token.zeroize();
     }
 }
 
@@ -718,11 +750,20 @@ impl UnlockedVault {
 
     // Revoke grants in the same atomic vault update as the role change.
     fn save_accounts(&mut self, users: Vec<UserRecord>, revoke: Option<&str>) -> Result<()> {
-        let mut links = self.github_links()?;
-        let before = links.len();
-        links.retain(|g| Some(g.owner.as_str()) != revoke && Some(g.admin.as_str()) != revoke);
+        let mut accounts = self.github_accounts()?;
+        let before = accounts.len();
+        accounts.retain(|a| Some(a.admin.as_str()) != revoke);
+        let mut changed = accounts.len() != before;
+        for a in &mut accounts {
+            let count = a.grants.len();
+            a.grants.retain(|g| Some(g.owner.as_str()) != revoke && Some(g.admin.as_str()) != revoke);
+            if a.grants.len() != count {
+                a.touch();
+                changed = true;
+            }
+        }
         let previous = std::mem::replace(&mut self.file.users, users);
-        let result = if before == links.len() { self.persist() } else { self.save_github_links(&links) };
+        let result = if changed { self.save_github_accounts(&accounts) } else { self.persist() };
         if result.is_err() {
             self.file.users = previous;
         }
@@ -754,16 +795,38 @@ impl UnlockedVault {
         self.secrets.keys().filter(|k| k.as_str() != GITHUB).cloned().collect()
     }
 
-    pub fn github_links(&self) -> Result<Vec<GitHubLink>> {
-        match self.secrets.get(GITHUB) {
-            Some(data) => serde_json::from_str(data).context("Cannot read GitHub connections"),
-            None => Ok(Vec::new()),
+    pub fn github_accounts(&self) -> Result<Vec<GitHubAccount>> {
+        let Some(data) = self.secrets.get(GITHUB) else { return Ok(Vec::new()) };
+        if let Ok(accounts) = serde_json::from_str::<Vec<GitHubAccount>>(data) {
+            return Ok(accounts);
         }
+        // Upgrade on the next successful write. Never combine credentials on
+        // login name alone. Tokens for the same user can have different scope.
+        let links: Vec<GitHubLink> = serde_json::from_str(data).context("Cannot read GitHub connections")?;
+        let mut accounts: Vec<GitHubAccount> = Vec::new();
+        for mut g in links {
+            if let Some(a) = accounts.iter_mut().find(|a| a.admin == g.admin && a.machine == g.machine
+                && a.account == g.account && a.token == g.token)
+            {
+                g.token.zeroize();
+                a.grants.push(g);
+            } else {
+                let mut a = GitHubAccount::default();
+                a.revision = g.revision.clone();
+                a.admin = g.admin.clone();
+                a.machine = g.machine.clone();
+                a.account = g.account.clone();
+                a.token = std::mem::take(&mut g.token);
+                a.grants.push(g);
+                accounts.push(a);
+            }
+        }
+        Ok(accounts)
     }
 
     /// Make the change durable or restore the old grants in memory.
-    pub fn save_github_links(&mut self, links: &[GitHubLink]) -> Result<()> {
-        let value = serde_json::to_string(links)?;
+    pub fn save_github_accounts(&mut self, accounts: &[GitHubAccount]) -> Result<()> {
+        let value = serde_json::to_string(accounts)?;
         let old = self.secrets.insert(GITHUB.into(), value);
         if let Err(error) = self.persist() {
             if let Some(mut rejected) = self.secrets.remove(GITHUB) {

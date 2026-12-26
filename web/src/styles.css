@@ -1473,6 +1473,59 @@ textarea.code {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
   gap: 12px;
 }
+.github-account,
+.github-connect {
+  margin: 14px 0;
+  padding: 14px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.github-connect,
+.github-assign {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.github-connect summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+.github-connect li + li { margin-top: 6px; }
+.github-code {
+  display: block;
+  letter-spacing: .12em;
+  margin: 10px 0 14px;
+  font-size: 22px;
+  font-weight: 600;
+}
+.github-choice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+.github-rights,
+.github-methods,
+.github-settings .row-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.github-methods .btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.github-rights { padding-left: 24px; }
+.github-rights .github-note { width: 100%; }
+.github-account .github-link {
+  margin-top: 10px;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--border);
+  border-bottom: none;
+}
 .github-note {
   background: var(--panel);
   padding: 10px 12px;

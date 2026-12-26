@@ -2,7 +2,7 @@
 //! Read tools are separate so plan mode cannot make local or remote changes.
 
 use super::{opt_s, opt_u, s, Tool, ToolCtx};
-use crate::github::{current, grants, Api, Repo};
+use crate::github::{authorize, current, grants, Api, Repo};
 use anyhow::{bail, ensure, Context, Result};
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -110,7 +110,8 @@ impl Tool for GitHub {
         let g = links.iter().find(|l| l.repository.eq_ignore_ascii_case(name))
             .context("Repository not connected to this workspace. Check Settings → GitHub.")?;
         ensure!(*self != Self::Write || g.write, "This repository is read-only.");
-        current(w, g).await?;
+        let authorized = authorize(w, g).await?;
+        let g = &authorized;
         let api = Api::new(g)?;
         let repo = api.info().await?;
         ensure!(repo.private == g.private, "Repository visibility changed. Check Settings → GitHub.");
@@ -144,7 +145,9 @@ impl Tool for GitHub {
         let summary = format!("{} · {} ({})", plan.label(), repo.name, repo.visibility);
         let decision = w.request_approval(&ctx.agent.id, &call, summary, false, &ctx.cancel).await?;
         ensure!(decision.approved, "The admin denied the request. Do not retry it.");
-        current(w, g).await?;
+        let authorized = authorize(w, g).await?;
+        let g = &authorized;
+        let api = Api::new(g)?;
         let now = api.info().await?;
         ensure!(now.id == repo.id && now.visibility == repo.visibility && now.branch == repo.branch
             && (matches!(&plan, Plan::Import { .. }) || !now.archived),

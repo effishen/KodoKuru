@@ -92,6 +92,8 @@ pub struct Runtime {
     pub skill_guard: tokio::sync::Mutex<()>,
     pub(crate) skill_rules: std::sync::RwLock<SkillRules>,
     pub reference_guard: tokio::sync::Mutex<()>,
+    pub(crate) github_logins: tokio::sync::Mutex<HashMap<String, crate::github::Login>>,
+    pub(crate) github_refresh: tokio::sync::Mutex<()>,
     pub client: Client,
     engines: RwLock<EnginesFile>,
     vault: RwLock<Option<UnlockedVault>>,
@@ -134,6 +136,8 @@ impl Runtime {
         Ok(Arc::new(Runtime {
             skill_rules: std::sync::RwLock::new(home.settings.skill_rules.clone()),
             reference_guard: Default::default(),
+            github_logins: Default::default(),
+            github_refresh: Default::default(),
             home,
             monitor_read: Default::default(),
             agent_guard: Default::default(),
@@ -233,9 +237,11 @@ impl Runtime {
             .into_iter()
             .filter_map(|n| v.get(&n).map(|x| (n.clone(), x.to_string())))
             .collect();
-        for link in v.github_links().unwrap_or_default() {
-            if !link.token.is_empty() {
-                entries.push(("GitHub".into(), link.token.clone()));
+        for account in v.github_accounts().unwrap_or_default() {
+            for token in [&account.token, &account.refresh_token] {
+                if !token.is_empty() {
+                    entries.push(("GitHub".into(), token.clone()));
+                }
             }
         }
         entries
