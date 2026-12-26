@@ -51,7 +51,7 @@ case "${1:-}" in
     shift
     [[ -x "$BIN" ]] || die "Rebuild before restarting."
     exec "$BIN" --no-update --no-doctor start "$@";;
-  --kido-build|--kido-prepare|--kido-activate|--kido-start|--kido-restart)
+  --kido-build|--kido-web-build|--kido-prepare|--kido-activate|--kido-start|--kido-restart)
     KIDO_NATIVE="$1"
     set -- --no-update start
     if [[ "$(id -un)" == kodokuru ]]; then
@@ -168,7 +168,12 @@ export KODOKURU_LAUNCHER_CMD="$0"
 
 [ "$(uname -s)" = "Linux" ] || say "warning: only Linux is supported so far ($(uname -s) detected)"
 
-if [ "$(id -u)" -eq 0 ]; then
+if [[ "$KIDO_NATIVE" == --kido-web-build ]]; then
+  # Only compile for the separate updater. Do not install system packages,
+  # request elevated permissions or replace the active release.
+  (( EUID != 0 )) || die "Use the regular application account."
+  SUDO=__none__
+elif [ "$(id -u)" -eq 0 ]; then
   SUDO=""
   [ $HEAVY -eq 1 ] && say "warning: running as root — VM environments need a normal user (Lima refuses root)"
 elif [ "$(id -un)" = kodokuru ]; then
@@ -652,7 +657,7 @@ newer_than() { # newer_than TARGET PATH... → true if any file in PATHs is newe
 
 build_web() {
   local w="$ROOT/web" out="$ROOT/web/dist/index.html"
-  if [ -f "$out" ] && ! grep -q "has not been built" "$out" &&
+  if [[ "$KIDO_NATIVE" != --kido-web-build ]] && [ -f "$out" ] && ! grep -q "has not been built" "$out" &&
     ! newer_than "$out" "$w/src" "$w/index.html" "$w/package.json" "$w/package-lock.json" "$w/vite.config.ts"; then
     return 0
   fi
@@ -676,7 +681,7 @@ build_rust() {
   cargo build --locked --release -p kodokuru
   [[ -x "$built" && "$("$SELF" kido-source-id)" == "$id" ]] || die "Check the build output and source at $ROOT."
   REBUILT=1
-  if [[ -n "${KODOKURU_BIN:-}" ]]; then return 0; fi
+  if [[ -n "${KODOKURU_BIN:-}" || "$KIDO_NATIVE" == --kido-web-build ]]; then return 0; fi
   version="$("$built" --version)"
   [[ "$version" == "kodokuru "* ]] || die "Cannot verify $built."
   (umask 077; mkdir -p "$dir")
@@ -707,6 +712,12 @@ build_rust() {
   say "VERIFY Installed $version at $BIN from ${id:0:12}."
 }
 
+register_web_update() {
+  [[ -z "${KODOKURU_BIN:-}" ]] || return 0
+  python3 -I -B "$ROOT/assets/web_update.py" register "$DATA" "$ROOT" ||
+    say "NOTICE Web updates are unavailable. Check the source checkout and $DATA/releases."
+}
+
 # -------------------------------------------------------------------- run
 PULLED=0
 REBUILT=0
@@ -726,6 +737,7 @@ prepare() { # install what's missing and build what changed
   BUILD_ID="$("$SELF" kido-source-id)"
   build_web
   build_rust
+  register_web_update
   # Resolve a relative --home against the directory the user started in.
   cd "$LAUNCH_DIR"
 }
@@ -733,6 +745,11 @@ prepare() { # install what's missing and build what changed
 # The Kido menu has already reviewed and confirmed this specific operation.
 if [[ -n "$KIDO_NATIVE" ]]; then
   case "$KIDO_NATIVE" in
+    --kido-web-build)
+      BUILD_ID="$("$SELF" kido-source-id)"
+      build_web
+      build_rust
+      exit 0;;
     --kido-prepare|--kido-activate)
       NO_UPDATE=0
       update_checkout
@@ -752,7 +769,7 @@ if [ $HEAVY -eq 0 ]; then
   if [[ ! -x "$BIN" && -x "$ROOT/target/release/kodokuru" && -z "${KODOKURU_BIN:-}" ]]; then
     BIN="$ROOT/target/release/kodokuru"
   fi
-  [ -x "$BIN" ] || { install_packages; BUILD_ID="$("$SELF" kido-source-id)"; build_web; build_rust; }
+  [ -x "$BIN" ] || { install_packages; BUILD_ID="$("$SELF" kido-source-id)"; build_web; build_rust; register_web_update; }
   cd "$LAUNCH_DIR"
   for a in "${PASS[@]}"; do
     if [ "$a" = "-h" ] || [ "$a" = "--help" ]; then
@@ -2169,6 +2186,22 @@ def inspect_app(app):
         app.version = "Unknown"
         app.hooks["rebuild"] = ["--kido-build"]
         app.binaries = [app.binary, releases / "SOURCE", releases / "VERSION"]
+        # Include only known installer files when removing the application.
+        # Preserve all workspace data and unrelated files in this directory.
+        web_state = releases / "web-update.json"
+        if web_state.is_file() and not web_state.is_symlink():
+            try:
+                record = json.loads(owned_file(web_state))
+                if isinstance(record, dict) and record.get("schema") == 1:
+                    app.binaries.append(web_state)
+                    job = record.get("job", "")
+                    if (isinstance(job, str) and re.fullmatch("[0-9a-f]{32}", job)
+                            and (releases / (".web-update-" + job)).is_file()):
+                        app.binaries.append(releases / (".web-update-" + job))
+                    if "previous" in record and (releases / "kodokuru.prev").is_file():
+                        app.binaries.append(releases / "kodokuru.prev")
+            except (OSError, ValueError, Problem):
+                pass
         if releases.is_symlink() or any(p.is_symlink() for p in app.binaries):
             app.reason = f"Check the program links in {releases}."
         if not app.binary.exists() and app.source.is_file() and "move-data" not in app.hooks:

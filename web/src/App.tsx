@@ -650,6 +650,13 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
     { tab?: string; ws?: string } | undefined
   >(undefined);
   useEffect(() => {
+    if (location.hash === "#software-update") {
+      history.replaceState(null, "", location.pathname + location.search);
+      if (app.user?.role === "admin") {
+        setSettingsAt({ tab: "about" });
+        setSettings(true);
+      }
+    }
     // Other parts of the UI can open Settings on a tab (e.g. Export).
     const h = (e: Event) => {
       setSettingsAt((e as CustomEvent).detail);
@@ -1355,6 +1362,17 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
 }
 
 export function App() {
+  const [restarting, setRestarting] = useState<"wait" | "timeout" | null>(null);
+  useEffect(() => {
+    const restart = () => { live.stop(); setRestarting("wait"); };
+    const timeout = () => setRestarting("timeout");
+    window.addEventListener("kk-restarting", restart);
+    window.addEventListener("kk-restart-timeout", timeout);
+    return () => {
+      window.removeEventListener("kk-restarting", restart);
+      window.removeEventListener("kk-restart-timeout", timeout);
+    };
+  }, []);
   const [state, setState] = useState<AppState | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const load = useCallback(() => {
@@ -1381,6 +1399,19 @@ export function App() {
     load();
   }, [load]);
 
+  if (restarting)
+    return (
+      <main className="update-restart" role="status">
+        <div>
+          <Logo size={34} />
+          <h2>{restarting === "wait" ? "Restarting KodoKuru" : "Could not reconnect"}</h2>
+          <p>{restarting === "wait"
+            ? "This page will reconnect when the server is ready. Sign in again to resume work."
+            : "Check the server with ./kodokuru.sh in a separate terminal."}</p>
+          {restarting === "timeout" && <button className="btn" onClick={() => location.reload()}>Try again</button>}
+        </div>
+      </main>
+    );
   if (err)
     return <div className="empty-main">Cannot reach KodoKuru: {err}</div>;
   if (!state) return null;

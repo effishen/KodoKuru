@@ -626,6 +626,7 @@ export interface PromptProfile {
 }
 
 export interface AppState {
+  instance: string;
   version: string;
   setup_required: boolean;
   locked: boolean;

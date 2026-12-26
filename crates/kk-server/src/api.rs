@@ -62,12 +62,14 @@ pub async fn get_state(
     headers: HeaderMap,
     tls: Option<axum::Extension<crate::tls::TlsInfo>>,
 ) -> Json<Value> {
+    static INSTANCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let user = st
         .sessions
         .check(&headers)
         .and_then(|(_, uid)| st.rt.user(&uid));
     Json(json!({
         "version": VERSION,
+        "instance": INSTANCE.get_or_init(|| hex::encode(rand::random::<[u8; 16]>())),
         "setup_required": !st.rt.vault_exists(),
         "locked": st.rt.is_locked().await,
         "authenticated": user.is_some(),
