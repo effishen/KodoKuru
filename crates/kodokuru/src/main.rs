@@ -124,6 +124,10 @@ pub struct StartOpts {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Separate, local process for a confirmed update.
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    WebUpdateWorker { job: String },
     /// Start KodoKuru (in the background unless --foreground)
     Start(StartOpts),
     /// Send or receive monitoring data over a private, mutually authenticated link.
@@ -236,6 +240,10 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let loc = cli.loc.clone();
     match cli.cmd.unwrap_or(Cmd::Start(StartOpts::default())) {
+        #[cfg(target_os = "linux")]
+        Cmd::WebUpdateWorker { job } => {
+            kk_server::web_update::worker(&loc.home_root()?, &loc.cache_root(), &job)
+        }
         Cmd::Start(o) => daemon::start(&loc, o),
         Cmd::Restart(o) => daemon::restart(&loc, o),
         Cmd::Running => std::process::exit(if daemon::is_running(&loc)? { 0 } else { 1 }),

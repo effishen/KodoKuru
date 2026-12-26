@@ -9,6 +9,7 @@ import { confirmDialog } from "./Dialog";
 import { WorkspaceReferences } from "./References";
 import { GitHub } from "./GitHub";
 import { TerminalButton } from "./Terminal";
+import { SoftwareUpdate } from "./SoftwareUpdate";
 import { Check, Field, FieldGroup, InfoTip } from "./Field";
 import {
   Engines,
@@ -129,6 +130,7 @@ export function Settings({
                   : <p role="alert" className="error">Use HTTPS and run KodoKuru as a regular Linux user to open a terminal.</p>}
                 <p className="small muted">Enter your KodoKuru admin password each time. The shell closes after 15 minutes without input. Terminal input and output stay out of chat and diagnostics.</p>
               </div>
+              <p className="term-hint">To update KodoKuru, open <button className="link" onClick={() => setTab("about")}>About</button>. Restarting here closes this shell and can leave KodoKuru offline.</p>
               <p className="term-hint">To work inside a VM, open the workspace and select <b>VMs → Terminal</b>.</p>
             </section>
           )}
@@ -2722,6 +2724,7 @@ function About({ app }: { app: AppState }) {
         <summary>Inter font license</summary>
         <pre className="plain">{interLicense}</pre>
       </details>
+      {app.user?.role === "admin" && <SoftwareUpdate app={app} />}
       <h3>VM check</h3>
       {app.user?.role === "admin" ? (
         <VmCheck />

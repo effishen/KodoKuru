@@ -12,6 +12,7 @@ mod telemetry;
 #[cfg(target_os = "linux")]
 mod terminal;
 mod usage;
+pub mod web_update;
 
 mod api;
 pub mod auth;
@@ -67,6 +68,7 @@ pub fn router(state: AppState) -> Router {
         .merge(agents::routes())
         .merge(kurucho::routes())
         .merge(usage::routes())
+        .merge(web_update::routes())
         .route("/state", get(get_state))
         .route("/me/ui", get(get_ui_prefs).put(put_ui_prefs))
         .route("/setup", post(setup))

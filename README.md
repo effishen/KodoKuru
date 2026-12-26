@@ -44,7 +44,23 @@ The menu compares **Source version** with **Installed version**. The short ID be
 
 ### Update the application
 
-For a running source installation, open `./kodokuru.sh` and choose **3 → 3**. This updates the checkout, builds the app and restarts it. GitHub also publishes a [source prerelease](https://github.com/effishen/KodoKuru/releases) for each update to `main`. Its tag includes the commit ID. The launcher gets the source from Git. You do not need to download the archive.
+If you do not see **Software update** in **Settings → About**, update once from a Linux terminal on the server or an SSH session. In the KodoKuru checkout, run `./kodokuru.sh` and choose **3 → 3** for a running installation. This updates the checkout, builds the app and restarts it. **Do not restart KodoKuru from its own host terminal.** Closing the server can stop the command before it starts KodoKuru again.
+
+### Update in the browser
+
+Sign in as an admin over HTTPS. Open **Settings → About**.
+
+1. Select **Check for updates**. Compare the revision IDs and read the release notes. Two revisions can have the same version number. Opening About alone makes no GitHub request.
+2. Enter your KodoKuru admin password and select **Build update**. KodoKuru applies the selected revision to the checkout and builds a separate executable. The current app stays online. You can close the tab and return to About later.
+3. Review active work. Select **Restart and apply** and confirm when you are ready. Terminals close and VMs stop. The page reconnects when the server is ready. Sign in again to unlock the server and resume work.
+
+**Discard build** removes the prepared executable. It leaves the running app and the updated checkout in place. If the new server fails its startup check, the updater tries to restore the previous executable and its version files. It does not roll back workspace data, settings or Git. If the server stays offline, open the launcher in a separate terminal and check the status.
+
+Web updates use a source installation on Linux. Keep the official clone on a clean `main` branch that tracks `origin/main`. The app can run manually or as the Kido user service. The service needs a working systemd user manager. Use the launcher for missing system packages, a moved checkout or a service that needs repair.
+
+The launcher records the checkout and build in `<KodoKuru home>/releases/web-update.json`. The updater keeps progress and recovery information in that file. It prepares temporary files in the same folder and saves the previous executable as `kodokuru.prev`. GitHub also publishes a [source prerelease](https://github.com/effishen/KodoKuru/releases) for each update to `main`. You do not need to download the archive.
+
+### Update with the launcher
 
 The menu shows only available actions. The numbers stay the same. Choose **3** for updates.
 
