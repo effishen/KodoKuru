@@ -369,6 +369,7 @@ impl Runtime {
     pub async fn set_engines(self: &Arc<Self>, text: &str) -> Result<()> {
         let f = self.home.save_engines_raw(text)?;
         *self.engines.write().await = f;
+        self.publish(None, Live::EnginesChanged);
         let me = self.clone();
         tokio::spawn(async move { me.check_health().await });
         Ok(())
@@ -403,6 +404,7 @@ impl Runtime {
         }
         let f = self.home.upsert_engine(&fields, make_default)?;
         *self.engines.write().await = f;
+        self.publish(None, Live::EnginesChanged);
         let me = self.clone();
         tokio::spawn(async move { me.check_health().await });
         Ok(())
@@ -412,6 +414,7 @@ impl Runtime {
     pub async fn remove_engine(self: &Arc<Self>, id: &str) -> Result<()> {
         let f = self.home.remove_engine(id)?;
         *self.engines.write().await = f;
+        self.publish(None, Live::EnginesChanged);
         let name = format!("engine-{id}");
         let _ = self.with_vault(|v| v.remove(&name).map(|_| ())).await;
         let me = self.clone();
@@ -456,6 +459,13 @@ impl Runtime {
         override_id: Option<&str>,
     ) -> Result<EngineConfig> {
         let engines = self.engines.read().await;
+        // Older workspaces can retain a default that Permissions now excludes.
+        // Never redirect an explicit agent or tool override to another provider.
+        if override_id.unwrap_or_default().is_empty() {
+            if let Some(only) = settings.only_allowed_chat(&engines) {
+                return Ok(only.clone());
+            }
+        }
         let candidates = [
             override_id.unwrap_or_default().to_string(),
             settings.default_engine.clone(),
@@ -479,7 +489,10 @@ impl Runtime {
                         if settings.confined && !e.shared {
                             bail!("engine {:?} isn't shared with members; an admin can share it in Settings → Engines", e.id);
                         }
-                        bail!("engine {:?} is not allowed in this workspace", e.id);
+                        bail!(
+                            "engine {:?} is not allowed in this workspace. Choose an allowed engine in Workspace settings → Engines.",
+                            e.id
+                        );
                     }
                     Ok(e.clone())
                 }
@@ -492,7 +505,7 @@ impl Runtime {
             .iter()
             .find(|e| e.kind == EngineKind::Chat && settings.engine_allowed(e))
             .cloned()
-            .context("no chat engine configured — add one in Settings → Engines")
+            .context("No chat engine is available. Check Workspace settings → Permissions and Settings → Engines.")
     }
 
     /// Inference slot for an engine (limits concurrent requests).

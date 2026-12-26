@@ -1859,9 +1859,14 @@ pub async fn create_workspace(State(st): State<AppState>, a: Authed, Json(r): Js
         return Err(err(StatusCode::FORBIDDEN, "Only admins can use workspace groups."));
     }
     if let Some(e) = r.engine.as_deref().filter(|e| !e.is_empty()) {
-        let cfg =
-            anyhow::Context::with_context(st.rt.engine(e).await, || format!("unknown engine {e}"))?;
-        check_engine_for(&a, &cfg)?;
+        let (template, _) = st
+            .rt
+            .home
+            .templates()?
+            .into_iter()
+            .find(|(t, _)| t.id == r.template)
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Unknown template."))?;
+        check_chat_choice(&a, &template.settings, &st.rt.engines().await, e)?;
     }
     let w = st
         .rt
@@ -1876,13 +1881,25 @@ pub async fn create_workspace(State(st): State<AppState>, a: Authed, Json(r): Js
     Ok(Json(json!({"id": w.id()})))
 }
 
-/// Members may only pick engines shared with them.
-fn check_engine_for(a: &Authed, e: &EngineConfig) -> Result<(), ApiError> {
-    if !a.user.is_admin() && !e.shared {
+/// Check the caller and the workspace owner, including an admin editing
+/// a member's workspace. A tool engine is never a valid chat selection.
+fn check_chat_choice(
+    a: &Authed,
+    s: &WorkspaceSettings,
+    engines: &EnginesFile,
+    id: &str,
+) -> R<()> {
+    let e = engines
+        .get(id)
+        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Choose a configured chat engine."))?;
+    if (!a.user.is_admin() && !e.shared) || !s.engine_allowed(e) {
         return Err(err(
             StatusCode::FORBIDDEN,
-            format!("engine {} isn't shared with members", e.id),
+            "Choose an allowed engine in Workspace settings → Engines.",
         ));
+    }
+    if e.kind != EngineKind::Chat {
+        return Err(err(StatusCode::BAD_REQUEST, "Choose a chat engine."));
     }
     Ok(())
 }
@@ -1917,16 +1934,10 @@ pub async fn get_workspace(State(st): State<AppState>, a: Authed, Path(id): Path
     })))
 }
 
-pub async fn put_settings(
-    State(st): State<AppState>,
-    a: Authed,
-    Path(id): Path<String>,
-    Json(s): Json<WorkspaceSettings>,
-) -> R {
-    let w = ws(&st, &a, &id).await?;
+async fn check_thinking(st: &AppState, w: &Workspace, s: &WorkspaceSettings) -> R<()> {
     if let Some(t) = s.thinking.as_deref().filter(|t| !t.is_empty()) {
         if !kk_core::THINKING_LEVELS.contains(&t) && s.thinking != w.settings().thinking {
-            let engine = st.rt.chat_engine(&s, None).await?;
+            let engine = st.rt.chat_engine(s, None).await?;
             if !engine
                 .supported_efforts
                 .as_ref()
@@ -1939,6 +1950,67 @@ pub async fn put_settings(
             }
         }
     }
+    Ok(())
+}
+
+/// A quick change in chat can only touch the three composer controls.
+/// Read the latest permissions under the same lock as the full editor.
+pub async fn patch_settings(
+    State(st): State<AppState>,
+    a: Authed,
+    Path(id): Path<String>,
+    Json(fields): Json<serde_json::Map<String, Value>>,
+) -> R {
+    let _guard = st.rt.skill_guard.lock().await;
+    let w = ws(&st, &a, &id).await?;
+    let mut s = w.settings();
+    let invalid = || err(StatusCode::BAD_REQUEST, "Invalid chat setting.");
+    if fields.is_empty() {
+        return Err(invalid());
+    }
+    for (key, value) in fields {
+        match key.as_str() {
+            "default_engine" if !w.is_standing() => {
+                let id = value.as_str().ok_or_else(invalid)?;
+                check_chat_choice(&a, &s, &st.rt.engines().await, id)?;
+                s.default_engine = id.to_owned();
+            }
+            "thinking" => s.thinking = serde_json::from_value(value).map_err(|_| invalid())?,
+            "approval_mode" => {
+                s.approval_mode = serde_json::from_value(value).map_err(|_| invalid())?;
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    check_thinking(&st, &w, &s).await?;
+    w.update_manifest(|m| {
+        m.settings.default_engine = s.default_engine;
+        m.settings.thinking = s.thinking;
+        m.settings.approval_mode = s.approval_mode;
+    })?;
+    st.rt.publish(Some(w.id()), kk_agent::Live::SettingsChanged);
+    Ok(Json(json!({"settings": w.settings()})))
+}
+
+pub async fn put_settings(
+    State(st): State<AppState>,
+    a: Authed,
+    Path(id): Path<String>,
+    Json(mut s): Json<WorkspaceSettings>,
+) -> R {
+    let _guard = st.rt.skill_guard.lock().await;
+    let w = ws(&st, &a, &id).await?;
+    s.confined = w.owned_by_member();
+    if w.is_standing() && (!s.vm_only || s.default_engine != w.settings().default_engine) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Change the model in Agent settings. Agents run commands only in VMs.",
+        ));
+    }
+    if w.is_standing() {
+        s.allowed_engines = vec![s.default_engine.clone()];
+    }
+    let engines = st.rt.engines().await;
     for e in [
         Some(&s.default_engine),
         s.helper_engine.as_ref(),
@@ -1950,18 +2022,9 @@ pub async fn put_settings(
         if e.is_empty() {
             continue;
         }
-        if let Some(cfg) = st.rt.engine(e).await {
-            check_engine_for(&a, &cfg)?;
-        }
+        check_chat_choice(&a, &s, &engines, e)?;
     }
-    if w.is_standing() && (!s.vm_only || s.default_engine != w.settings().default_engine) {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Change the model in Agent settings. Agents run commands only in VMs.",
-        ));
-    }
-    let _guard = st.rt.skill_guard.lock().await;
-    let mut s = s;
+    check_thinking(&st, &w, &s).await?;
     if !a.user.is_admin() || w.owned_by_member() || w.monitors() {
         if s.skill_publishing == SkillPublishing::Auto {
             return Err(err(
@@ -1975,6 +2038,7 @@ pub async fn put_settings(
         m.set_skill_publishing(s.skill_publishing, &st.rt.home.machine.machine_id);
         m.settings = s;
     })?;
+    st.rt.publish(Some(w.id()), kk_agent::Live::SettingsChanged);
     Ok(Json(json!({"settings": w.settings()})))
 }
 

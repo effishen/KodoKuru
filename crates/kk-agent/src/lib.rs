@@ -64,6 +64,10 @@ pub enum Live {
         locked: bool,
     },
     WorkspacesChanged,
+    /// Invalidate cached settings for this workspace only.
+    SettingsChanged,
+    /// No engine names or credentials. Each caller reloads their own catalog.
+    EnginesChanged,
     /// No names or contents, just a request to refresh the shared library.
     SkillsChanged,
     /// VM check progress (`line`) or its outcome (`result`).

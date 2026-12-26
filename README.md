@@ -151,6 +151,10 @@ Each workspace has its own engines. You select them when you make the workspace,
 - **Helper engine:** the engine that does the work that the agent gives to helpers. If Claude is the agent engine and your local model is the helper engine, Claude directs the work and your hardware does the helper work. This does not use your Claude quota.
 - **Reviewer engine:** the engine that checks the finished work.
 
+Under **Workspace settings → Permissions**, select the engines the workspace can use. Leave the list empty to allow all engines available to the owner. A member can use only shared engines.
+
+The chat menu and the agent, helper and reviewer lists show only allowed chat engines. If you allow only one chat engine, KodoKuru uses it for the main agent. If you remove the current engine and several choices remain, select a replacement under **Engines**. If a helper or reviewer loses access to its engine, the settings show which roles will use the main engine when you save.
+
 A sandbox limits Claude Code to its workspace, and Claude Code has no shell of its own. Its commands go through KodoKuru into the VMs of the workspace. All data that Claude Code reads goes to Anthropic. Thus, use local engines for data that must stay on your hardware. [DESIGN.md](docs/DESIGN.md#claude-code-engine) gives the details.
 
 All engine options (timeouts, context and output limits, reasoning settings, voice engines and image engines) are in **Advanced: edit engines.toml** on the same page. When you use the form, the comments in that file stay.

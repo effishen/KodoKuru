@@ -11,10 +11,10 @@ import { GitHub } from "./GitHub";
 import { Check, Field, FieldGroup, InfoTip } from "./Field";
 import {
   Engines,
-  engineList,
-  defaultChat,
+  workspaceEngines,
+  type EngineEntry,
   typeLabel,
-  type EnginesInfo,
+  useEngineCatalog,
 } from "./Engines";
 import type {
   AppState,
@@ -1878,12 +1878,9 @@ function EnginesAllowed({
   const [open, setOpen] = useState(false);
   const hint = (
     <>
-      The agent does not choose its own engine: you choose it (in this settings
-      tab or in the chat box). But the agent can choose an engine in two places:
-      for a helper that it gives a task to, and for a voice or image tool. This
-      list limits these choices. If you select engines, the agent engine, helper
-      engine and reviewer engine must be in the list too. None selected: all
-      engines.
+      This list applies to the main agent, helpers, reviewer, and voice and
+      image tools. The chat menu shows only allowed chat engines. Leave all
+      boxes clear to allow all engines available to the workspace owner.
     </>
   );
   const kindLabel = (k: string) =>
@@ -1891,7 +1888,7 @@ function EnginesAllowed({
   return (
     <div className="field-group">
       <span className="field-label">
-        Engines that the agent can use
+        Engines this workspace can use
         <InfoTip hint={hint} open={open} onToggle={() => setOpen(!open)} />
       </span>
       <div className="checks-inline">
@@ -1916,8 +1913,16 @@ function EnginesAllowed({
       <span className="muted small block">
         {value.length
           ? `${value.length} selected.`
-          : "None selected: all engines."}
+          : "All available engines are allowed."}
       </span>
+      {value.some((id) => !engines.some((e) => e.id === id)) && (
+        <span className="muted small block">
+          Some selected engines are unavailable.{" "}
+          <button type="button" className="btn small" onClick={() => onChange([])}>
+            Clear selection and allow all available engines
+          </button>
+        </span>
+      )}
     </div>
   );
 }
@@ -1942,7 +1947,7 @@ function WorkspaceSettingsView({
   const [users, setUsers] = useState<User[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<PromptProfile[]>([]);
-  const [engines, setEngines] = useState<EnginesInfo | null>(null);
+  const { info: engines, error: catalogError } = useEngineCatalog();
   const [vms, setVms] = useState<string[]>([]);
   const [skills, setSkills] = useState<string[]>([]);
   useEffect(() => {
@@ -1964,20 +1969,38 @@ function WorkspaceSettingsView({
     api
       .get<{ profiles: PromptProfile[] }>("/prompts")
       .then((r) => setProfiles(r.profiles));
-    api.get<EnginesInfo>("/engines").then(setEngines);
   }, [wsId, isAdmin]);
   if (!s) return null;
-  const chatEngines = engineList(engines).filter(
-    (e) => (e.kind ?? "chat") === "chat",
-  );
-  const levelsFor = (id: string) =>
-    effortLevels(
-      chatEngines.find(
-        (e) => e.id === (id || defaultChat(engines) || chatEngines[0]?.id),
-      ),
-    );
-  const levels = levelsFor(s.default_engine);
-  const dirty = JSON.stringify(s) !== saved;
+  const { visible, chat, inherited, only, current } = workspaceEngines(engines, s, confined);
+  const levelsFor = (id: string) => {
+    const engine = id ? chat.find((e) => e.id === id) : inherited;
+    return engine ? effortLevels(engine) : [];
+  };
+  const levels = current ? effortLevels(current) : [];
+  // Keep the user's draft intact while they toggle boxes. Apply corrections
+  // only on Save, so reselecting an engine restores its original settings.
+  const next = { ...s };
+  if (only && only.id !== s.default_engine) {
+    next.default_engine = only.id;
+    if (s.thinking && !levels.includes(s.thinking)) next.thinking = null;
+  }
+  const resets: string[] = [];
+  if (engines && chat.length) {
+    for (const key of ["helper_engine", "reviewer_engine"] as const) {
+      if (s[key] && !chat.some((e) => e.id === s[key])) {
+        next[key] = null;
+        resets.push(key === "helper_engine" ? "Helper" : "Reviewer");
+      }
+    }
+  }
+  const problem = !engines
+    ? catalogError ?? ""
+    : s.allowed_engines.length && !chat.length
+      ? "Allow a chat engine on the Permissions tab."
+      : s.default_engine && !current
+        ? "Choose an allowed agent engine on the Engines tab."
+        : "";
+  const dirty = JSON.stringify(next) !== saved;
   const set = (k: keyof WorkspaceSettings, v: any) => (
     setS({ ...s, [k]: v }),
     setMsg(null)
@@ -1996,8 +2019,13 @@ function WorkspaceSettingsView({
     </Field>
   );
   const save = () =>
-    api.put(`/workspaces/${wsId}/settings`, s).then(
-      () => (setSaved(JSON.stringify(s)), setMsg("Saved.")),
+    api.put(`/workspaces/${wsId}/settings`, next).then(
+      () => {
+        setSaved(JSON.stringify(next));
+        setS((draft) => (draft === s ? next : draft));
+        setMsg("Saved.");
+        onChanged?.();
+      },
       (e) => setMsg(e.message),
     );
 
@@ -2102,8 +2130,8 @@ function WorkspaceSettingsView({
               <EngineSelect
                 label="Agent engine"
                 hint="The model that the agent of this workspace uses. You can also change it in the chat box."
-                info={engines}
-                value={s.default_engine}
+                chat={chat}
+                value={next.default_engine}
                 onChange={(v) => {
                   setS({
                     ...s,
@@ -2115,7 +2143,7 @@ function WorkspaceSettingsView({
                   });
                   setMsg(null);
                 }}
-                emptyLabel={`Default engine (${defaultChat(engines) || "none"})`}
+                emptyLabel={only ? undefined : `Automatic (${inherited?.id ?? "none"})`}
               />
               <Field
                 label="Thinking level"
@@ -2145,8 +2173,8 @@ function WorkspaceSettingsView({
               <EngineSelect
                 label="Helper engine"
                 hint="The engine of the helpers: short-lived agents that do one task for the agent (checks, exploration, parallel work). With Claude as the agent engine, select a local engine here. Then Claude directs the work, and your hardware does the helper work without your Claude quota."
-                info={engines}
-                value={s.helper_engine ?? ""}
+                chat={chat}
+                value={next.helper_engine ?? ""}
                 onChange={(v) => set("helper_engine", v || null)}
                 emptyLabel="The same as the agent"
               />
@@ -2234,8 +2262,8 @@ function WorkspaceSettingsView({
                   <EngineSelect
                     label="Reviewer engine"
                     hint="The engine that checks the finished work. A different model finds different mistakes."
-                    info={engines}
-                    value={s.reviewer_engine ?? ""}
+                    chat={chat}
+                    value={next.reviewer_engine ?? ""}
                     onChange={(v) => set("reviewer_engine", v || null)}
                     emptyLabel="The same as the agent"
                   />
@@ -2352,9 +2380,9 @@ function WorkspaceSettingsView({
                 "Use paid engines",
                 "Ask me: you approve each use of an engine that costs money (an engine with the cost set to paid).",
               )}
-              {engineList(engines).length > 0 && (
+              {engines && (visible.length > 0 || s.allowed_engines.length > 0) && (
                 <EnginesAllowed
-                  engines={engineList(engines).map((e) => ({
+                  engines={visible.map((e) => ({
                     id: e.id,
                     kind: e.kind ?? "chat",
                   }))}
@@ -2509,8 +2537,17 @@ function WorkspaceSettingsView({
             </>
           )}
 
+          {problem && <div className="error small" role="alert">{problem}</div>}
+          {only && only.id !== s.default_engine && (
+            <div className="muted small">The agent will use {only.id}, the only allowed chat engine.</div>
+          )}
+          {resets.length > 0 && (
+            <div className="muted small">
+              {resets.join(" and ")} will use the agent engine when you save.
+            </div>
+          )}
           <div className="row-actions ws-save">
-            <button className="btn primary" disabled={!dirty} onClick={save}>
+            <button className="btn primary" disabled={!dirty || !!problem || !engines} onClick={save}>
               Save
             </button>
             {dirty && <span className="muted small">Not saved yet.</span>}
@@ -2848,36 +2885,46 @@ function SkillHistory({
   );
 }
 
-/** Choose one of the configured chat engines. */
+/** Render only the chat engines that this workspace can use. */
 export function EngineSelect({
   label,
-  info,
+  chat,
   value,
   onChange,
   emptyLabel,
   hint,
 }: {
   label: string;
-  info: EnginesInfo | null;
+  chat: EngineEntry[];
   value: string;
   onChange: (v: string) => void;
-  emptyLabel: string;
+  emptyLabel?: string;
   /** What the choice does (under the control, and as a tooltip). */
   hint?: string;
 }) {
-  const chat = engineList(info).filter((e) => (e.kind ?? "chat") === "chat");
-  const known = !value || chat.some((e) => e.id === value);
+  const stale = !!value && !chat.some((e) => e.id === value);
+  const placeholder = ":choose"; // Engine IDs cannot contain a colon.
   return (
     <Field label={label} hint={hint}>
-      <select value={value} onChange={(e) => onChange(e.target.value)}>
-        <option value="">{emptyLabel}</option>
+      <select
+        disabled={!chat.length}
+        value={!chat.length ? "" : stale ? placeholder : value}
+        onChange={(e) => onChange(e.target.value)}
+      >
+        {!chat.length ? (
+          <option value="">No allowed chat engine</option>
+        ) : (
+          <>
+            {stale && <option disabled value={placeholder}>Choose an allowed engine</option>}
+            {emptyLabel && <option value="">{emptyLabel}</option>}
+          </>
+        )}
         {chat.map((e) => (
           <option key={e.id} value={e.id}>
             {e.id} ({typeLabel(e)}
             {e.model ? `, ${e.model}` : ""})
           </option>
         ))}
-        {!known && <option value={value}>{value} (not configured)</option>}
       </select>
     </Field>
   );
