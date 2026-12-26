@@ -87,6 +87,8 @@ pub struct Runtime {
     pub agent_guard: tokio::sync::Mutex<()>,
     /// Serialise the final version check and library write across all workspaces.
     pub skill_guard: tokio::sync::Mutex<()>,
+    pub(crate) skill_rules: std::sync::RwLock<SkillRules>,
+    pub reference_guard: tokio::sync::Mutex<()>,
     pub client: Client,
     engines: RwLock<EnginesFile>,
     vault: RwLock<Option<UnlockedVault>>,
@@ -127,6 +129,8 @@ impl Runtime {
             Vec::new()
         };
         Ok(Arc::new(Runtime {
+            skill_rules: std::sync::RwLock::new(home.settings.skill_rules.clone()),
+            reference_guard: Default::default(),
             home,
             monitor_read: Default::default(),
             agent_guard: Default::default(),
@@ -690,21 +694,39 @@ impl Runtime {
         Ok(())
     }
 
+    /// Apply account/owner changes before announcing them. A demoted
+    /// reader cannot retain a group or regain one through a later promotion.
+    pub async fn refresh_access_held(&self) -> Result<()> {
+        for w in self.workspaces().await {
+            if !w.admin_owned() && w.manifest().reference_scope != ReferenceScope::Selected {
+                w.update_manifest(|m| {
+                    m.reference_scope = ReferenceScope::Selected;
+                    m.reference_exclusions.clear();
+                    m.references.clear();
+                })?;
+            }
+            w.refresh_refs_held().await;
+        }
+        Ok(())
+    }
+
     /// Delete a workspace for good: its agent stops, its VMs and their
     /// disks are deleted, then its folder. Other workspaces stop reading it.
     pub async fn delete_workspace(&self, id: &str) -> Result<()> {
         let w = self.workspace(id).await.context("no such workspace")?;
         w.erase().await?;
+        let _guard = self.reference_guard.lock().await;
         self.workspaces.write().await.remove(id);
         for other in self.workspaces().await {
-            if other
-                .manifest()
-                .references
-                .iter()
-                .any(|r| r.workspace == id)
+            let m = other.manifest();
+            if m.references.iter().any(|r| r.workspace == id)
+                || m.reference_exclusions.iter().any(|ex| ex == id)
             {
-                other.update_manifest(|m| m.references.retain(|r| r.workspace != id))?;
-                other.refresh_refs().await;
+                other.update_manifest(|m| {
+                    m.references.retain(|r| r.workspace != id);
+                    m.reference_exclusions.retain(|ex| ex != id);
+                })?;
+                other.refresh_refs_held().await;
             }
         }
         let root = w.root().to_path_buf();
@@ -753,6 +775,14 @@ impl Runtime {
             .write()
             .await
             .insert(w.id().to_string(), w.clone());
+        {
+            let _guard = self.reference_guard.lock().await;
+            for reader in self.workspaces().await {
+                if reader.manifest().reference_scope != ReferenceScope::Selected {
+                    reader.refresh_refs_held().await;
+                }
+            }
+        }
         self.publish(None, Live::WorkspacesChanged);
         Ok(w)
     }

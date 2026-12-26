@@ -3,7 +3,7 @@
 
 use anyhow::Result;
 use kk_core::skill::description_overlap;
-use kk_core::Skill;
+use kk_core::{Skill, SkillActivation, SkillRules};
 use kk_home::Source;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -97,7 +97,8 @@ pub async fn library_report(rt: &Runtime) -> Result<Vec<SkillReport>> {
 
 /// Workspace view: the skills in one workspace with their use there.
 pub fn workspace_report(rt: &Runtime, w: &crate::Workspace) -> Result<Vec<SkillReport>> {
-    let skills = w.skills()?;
+    // Keep disabled or shadowed local copies manageable in the UI.
+    let skills = w.dir().skills()?;
     let library = rt.home.skills()?;
     let evals = rt.home.evals()?;
     let usage = w.store().skill_usage()?;
@@ -116,6 +117,11 @@ pub fn workspace_report(rt: &Runtime, w: &crate::Workspace) -> Result<Vec<SkillR
                 .filter(|(e, _)| e.skill.as_deref() == Some(s.name.as_str()))
                 .count() as u32;
             let mut f = flags(s, n, ev, &all);
+            match rt.activation(&s.name) {
+                SkillActivation::Disabled => f.push("disabled globally".into()),
+                SkillActivation::Always => f.push("always uses library instructions".into()),
+                SkillActivation::OnDemand => {}
+            }
             match lib {
                 None => f.push("only in this workspace".into()),
                 Some((l, _)) if l != s => f.push("differs from library".into()),
@@ -143,9 +149,117 @@ pub fn revision(s: &Skill) -> String {
     format!("{:x}", Sha256::digest(s.to_markdown()))
 }
 
+/// Snapshot used by the admin review. The target and the local copies
+/// must still be the same when the admin responds.
+#[derive(PartialEq)]
+pub struct SharedChange {
+    pub skill: Skill,
+    pub new_name: Option<String>,
+    pub copies: Vec<(String, String)>,
+    pub history: usize,
+    pub activation: SkillActivation,
+}
+
+impl Runtime {
+    pub async fn review_shared_change(&self, name: &str, new: Option<&str>) -> Result<SharedChange> {
+        use anyhow::ensure;
+        ensure!(kk_core::valid_ident(name) && !name.contains('.'), "Invalid skill name.");
+        let (skill, source) = self.home.skills()?.into_iter()
+            .find(|(s, _)| s.name == name)
+            .ok_or_else(|| anyhow::anyhow!("No shared skill with that name."))?;
+        ensure!(source == Source::Library, "Only custom shared skills can be changed this way. Manage built-ins in Settings.");
+        let root = self.home.skills_dir();
+        let folder = root.join(name);
+        ensure!(!root.is_symlink() && !folder.is_symlink()
+            && !folder.join("SKILL.md").is_symlink() && !folder.join("history").is_symlink(),
+            "Check the shared skill folder for links.");
+        if let Some(next) = new {
+            ensure!(kk_core::valid_ident(next) && next.bytes().all(|b|
+                b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'),
+                "Use lowercase letters, digits, hyphens or underscores.");
+            ensure!(self.home.skill(next)?.is_none() && !root.join(next).is_symlink()
+                && !root.join(next).try_exists()? && !self.rules().modes.contains_key(next),
+                "That name is already in use. Choose another name.");
+        } else {
+            for item in std::fs::read_dir(&folder)? {
+                let item = item?;
+                ensure!((item.file_name() == "SKILL.md" && item.file_type()?.is_file())
+                    || (item.file_name() == "history" && item.file_type()?.is_dir()),
+                    "This skill has additional files. Review them before deleting it in Settings.");
+            }
+        }
+        let mut copies = Vec::new();
+        for w in self.workspaces().await {
+            if w.skills_dir().join(name).join("SKILL.md").is_file() {
+                copies.push((w.id().to_owned(), w.name()));
+            }
+        }
+        copies.sort();
+        Ok(SharedChange {
+            skill,
+            new_name: new.map(str::to_owned),
+            copies,
+            history: kk_home::skill_history(&root, name).len(),
+            activation: self.activation(name),
+        })
+    }
+
+    /// Caller holds skill_guard. Move activation with a rename. On deletion
+    /// clear the rule so a future skill cannot inherit automatic activation.
+    pub fn change_library_entry(&self, skill: &Skill, new: Option<&str>) -> Result<()> {
+        use anyhow::ensure;
+        let name = &skill.name;
+        ensure!(self.home.skill(name)?.as_ref() == Some(skill), "The skill changed. Review it again.");
+        let before = self.rules();
+        let mut next = before.clone();
+        if let Some(mode) = next.modes.remove(name) {
+            if let Some(dest) = new {
+                next.modes.insert(dest.to_owned(), mode);
+            }
+        }
+        if next != before {
+            self.home.save_skill_rules(&before, &next)?;
+        }
+        let changed = if let Some(dest) = new {
+            self.home.rename_skill(skill, dest)
+        } else {
+            self.home.delete_skill(name).and_then(|deleted| {
+                ensure!(deleted, "The shared skill is no longer available.");
+                Ok(())
+            })
+        };
+        if let Err(e) = changed {
+            if next != before {
+                self.home.save_skill_rules(&next, &before)?;
+            }
+            return Err(e);
+        }
+        *self.skill_rules.write().unwrap() = next;
+        self.publish(None, crate::Live::SkillsChanged);
+        Ok(())
+    }
+}
+
 // A shared skill is visible to every account and may reach another engine.
 // Apply the same check to proposals, promotions, edits and eval winners.
 impl Runtime {
+    pub fn activation(&self, name: &str) -> SkillActivation {
+        self.skill_rules.read().unwrap().activation(name)
+    }
+
+    pub fn rules(&self) -> SkillRules {
+        self.skill_rules.read().unwrap().clone()
+    }
+
+    /// Caller holds skill_guard. Compare the form, memory and portable settings.
+    pub fn save_rules(&self, expected: &SkillRules, next: SkillRules) -> Result<()> {
+        anyhow::ensure!(&self.rules() == expected, "Skill settings changed. Open Settings again.");
+        self.home.save_skill_rules(expected, &next)?;
+        *self.skill_rules.write().unwrap() = next;
+        self.publish(None, crate::Live::SkillsChanged);
+        Ok(())
+    }
+
     pub async fn check_library_skill(&self, s: &Skill) -> Result<()> {
         use anyhow::ensure;
         s.validate()?;
@@ -232,6 +346,14 @@ impl Runtime {
                 Some(&disk) == expected,
                 "Check the existing skill file before replacing it."
             );
+        }
+        if self.activation(&next.name) == SkillActivation::Always {
+            let rules = self.rules();
+            let other: usize = self.home.skills()?.iter()
+                .filter(|(s, _)| s.name != next.name && rules.activation(&s.name) == SkillActivation::Always)
+                .map(|(s, _)| s.to_markdown().len()).sum();
+            anyhow::ensure!(rules.instructions.len() + other + next.to_markdown().len() <= 65536,
+                "Shorten the always-active skills or switch some to Load when relevant.");
         }
         self.home.save_skill(next)?;
         self.publish(None, crate::Live::SkillsChanged);

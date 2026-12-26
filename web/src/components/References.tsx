@@ -3,7 +3,7 @@ import { useState } from "react";
 import { api } from "../api";
 import { confirmDialog } from "./Dialog";
 import { Trash } from "./Icons";
-import type { WorkspaceSummary } from "../types";
+import type { ReferenceScope, WorkspaceSummary } from "../types";
 
 export interface RefDraft {
   workspace: string;
@@ -26,27 +26,73 @@ export function refName(title: string, taken: string[]): string {
   return n;
 }
 
-/** Edit a list of references: tick the workspaces to read (any number),
- *  and give each a role. `self` is the workspace that reads (none while
- *  it is created). */
+export interface RefSelection {
+  reference_scope: ReferenceScope;
+  reference_exclusions: string[];
+  references: RefDraft[];
+}
+
+export function selection(w?: WorkspaceSummary): RefSelection {
+  return {
+    reference_scope: w?.reference_scope ?? "selected",
+    reference_exclusions: w?.reference_exclusions ?? [],
+    references: (w?.references ?? []).map(({ workspace, name, role }) => ({ workspace, name, role })),
+  };
+}
+
+function eligible(w: WorkspaceSummary, self: string | undefined, scope: ReferenceScope) {
+  return !w.standing && w.id !== self && (scope !== "admins" || w.admin_owned === true);
+}
+
+function addReference(list: RefDraft[], w: WorkspaceSummary): RefDraft[] {
+  return [...list, { workspace: w.id, name: refName(w.name, list.map((r) => r.name)), role: "" }];
+}
+
+// The server evaluates the rule again. This preview keeps names and roles when
+// switching between a group and a hand-picked list.
+export function previewRefs(
+  draft: RefSelection, workspaces: WorkspaceSummary[], self?: string,
+): RefDraft[] {
+  const scope = draft.reference_scope;
+  if (scope === "selected") return draft.references;
+  const matches = workspaces.filter(
+    (w) => eligible(w, self, scope) && !draft.reference_exclusions.includes(w.id),
+  );
+  let list = draft.references.filter((r) => matches.some((w) => w.id === r.workspace));
+  for (const w of matches) {
+    if (!list.some((r) => r.workspace === w.id)) list = addReference(list, w);
+  }
+  return list;
+}
+
+function withoutReference(draft: RefSelection, id: string): RefSelection {
+  const excluded = draft.reference_scope === "selected"
+    ? []
+    : [...new Set([...draft.reference_exclusions, id])];
+  return {
+    ...draft,
+    reference_exclusions: excluded,
+    references: draft.references.filter((r) => r.workspace !== id),
+  };
+}
+
 export function ReferencesEditor({
-  self,
-  owner,
-  workspaces,
-  value,
-  onChange,
+  self, owner, workspaces, selection: draft, onChange, groups,
 }: {
   self?: string;
-  /** The owner of the reading workspace: other owners are named. */
   owner?: string;
   workspaces: WorkspaceSummary[];
-  value: RefDraft[];
-  onChange: (v: RefDraft[]) => void;
+  selection: RefSelection;
+  onChange: (v: RefSelection) => void;
+  groups: boolean;
 }) {
+  const value = previewRefs(draft, workspaces, self);
+  const scope = draft.reference_scope;
+  const setRefs = (references: RefDraft[]) => onChange({ ...draft, references });
   const selfOwner = owner ?? workspaces.find((w) => w.id === self)?.owner ?? "";
   // The selected workspaces first, then the others in the sidebar order.
   const others = workspaces
-    .filter((w) => w.id !== self)
+    .filter((w) => eligible(w, self, scope))
     .map((w, i) => ({ w, i, on: value.some((r) => r.workspace === w.id) }))
     .sort((a, b) => Number(b.on) - Number(a.on) || a.i - b.i)
     .map((x) => x.w);
@@ -54,25 +100,46 @@ export function ReferencesEditor({
   const unknown = value.filter(
     (r) => !others.some((w) => w.id === r.workspace),
   );
-  if (!others.length && !unknown.length)
-    return <p className="muted small">There are no other workspaces.</p>;
-  const toggle = (w: WorkspaceSummary, on: boolean) =>
-    onChange(
-      on
-        ? [
-            ...value,
-            {
-              workspace: w.id,
-              name: refName(
-                w.name,
-                value.map((r) => r.name),
-              ),
-              role: "",
-            },
-          ]
-        : value.filter((r) => r.workspace !== w.id),
-    );
+  const toggle = (w: WorkspaceSummary, on: boolean) => {
+    if (!on) {
+      onChange(withoutReference({ ...draft, references: value }, w.id));
+    } else {
+      onChange({
+        ...draft,
+        reference_exclusions: draft.reference_exclusions.filter((id) => id !== w.id),
+        references: addReference(value, w),
+      });
+    }
+  };
+  const choose = (next: ReferenceScope) => {
+    const proposed = { reference_scope: next, reference_exclusions: [], references: value };
+    onChange({ ...proposed, references: previewRefs(proposed, workspaces, self) });
+  };
   return (
+    <>
+    {groups && (
+      <div className="ref-scope">
+        <label>
+          Workspace access
+          <select value={scope} onChange={(e) => choose(e.target.value as ReferenceScope)}>
+            <option value="selected">Selected Workspaces</option>
+            <option value="admins">All Admin Workspaces</option>
+            <option value="all">All Workspaces</option>
+          </select>
+        </label>
+        {scope !== "selected" && (
+          <p className="muted small">
+            {scope === "admins"
+              ? "Includes current and future workspaces owned by admins."
+              : "Includes current and future workspaces, including those owned by members."}
+            {" "}Agents stay separate. Uncheck a workspace to exclude it.
+          </p>
+        )}
+      </div>
+    )}
+    {!others.length && !unknown.length && (
+      <p className="muted small">No other matching workspaces yet.</p>
+    )}
     <ul className="refs-list">
       {others.map((w) => {
         const i = value.findIndex((r) => r.workspace === w.id);
@@ -98,7 +165,7 @@ export function ReferencesEditor({
                 value={r.role}
                 placeholder="What is it for the agent? For example: the RE researcher"
                 onChange={(e) =>
-                  onChange(
+                  setRefs(
                     value.map((x, j) =>
                       j === i ? { ...x, role: e.target.value } : x,
                     ),
@@ -119,7 +186,7 @@ export function ReferencesEditor({
               className="icon-btn small danger"
               title="Remove"
               onClick={() =>
-                onChange(value.filter((x) => x.workspace !== r.workspace))
+                onChange(withoutReference(draft, r.workspace))
               }
             >
               <Trash size={14} />
@@ -128,6 +195,7 @@ export function ReferencesEditor({
         </li>
       ))}
     </ul>
+    </>
   );
 }
 
@@ -143,12 +211,9 @@ export function WorkspaceReferences({
   onChanged?: () => void;
 }) {
   const me = workspaces.find((w) => w.id === wsId);
-  const initial: RefDraft[] = (me?.references ?? []).map((r) => ({
-    workspace: r.workspace,
-    name: r.name,
-    role: r.role,
-  }));
-  const [list, setList] = useState<RefDraft[]>(initial);
+  const initial = selection(me);
+  const [draft, setDraft] = useState<RefSelection | null>(null);
+  const list = draft ?? initial;
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const dirty = JSON.stringify(list) !== JSON.stringify(initial);
   /** Stop a reader: remove this workspace from the reader's references. */
@@ -163,11 +228,7 @@ export function WorkspaceReferences({
     });
     if (!ok) return;
     try {
-      await api.put(`/workspaces/${id}/references`, {
-        references: (reader.references ?? [])
-          .filter((r) => r.workspace !== wsId)
-          .map((r) => ({ workspace: r.workspace, name: r.name, role: r.role })),
-      });
+      await api.put(`/workspaces/${id}/references`, withoutReference(selection(reader), wsId));
       setMsg({ ok: true, text: `"${name}" no longer reads this workspace.` });
       onChanged?.();
     } catch (e: any) {
@@ -176,7 +237,10 @@ export function WorkspaceReferences({
   };
   const save = async () => {
     try {
-      await api.put(`/workspaces/${wsId}/references`, { references: list });
+      await api.put(`/workspaces/${wsId}/references`, {
+        ...list, references: previewRefs(list, workspaces, wsId),
+      });
+      setDraft(null);
       setMsg({
         ok: true,
         text: "Saved. The agent uses the change at its next run. A VM gets the new folders when it starts again.",
@@ -196,8 +260,9 @@ export function WorkspaceReferences({
       <ReferencesEditor
         self={wsId}
         workspaces={workspaces}
-        value={list}
-        onChange={(v) => (setList(v), setMsg(null))}
+        groups={me?.admin_owned === true}
+        selection={list}
+        onChange={(v) => (setDraft(v), setMsg(null))}
       />
       {(dirty || msg) && (
         <div className="row-actions">

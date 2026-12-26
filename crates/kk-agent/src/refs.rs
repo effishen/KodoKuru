@@ -78,15 +78,91 @@ impl Workspace {
             && (!self.owned_by_member() || other.owner() == self.owner())
     }
 
-    /// Find the referenced workspaces again (after a change of the list,
-    /// and at the start of each run), and update the VM mounts.
+    pub fn admin_owned(&self) -> bool {
+        !self.is_standing() && self.rt.user(&self.owner()).is_some_and(|u| u.is_admin())
+    }
+
+    /// A stored list caches names, roles and notice cursors. Authorization for
+    /// a group always uses current ownership, never this cache or a client role.
+    pub fn matches_scope(&self, scope: ReferenceScope, other: &Workspace) -> bool {
+        self.may_read(other) && match scope {
+            ReferenceScope::Selected => true,
+            ReferenceScope::Admins => self.admin_owned() && other.admin_owned(),
+            ReferenceScope::All => self.admin_owned(),
+        }
+    }
+
+    pub fn reads(&self, other: &Workspace) -> bool {
+        let m = self.manifest();
+        self.matches_scope(m.reference_scope, other)
+            && if m.reference_scope == ReferenceScope::Selected {
+                m.references.iter().any(|r| r.workspace == other.id())
+            } else {
+                !m.reference_exclusions.iter().any(|id| id == other.id())
+            }
+    }
+
+    /// Reuse the name already shown to the agent, even if two workspaces have
+    /// the same title. Add new matches in creation order without renumbering.
+    pub fn effective_references(&self, all: &[Arc<Workspace>]) -> Vec<WorkspaceRef> {
+        let m = self.manifest();
+        if m.reference_scope == ReferenceScope::Selected {
+            return m.references;
+        }
+        let targets: Vec<_> = all.iter().rev().filter(|w| {
+            self.matches_scope(m.reference_scope, w)
+                && !m.reference_exclusions.iter().any(|id| id == w.id())
+        }).collect();
+        let mut refs = m.references;
+        refs.retain(|r| targets.iter().any(|w| w.id() == r.workspace));
+        for w in targets {
+            if refs.iter().any(|r| r.workspace == w.id()) {
+                continue;
+            }
+            let base = WorkspaceRef::name_from(&w.name());
+            let mut name = base.clone();
+            let mut n = 2;
+            while refs.iter().any(|r| r.name == name) {
+                let suffix = format!("-{n}");
+                let prefix = &base[..base.len().min(40 - suffix.len())];
+                name = format!("{}{suffix}", prefix.trim_end_matches('-'));
+                n += 1;
+            }
+            refs.push(WorkspaceRef {
+                workspace: w.id().to_owned(),
+                name,
+                role: String::new(),
+                seen: 0,
+            });
+        }
+        refs
+    }
+
     pub async fn refresh_refs(&self) {
+        let _guard = self.rt.reference_guard.lock().await;
+        self.refresh_refs_held().await;
+    }
+
+    /// Caller holds reference_guard across changes to scopes and identities.
+    pub async fn refresh_refs_held(&self) {
         let mut linked = Vec::new();
-        for r in self.manifest().references {
+        let m = self.manifest();
+        let refs = if m.reference_scope == ReferenceScope::Selected {
+            m.references
+        } else {
+            let refs = self.effective_references(&self.rt.workspaces().await);
+            if refs != m.references {
+                if let Err(e) = self.update_manifest(|m| m.references = refs.clone()) {
+                    tracing::warn!("Could not store workspace reference names: {e}");
+                }
+            }
+            refs
+        };
+        for r in refs {
             let Some(a) = self.rt.workspace(&r.workspace).await else {
                 continue;
             };
-            if !self.may_read(&a) {
+            if !self.reads(&a) {
                 continue;
             }
             linked.push(Linked {
@@ -111,13 +187,29 @@ impl Workspace {
         *self.linked.write().unwrap() = linked;
     }
 
+    /// An existing process can keep read-only mounts after a permission
+    /// change. Never claim to revoke them while that process is running.
+    pub async fn check_reference_removal(&self) -> Result<()> {
+        if self.agents()?.iter().any(|agent| self.is_running(&agent.id)) {
+            bail!("Stop the active run in {} before removing access.", self.name());
+        }
+        for (recipe, status) in self.env_statuses().await {
+            if recipe.kind == EnvKind::Lima
+                && !matches!(status, kk_env::EnvStatus::Stopped | kk_env::EnvStatus::Absent)
+            {
+                bail!("Stop VM {} in {} before removing access to its mounted files.", recipe.name, self.name());
+            }
+        }
+        Ok(())
+    }
+
     /// The references that the agent can use now.
     pub fn linked(&self) -> Vec<Linked> {
         self.linked
             .read()
             .unwrap()
             .iter()
-            .filter(|l| l.ws.strong_count() > 0)
+            .filter(|l| l.workspace().is_some_and(|w| self.reads(&w)))
             .cloned()
             .collect()
     }
@@ -146,12 +238,7 @@ impl Workspace {
     pub async fn readers(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
         for w in self.rt.workspaces().await {
-            if w.manifest()
-                .references
-                .iter()
-                .any(|r| r.workspace == self.id())
-                && w.may_read(self)
-            {
+            if w.reads(self) {
                 out.push((w.id().to_string(), w.name()));
             }
         }
@@ -444,6 +531,9 @@ pub async fn deliver_answers(a: &Arc<Workspace>, agent_id: &str) -> Result<()> {
         let Some(b) = a.rt.workspace(&id).await else {
             continue;
         };
+        if !b.reads(a) {
+            continue;
+        }
         let Ok(main) = b.main_agent() else { continue };
         let asked = questions
             .iter()

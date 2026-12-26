@@ -10,7 +10,7 @@ import { Inspector, Ledger } from "./components/Panels";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, live } from "./api";
 import { confirmDialog, noticeDialog } from "./components/Dialog";
-import { ReferencesEditor, type RefDraft } from "./components/References";
+import { ReferencesEditor, selection, previewRefs, type RefSelection } from "./components/References";
 import { useGlobalLive, useWorkspace } from "./hooks";
 import type {
   AppState,
@@ -58,9 +58,9 @@ function NewWorkspace({
   onClose: () => void;
   onCreated: (id: string) => void;
   workspaces: WorkspaceSummary[];
-  me?: { id: string } | null;
+  me?: { id: string; role: string } | null;
 }) {
-  const [refs, setRefs] = useState<RefDraft[]>([]);
+  const [refs, setRefs] = useState<RefSelection>(() => selection());
   const [templates, setTemplates] = useState<Template[]>([]);
   const [tpl, setTpl] = useState("general");
   const [name, setName] = useState("");
@@ -100,7 +100,8 @@ function NewWorkspace({
         folder,
         template: tpl,
         engine: engine || null,
-        references: refs,
+        ...refs,
+        references: previewRefs(refs, workspaces),
       });
       onCreated(r.id);
     } catch (e: any) {
@@ -216,7 +217,7 @@ function NewWorkspace({
             emptyLabel={`Default engine (${defaultChat(engines) || "none configured"})`}
           />
         </div>
-        {workspaces.length > 0 && (
+        {(me?.role === "admin" || workspaces.length > 0) && (
           <div className="refs-new">
             <b className="small">Read other workspaces (optional)</b>
             <p className="muted small">
@@ -227,7 +228,8 @@ function NewWorkspace({
             <ReferencesEditor
               owner={me?.id}
               workspaces={workspaces}
-              value={refs}
+              groups={me?.role === "admin"}
+              selection={refs}
               onChange={setRefs}
             />
           </div>

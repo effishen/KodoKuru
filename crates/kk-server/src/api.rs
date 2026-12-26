@@ -343,6 +343,30 @@ pub struct UserChange {
     password: Option<String>,
 }
 
+/// A role or owner change can remove a folder from a running VM. Check
+/// only readers that would lose access, before committing the change.
+async fn check_owner_change(
+    st: &AppState, owner: &str, workspace: Option<&str>, next: Option<&str>,
+) -> Result<(), ApiError> {
+    let all = st.rt.workspaces().await;
+    let affected = |w: &Workspace| workspace.map_or_else(|| w.owner() == owner, |id| w.id() == id);
+    let next_admin = next.and_then(|id| st.rt.user(id)).is_some_and(|u| u.is_admin());
+    for reader in &all {
+        let loses = affected(reader) && (workspace.is_some() || reader.admin_owned())
+            || all.iter().any(|target| {
+                affected(target) && reader.reads(target) && (
+                    reader.manifest().reference_scope == ReferenceScope::Admins && !next_admin
+                    || reader.owned_by_member() && next != Some(reader.owner().as_str())
+                )
+            });
+        if loses && !reader.is_standing() {
+            reader.check_reference_removal().await
+                .map_err(|e| err(StatusCode::CONFLICT, e.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
 pub async fn update_user(
     State(st): State<AppState>,
     Admin(a): Admin,
@@ -355,6 +379,11 @@ pub async fn update_user(
             "you can't take away your own admin role; another admin can",
         ));
     }
+    let _access = st.rt.reference_guard.lock().await;
+    let _skills = st.rt.skill_guard.lock().await;
+    if r.role == Some(kk_home::vault::Role::Member) && st.rt.user(&id).is_some_and(|u| u.is_admin()) {
+        check_owner_change(&st, &id, None, None).await?;
+    }
     let u = st
         .rt
         .with_users(|v| {
@@ -364,6 +393,9 @@ pub async fn update_user(
             v.update_user(&id, r.name.as_deref(), r.role)
         })
         .await?;
+    if r.role.is_some() {
+        st.rt.refresh_access_held().await?;
+    }
     if r.password.is_some() {
         st.sessions.clear_user(&id, Some(&a.token));
     }
@@ -380,7 +412,11 @@ pub async fn delete_user(State(st): State<AppState>, Admin(a): Admin, Path(id): 
             "you can't remove your own account; another admin can",
         ));
     }
+    let _access = st.rt.reference_guard.lock().await;
+    let _skills = st.rt.skill_guard.lock().await;
+    check_owner_change(&st, &id, None, None).await?;
     st.rt.with_users(|v| v.remove_user(&id)).await?;
+    st.rt.refresh_access_held().await?;
     st.sessions.clear_user(&id, None);
     st.rt.publish(None, kk_agent::Live::WorkspacesChanged);
     Ok(Json(json!({"ok": true})))
@@ -405,20 +441,28 @@ pub async fn set_owner(
             "Agents are for administrators only",
         ));
     }
+    let _access = st.rt.reference_guard.lock().await;
     if st.rt.user(&r.owner).is_none() {
         return Err(err(StatusCode::BAD_REQUEST, "no such user"));
     }
     let _guard = st.rt.skill_guard.lock().await;
-    // Stop work first: the new owner's rules (engines, VM-only) apply to
+    if w.owner() != r.owner {
+        check_owner_change(&st, &w.owner(), Some(w.id()), Some(&r.owner)).await?;
+    }
+    // The new owner's rules (engines, VM-only) apply to
     // the next run.
     w.update_manifest(|m| {
         if m.owner != r.owner {
             m.usage_guard = None;
+            m.reference_scope = ReferenceScope::Selected;
+            m.reference_exclusions.clear();
+            m.references.clear();
             m.skill_publishing_on.clear();
             m.settings.skill_publishing = SkillPublishing::Disabled;
         }
         m.owner = r.owner.clone();
     })?;
+    st.rt.refresh_access_held().await?;
     st.rt.publish(None, kk_agent::Live::WorkspacesChanged);
     Ok(Json(json!({"ok": true})))
 }
@@ -815,11 +859,58 @@ pub async fn delete_secret(State(st): State<AppState>, _a: Admin, Path(name): Pa
 
 // ------------------------------------------------- skills & templates
 
-pub async fn list_skills(State(st): State<AppState>, _a: Authed) -> R {
+pub async fn list_skills(State(st): State<AppState>, a: Authed) -> R {
     let report = kk_agent::skills::library_report(&st.rt).await?;
     Ok(Json(
-        json!({"skills": report, "groups": kk_agent::tools::GROUPS}),
+        json!({"skills": report, "groups": kk_agent::tools::GROUPS,
+            "rules": a.user.is_admin().then(|| st.rt.rules())}),
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeRules {
+    expected: SkillRules,
+    rules: SkillRules,
+    revisions: std::collections::BTreeMap<String, String>,
+}
+
+pub async fn put_skill_rules(
+    State(st): State<AppState>,
+    _a: Admin,
+    Json(mut req): Json<ChangeRules>,
+) -> R {
+    req.rules.instructions = req.rules.instructions.trim().to_string();
+    req.rules.modes.retain(|_, m| *m != SkillActivation::OnDemand);
+    let text = &req.rules.instructions;
+    if text.len() > 8192 || text.contains('\0') {
+        return Err(err(StatusCode::BAD_REQUEST, "Use up to 8 KiB of plain text."));
+    }
+    if st.rt.is_locked().await || st.rt.contains_credential(text).await? {
+        return Err(err(StatusCode::BAD_REQUEST, "Unlock KodoKuru and remove credentials before sharing instructions."));
+    }
+    let _guard = st.rt.skill_guard.lock().await;
+    if st.rt.rules() != req.expected {
+        return Err(err(StatusCode::CONFLICT, "Another admin changed the rules. Reload and review them."));
+    }
+    let catalog = st.rt.home.skills()?;
+    let mut size = text.len();
+    for (name, mode) in &req.rules.modes {
+        let (skill, _) = catalog.iter().find(|(s, _)| s.name == *name)
+            .ok_or_else(|| err(StatusCode::CONFLICT, "The skill list changed. Reload it."))?;
+        if req.revisions.get(name) != Some(&kk_agent::skills::revision(skill)) {
+            return Err(err(StatusCode::CONFLICT, "A skill changed. Review the current instructions."));
+        }
+        if *mode == SkillActivation::Always {
+            st.rt.check_library_skill(skill).await?;
+            size += skill.to_markdown().len();
+        }
+    }
+    if size > 65536 {
+        return Err(err(StatusCode::BAD_REQUEST, "Keep global instructions and always-active skills under 64 KiB in total."));
+    }
+    st.rt.save_rules(&req.expected, req.rules.clone())?;
+    Ok(Json(json!({"rules": req.rules})))
 }
 
 #[derive(Deserialize)]
@@ -864,11 +955,14 @@ pub async fn put_skill(
 
 pub async fn delete_skill(State(st): State<AppState>, _a: Admin, Path(name): Path<String>) -> R {
     let _guard = st.rt.skill_guard.lock().await;
-    let deleted = st.rt.home.delete_skill(&name)?;
-    if deleted {
-        st.rt.publish(None, kk_agent::Live::SkillsChanged);
+    let Some(current) = st.rt.home.skill(&name)? else {
+        return Ok(Json(json!({"deleted": false})));
+    };
+    if !st.rt.home.skills_dir().join(&name).join("SKILL.md").is_file() {
+        return Ok(Json(json!({"deleted": false})));
     }
-    Ok(Json(json!({"deleted": deleted})))
+    st.rt.change_library_entry(&current, None)?;
+    Ok(Json(json!({"deleted": true})))
 }
 
 pub async fn workspace_skills(State(st): State<AppState>, a: Authed, Path(id): Path<String>) -> R {
@@ -879,7 +973,8 @@ pub async fn workspace_skills(State(st): State<AppState>, a: Authed, Path(id): P
         .home
         .skills()?
         .into_iter()
-        .filter(|(s, _)| !report.iter().any(|r| r.skill.name == s.name))
+        .filter(|(s, _)| w.activation(&s.name) == SkillActivation::OnDemand
+            && !report.iter().any(|r| r.skill.name == s.name))
         .map(|(s, src)| json!({"name": s.name, "description": s.description, "source": src, "revision": kk_agent::skills::revision(&s)}))
         .collect();
     Ok(Json(json!({"skills": report, "available": library})))
@@ -914,6 +1009,9 @@ pub async fn workspace_skill_action(
     check_skill_revision(versions.library.as_deref(), current.as_ref())?;
     match action.as_str() {
         "add" => {
+            if w.activation(&name) == SkillActivation::Disabled {
+                return Err(err(StatusCode::CONFLICT, "An admin disabled this skill."));
+            }
             let s = current
                 .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such skill in the library"))?;
             if local.is_some() && versions.local.is_none() {
@@ -1522,7 +1620,8 @@ fn workspace_status(w: &kk_agent::Workspace, agents: &[AgentInfo]) -> serde_json
 
 pub async fn list_workspaces(State(st): State<AppState>, a: Authed) -> R {
     let mut out = Vec::new();
-    for w in st.rt.workspaces().await {
+    let all = st.rt.workspaces().await;
+    for w in &all {
         let owner = w.owner();
         if !a.can_access(&owner) {
             continue;
@@ -1531,9 +1630,13 @@ pub async fn list_workspaces(State(st): State<AppState>, a: Authed) -> R {
         let running = agents.iter().filter(|a| w.is_running(&a.id)).count();
         let status = workspace_status(&w, &agents);
         let mut references = Vec::new();
-        for r in w.manifest().references {
+        let manifest = w.manifest();
+        for r in w.effective_references(&all) {
             let other = st.rt.workspace(&r.workspace).await;
-            let available = other.as_ref().is_some_and(|o| w.may_read(o));
+            let available = other.as_ref().is_some_and(|o| w.reads(o) && a.can_access(&o.owner()));
+            if !available && !a.user.is_admin() {
+                continue;
+            }
             references.push(json!({
                 "workspace": r.workspace,
                 "name": r.name,
@@ -1542,14 +1645,15 @@ pub async fn list_workspaces(State(st): State<AppState>, a: Authed) -> R {
                 "available": available,
             }));
         }
-        let read_by: Vec<Value> = w
-            .readers()
-            .await
-            .into_iter()
-            .map(|(id, name)| json!({"id": id, "name": name}))
+        let read_by: Vec<Value> = all.iter()
+            .filter(|reader| a.can_access(&reader.owner()) && reader.reads(w))
+            .map(|reader| json!({"id": reader.id(), "name": reader.name()}))
             .collect();
         out.push(json!({
             "references": references,
+            "admin_owned": w.admin_owned(),
+            "reference_scope": manifest.reference_scope,
+            "reference_exclusions": manifest.reference_exclusions,
             "read_by": read_by,
             "status": status,
             "id": w.id(),
@@ -1579,9 +1683,8 @@ pub struct CreateWs {
     /// The agent's engine (empty = the global default).
     #[serde(default)]
     engine: Option<String>,
-    /// Workspaces that the new workspace reads.
-    #[serde(default)]
-    references: Vec<RefReq>,
+    #[serde(flatten)]
+    access: RefsReq,
 }
 
 #[derive(Deserialize)]
@@ -1595,7 +1698,12 @@ pub struct RefReq {
 
 #[derive(Deserialize)]
 pub struct RefsReq {
+    #[serde(default)]
     references: Vec<RefReq>,
+    #[serde(default)]
+    reference_scope: ReferenceScope,
+    #[serde(default)]
+    reference_exclusions: Vec<String>,
 }
 
 /// Check and build a reference list for `w`: each workspace exists, the
@@ -1667,6 +1775,49 @@ async fn build_refs(
     Ok(out)
 }
 
+/// Save a group as a rule. Its resolved list is only a cache for paths and roles.
+async fn set_references(st: &AppState, a: &Authed, w: &Workspace, req: RefsReq) -> R {
+    let _guard = st.rt.reference_guard.lock().await;
+    let scope = req.reference_scope;
+    if !a.can_access(&w.owner()) || w.is_standing()
+        || (scope != ReferenceScope::Selected && (!a.user.is_admin() || !w.admin_owned()))
+    {
+        return Err(err(StatusCode::FORBIDDEN, "Only an admin-owned workspace can follow a group."));
+    }
+    let mut excluded = req.reference_exclusions;
+    excluded.sort();
+    excluded.dedup();
+    if scope == ReferenceScope::Selected && !excluded.is_empty() {
+        return Err(err(StatusCode::BAD_REQUEST, "Select a group before excluding workspaces."));
+    }
+    let all = st.rt.workspaces().await;
+    for id in &excluded {
+        if !all.iter().any(|o| o.id() == id && w.may_read(o) && a.can_access(&o.owner())) {
+            return Err(err(StatusCode::BAD_REQUEST, "Review the excluded workspaces."));
+        }
+    }
+    let refs = build_refs(st, a, w, req.references).await?;
+    if refs.iter().any(|r| excluded.contains(&r.workspace) ||
+        !all.iter().any(|o| o.id() == r.workspace && w.matches_scope(scope, o)))
+    {
+        return Err(err(StatusCode::CONFLICT, "The workspace list changed. Review the selection."));
+    }
+    if all.iter().any(|o| w.reads(o) && match scope {
+        ReferenceScope::Selected => !refs.iter().any(|r| r.workspace == o.id()),
+        _ => !w.matches_scope(scope, o) || excluded.iter().any(|id| id == o.id()),
+    }) {
+        w.check_reference_removal().await.map_err(|e| err(StatusCode::CONFLICT, e.to_string()))?;
+    }
+    w.update_manifest(|m| {
+        m.references = refs;
+        m.reference_scope = scope;
+        m.reference_exclusions = excluded;
+    })?;
+    w.refresh_refs_held().await;
+    st.rt.publish(None, kk_agent::Live::WorkspacesChanged);
+    Ok(Json(json!({"ok": true})))
+}
+
 /// Replace the workspaces that this workspace reads.
 pub async fn put_references(
     State(st): State<AppState>,
@@ -1675,14 +1826,13 @@ pub async fn put_references(
     Json(r): Json<RefsReq>,
 ) -> R {
     let w = ws(&st, &a, &id).await?;
-    let refs = build_refs(&st, &a, &w, r.references).await?;
-    w.update_manifest(|m| m.references = refs)?;
-    w.refresh_refs().await;
-    st.rt.publish(None, kk_agent::Live::WorkspacesChanged);
-    Ok(Json(json!({"ok": true})))
+    set_references(&st, &a, &w, r).await
 }
 
 pub async fn create_workspace(State(st): State<AppState>, a: Authed, Json(r): Json<CreateWs>) -> R {
+    if r.access.reference_scope != ReferenceScope::Selected && !a.user.is_admin() {
+        return Err(err(StatusCode::FORBIDDEN, "Only admins can use workspace groups."));
+    }
     if let Some(e) = r.engine.as_deref().filter(|e| !e.is_empty()) {
         let cfg =
             anyhow::Context::with_context(st.rt.engine(e).await, || format!("unknown engine {e}"))?;
@@ -1695,10 +1845,8 @@ pub async fn create_workspace(State(st): State<AppState>, a: Authed, Json(r): Js
     if let Some(e) = r.engine.filter(|e| !e.is_empty()) {
         w.update_manifest(|m| m.settings.default_engine = e)?;
     }
-    if !r.references.is_empty() {
-        let refs = build_refs(&st, &a, &w, r.references).await?;
-        w.update_manifest(|m| m.references = refs)?;
-        w.refresh_refs().await;
+    if !r.access.references.is_empty() || r.access.reference_scope != ReferenceScope::Selected {
+        let _ = set_references(&st, &a, &w, r.access).await?;
     }
     Ok(Json(json!({"id": w.id()})))
 }
@@ -1725,6 +1873,11 @@ pub async fn get_workspace(State(st): State<AppState>, a: Authed, Path(id): Path
     let mut manifest = w.manifest();
     manifest.settings.skill_publishing = w.skill_publishing();
     manifest.skill_publishing_on.clear();
+    if !a.user.is_admin() {
+        let all = st.rt.workspaces().await;
+        manifest.references.retain(|r| all.iter().any(|o| o.id() == r.workspace && w.reads(o)));
+        manifest.reference_exclusions.clear();
+    }
     Ok(Json(json!({
         "manifest": manifest,
         // A member's workspace: only shared engines, commands only in VMs.
@@ -1872,7 +2025,8 @@ pub async fn resolve_approval(
     if !a.user.is_admin()
         && w.pending_approvals()
             .iter()
-            .any(|p| p["approval_id"] == apid && p["tool"] == "publish_skill")
+            .any(|p| p["approval_id"] == apid && matches!(p["tool"].as_str(),
+                Some("publish_skill" | "rename_shared_skill" | "delete_shared_skill")))
     {
         return Err(err(
             StatusCode::FORBIDDEN,

@@ -844,6 +844,16 @@ pub struct UsageGuard {
     pub approval: String,
 }
 
+/// A dynamic reference reads matches at run time. Selected is the legacy list.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferenceScope {
+    #[default]
+    Selected,
+    Admins,
+    All,
+}
+
 /// `workspace.toml`
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceManifest {
@@ -875,6 +885,10 @@ pub struct WorkspaceManifest {
     /// Other workspaces that this workspace reads (read-only, live).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<WorkspaceRef>,
+    #[serde(default)]
+    pub reference_scope: ReferenceScope,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_exclusions: Vec<String>,
 }
 
 impl WorkspaceManifest {
@@ -1019,6 +1033,31 @@ impl EnvRecipe {
 
 // ------------------------------------------------------------ home config
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillActivation {
+    Always,
+    #[default]
+    OnDemand,
+    Disabled,
+}
+
+/// Global rules apply to prompts. They never grant a tool or workspace access.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkillRules {
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default)]
+    pub modes: BTreeMap<String, SkillActivation>,
+}
+
+impl SkillRules {
+    pub fn activation(&self, name: &str) -> SkillActivation {
+        self.modes.get(name).copied().unwrap_or_default()
+    }
+}
+
 /// `kodokuru.toml` in the home folder.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HomeSettings {
@@ -1035,6 +1074,8 @@ pub struct HomeSettings {
     pub auto_update: bool,
     #[serde(default = "default_repo")]
     pub update_repo: String,
+    #[serde(default)]
+    pub skill_rules: SkillRules,
 }
 
 fn default_bind() -> String {

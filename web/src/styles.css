@@ -1423,6 +1423,29 @@ textarea.code {
 .inline-form input {
   flex: 1;
 }
+.global-instructions {
+  padding: 14px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  margin-bottom: 12px;
+}
+.global-instructions h3 {
+  margin: 0;
+}
+.skill-activation {
+  margin: 4px 0;
+  cursor: default;
+}
+.skill-activation select {
+  width: 100%;
+  max-width: 100%;
+  padding: 6px 8px;
+}
+.skill-activation span {
+  display: block;
+  margin-top: 4px;
+}
 .role-list {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -3418,6 +3441,22 @@ a.btn {
   .ref-pill {
     display: none;
   }
+}
+.ref-scope {
+  margin: 12px 0;
+}
+.ref-scope label {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+  font-weight: 600;
+}
+.ref-scope select {
+  flex: 1 1 210px;
+  min-width: 0;
+  padding: 7px 10px;
+  font-weight: 400;
 }
 .refs-section {
   border-bottom: 1px solid var(--border);

@@ -264,6 +264,29 @@ impl Home {
         try_lock(&self.run_dir().join("kodokuru.lock"))
     }
 
+    /// Change just the skill rules in the portable home, preserving other
+    /// settings, comments and edits from outside the UI.
+    pub fn save_skill_rules(
+        &self,
+        previous: &kk_core::SkillRules,
+        next: &kk_core::SkillRules,
+    ) -> Result<()> {
+        let path = self.settings_path();
+        let raw = std::fs::read_to_string(&path)?;
+        let current: HomeSettings = toml::from_str(&raw)?;
+        anyhow::ensure!(
+            &current.skill_rules == previous,
+            "The rules changed on disk. Reload KodoKuru before editing them."
+        );
+        let mut doc: toml_edit::DocumentMut = raw.parse()?;
+        let rules: toml_edit::DocumentMut = toml::to_string(next)?.parse()?;
+        doc["skill_rules"] = toml_edit::Item::Table(rules.into_table());
+        let updated = doc.to_string();
+        let parsed: HomeSettings = toml::from_str(&updated)?;
+        anyhow::ensure!(&parsed.skill_rules == next, "Could not save the skill rules.");
+        write_atomic(&path, updated.as_bytes())
+    }
+
     pub fn save_settings(&self) -> Result<()> {
         fsutil::write_toml(&self.settings_path(), &self.settings)
     }
@@ -426,11 +449,51 @@ impl Home {
         save_skill_to(&self.skills_dir(), skill)
     }
 
+    /// Move the existing directory (including history), changing only its
+    /// front matter. Never overwrite a destination or follow a skill link.
+    pub fn rename_skill(&self, previous: &Skill, new_name: &str) -> Result<()> {
+        use std::fs;
+        let name = &previous.name;
+        let mut next = previous.clone();
+        next.name = new_name.into();
+        previous.validate()?;
+        next.validate()?;
+        let root = self.skills_dir();
+        let from = root.join(name);
+        let to = root.join(new_name);
+        let file = from.join("SKILL.md");
+        anyhow::ensure!(!root.is_symlink() && !from.is_symlink() && !file.is_symlink()
+            && !to.is_symlink() && !to.try_exists()? && self.skill(new_name)?.is_none(),
+            "Choose an unused skill name and check the skill folders.");
+        let raw = fs::read_to_string(&file)?;
+        anyhow::ensure!(Skill::parse(&raw)? == *previous, "The skill changed. Review it again.");
+        let mut renamed = String::new();
+        let mut found = false;
+        for line in raw.split_inclusive('\n') {
+            if !found && line.trim_start().starts_with("name:") {
+                renamed.push_str(&format!("name: {new_name}"));
+                renamed.push_str(if line.ends_with("\r\n") { "\r\n" } else { "\n" });
+                found = true;
+            } else {
+                renamed.push_str(line);
+            }
+        }
+        anyhow::ensure!(found && Skill::parse(&renamed)? == next, "Check the skill name in SKILL.md.");
+        fs::rename(&from, &to)?;
+        if let Err(e) = write_atomic(&to.join("SKILL.md"), renamed.as_bytes()) {
+            fs::rename(&to, &from).context("Could not restore the original skill folder")?;
+            return Err(e);
+        }
+        Ok(())
+    }
+
     /// Delete a library skill (deleting an override restores the built-in).
     pub fn delete_skill(&self, name: &str) -> Result<bool> {
         anyhow::ensure!(kk_core::valid_ident(name), "invalid skill name");
         let dir = self.skills_dir().join(name);
-        if dir.join("SKILL.md").exists() {
+        anyhow::ensure!(!self.skills_dir().is_symlink() && !dir.is_symlink()
+            && !dir.join("SKILL.md").is_symlink(), "Check the skill folder for links.");
+        if dir.join("SKILL.md").is_file() {
             std::fs::remove_dir_all(dir)?;
             Ok(true)
         } else {

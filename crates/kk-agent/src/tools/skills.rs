@@ -14,6 +14,8 @@ pub fn tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(SearchSkills),
         Arc::new(SaveSkill),
         Arc::new(PublishSkill),
+        Arc::new(ManageShared { rename: true }),
+        Arc::new(ManageShared { rename: false }),
         Arc::new(ListEngines),
     ]
 }
@@ -301,6 +303,76 @@ impl Tool for PublishSkill {
         Ok(format!(
             "Shared {name}. Other workspaces can load it by name. Existing copies are unchanged."
         ))
+    }
+}
+
+/// Unlike publication, these operations always require a fresh admin decision.
+struct ManageShared {
+    rename: bool,
+}
+
+#[async_trait]
+impl Tool for ManageShared {
+    fn name(&self) -> &'static str {
+        if self.rename { "rename_shared_skill" } else { "delete_shared_skill" }
+    }
+    fn group(&self) -> &'static str {
+        "skills"
+    }
+    fn description(&self) -> String {
+        if self.rename {
+            "Ask an admin to rename one custom shared skill and keep its history. Preserve workspace copies. Do not create redirects.".into()
+        } else {
+            "Ask an admin to delete one custom shared skill and its library history. Preserve workspace copies.".into()
+        }
+    }
+    fn parameters(&self) -> Value {
+        if self.rename {
+            json!({"type":"object","required":["name","new_name"],"properties":{"name":{"type":"string"},"new_name":{"type":"string"}},"additionalProperties":false})
+        } else {
+            json!({"type":"object","required":["name"],"properties":{"name":{"type":"string"}},"additionalProperties":false})
+        }
+    }
+    async fn available(&self, ctx: &ToolCtx) -> bool {
+        let w = &ctx.ws;
+        ctx.agent.is_main() && !ctx.read_only && !ctx.agent.read_only && w.armed_here()
+            && (w.admin_owned() || w.is_standing()) && !w.monitors() && w.eval_mode.is_none()
+            && w.skill_publishing() != SkillPublishing::Disabled
+    }
+    async fn run(&self, ctx: &ToolCtx, args: Value) -> Result<String> {
+        use anyhow::ensure;
+        let w = &ctx.ws;
+        ensure!(self.available(ctx).await && !w.rt.is_locked().await, "Library management is disabled.");
+        let name = s(&args, "name")?.trim();
+        let dest = if self.rename { Some(s(&args, "new_name")?.trim()) } else { None };
+        let review = w.rt.review_shared_change(name, dest).await?;
+        w.rt.check_library_skill(&review.skill).await?;
+        let action = match dest {
+            Some(next) => format!("Rename shared skill {name} to {next}? The library keeps its history and activation setting."),
+            None => format!("Delete shared skill {name} and its history ({} earlier versions)? This cannot be undone.", review.history),
+        };
+        let copies: Vec<_> = review.copies.iter().map(|(_, title)| title).collect();
+        let call = ToolCall {
+            id: ctx.call_id.clone(),
+            name: self.name().into(),
+            arguments: json!({
+                "name": name, "new_name": dest, "copies": copies,
+                "preview": review.skill.to_markdown(), "activation": review.activation,
+            }).to_string(),
+        };
+        let decision = w.request_approval(&ctx.agent.id, &call, action, false, &ctx.cancel).await?;
+        ensure!(decision.approved, "The admin declined this change. Leave the shared skill alone.");
+        let _guard = w.rt.skill_guard.lock().await;
+        ensure!(self.available(ctx).await && !ctx.cancel.is_cancelled()
+            && w.restriction(&ctx.agent)?.is_none() && !w.rt.is_locked().await,
+            "Permissions changed or the request was cancelled. No skill was changed.");
+        ensure!(w.rt.review_shared_change(name, dest).await? == review,
+            "The shared skill or its copies changed. Review the change again.");
+        w.rt.change_library_entry(&review.skill, dest)?;
+        Ok(match dest {
+            Some(next) => format!("Renamed shared skill {name} to {next}. Existing workspace copies still use their old names."),
+            None => format!("Removed shared skill {name}. Existing workspace copies remain."),
+        })
     }
 }
 

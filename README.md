@@ -191,6 +191,18 @@ Safeguards are off by default. As an administrator, select your workspace or age
 
 If KodoKuru cannot verify the allowance, a protected run pauses. The allowance check uses the existing Codex sign-in. It opens no listening port. KodoKuru keeps the reading in memory and saves your choice in the workspace settings.
 
+## Workspace access
+
+In **New workspace** or **Workspace settings → Workspace access**, choose what this workspace can read. The direction matters. A workspace you select does not gain access to yours.
+
+- **Selected Workspaces** keeps your hand-picked list. This is the default.
+- **All Admin Workspaces** follows current and future workspaces with a known admin owner.
+- **All Workspaces** also includes members’ workspaces and workspaces without an owner.
+
+Only admins can set a group on an admin-owned workspace. Groups skip the workspace itself and all Agents. Uncheck a workspace to exclude it. **Remove access** on the other side also creates an exception. Changing the group starts a new selection. You can choose a group before any other workspace exists.
+
+The agent can read conversations and files and ask other agents questions. Their content can reach the model you choose. Review the group before saving. Existing VM mounts update at the next VM start. Stop active runs and VMs before removing access to their files. Removing access cannot undo information already read. Transferring a workspace clears its outgoing access. A member can select only their own workspaces.
+
 ## Share skills across workspaces
 
 Ask your agent to save a repeatable procedure as a skill. Say if it should also share it. A local save and a publication are separate actions. The library is available to **everyone with an account**. Keep customer data, workspace files and private instructions out of it.
@@ -212,6 +224,22 @@ KodoKuru checks for vault values, configured model keys and common credential fo
 - **Recover an edit.** In **Settings → Skills**, select the skill and open **Earlier versions**. Load a version into the editor, check it, then save.
 
 The default library is `~/KodoKuruData/skills/<name>/SKILL.md`. Each workspace keeps its own copy in `~/KodoKuruData/workspaces/<folder>/skills/<name>/SKILL.md`. Edits keep earlier copies in the skill's `history/` folder. These paths follow the configured data home.
+
+### Global standing instructions
+
+Open **Settings → Skills** as an admin. Write the instructions for everyone and choose **Save instructions**. Clear the box and save to remove them. Keep the text short. All workspace and Agent prompts, including helper prompts, can send it to the selected model.
+
+Choose a mode on each skill card. A mode change saves immediately.
+
+- **Always active** includes the current library instructions in each run. A local copy cannot replace those instructions.
+- **Load when relevant** keeps normal skill discovery, including template preloads and local copies. This is the default.
+- **Disabled** blocks new loads under that name, including local copies. It keeps the files and history. If you disable a required reviewer, choose another reviewer.
+
+These settings change the prompt. They do not grant extra permissions or remove text already in a chat. Evals keep their own skill set. KodoKuru stores the settings in the existing `kodokuru.toml` in your data home.
+
+### Rename or remove a shared skill in chat
+
+In an admin-owned workspace or General Agent with publishing enabled, ask the main agent to rename or delete a custom shared skill. An admin must approve each request, even with automatic publishing on. Review the list of workspaces that have copies. A rename moves the library history and activation setting. A deletion also removes that skill’s library history. Existing local copies keep their names and instructions. Update references in other skills and templates separately. Manage built-in overrides in **Settings → Skills**.
 
 ## Run an eval
 
