@@ -327,7 +327,7 @@ pub struct RunResult {
     pub prompt_tokens: Option<u64>,
     #[serde(default)]
     pub completion_tokens: Option<u64>,
-    /// Summed time to first token over all model calls (prompt processing).
+    /// Summed latency to first output, when every call reports it.
     #[serde(default)]
     pub prefill_ms: Option<u64>,
     pub llm_calls: u32,
@@ -410,6 +410,9 @@ pub struct EvalOptions {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EvalReport {
+    /// Older reports may include cumulative counts from resumed sessions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scoped_usage: bool,
     pub id: String,
     pub started_at: crate::Timestamp,
     #[serde(default)]

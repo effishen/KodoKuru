@@ -195,7 +195,12 @@ export type VerificationStatus =
   | "not_reviewed"
   | "needs_input";
 
+type UsageScope = "request" | "turn" | "session";
+
 export interface LlmCall {
+  usage_scope?: UsageScope;
+  session_totals?: { input: number; cached?: number | null; output: number };
+  cached_input_tokens?: number | null;
   purpose: string;
   engine: string;
   model: string;
@@ -463,6 +468,11 @@ export interface SectionSpeed {
 }
 
 export interface Usage {
+  scope?: UsageScope;
+  cached_input_tokens?: number | null;
+  cache_creation_input_tokens?: number | null;
+  prompt_tokens_per_second?: number | null;
+  generation_tokens_per_second?: number | null;
   prompt_tokens: number;
   completion_tokens: number;
   elapsed_ms: number;
@@ -580,6 +590,7 @@ export interface RunResult {
 }
 
 export interface EvalReport {
+  scoped_usage?: boolean;
   id: string;
   started_at: string;
   finished_at?: string | null;

@@ -781,7 +781,7 @@ function reportStats(rep: EvalReport) {
   const runs = all.filter((r) => !r.skipped);
   const graded = runs.filter(scored);
   const known =
-    runs.length &&
+    rep.scoped_usage && runs.length &&
     runs.every((r) => r.prompt_tokens != null && r.completion_tokens != null);
   return {
     planned: rep.cases.reduce((n, c) => n + (c.planned_runs ?? 0), 0),
@@ -1130,8 +1130,10 @@ function EvalResults({
               {st.finished - st.skipped > 1 &&
                 `Average task time: ${st.avgSeconds} s · `}
               {st.input == null || st.output == null
-                ? "Task tokens unavailable"
-                : `Task tokens across runs: ${st.input.toLocaleString()} in · ${st.output.toLocaleString()} out`}
+                ? rep.scoped_usage
+                  ? "Task tokens unavailable for one or more calls"
+                  : "Earlier report · token totals unverified"
+                : `Task tokens across runs · ${st.input.toLocaleString()} in · ${st.output.toLocaleString()} out`}
               {rep.limits &&
                 !legacy &&
                 Object.entries(rep.limits).map(([id, l]) => (
@@ -1202,8 +1204,8 @@ function EvalResults({
                       · {Math.round(r.duration_ms / 1000)} s · Engine calls:{" "}
                       {r.llm_calls} · Tool calls: {r.tool_calls} · Helpers:{" "}
                       {r.helpers}
-                      {r.prefill_ms != null &&
-                        ` · Time to first token: ${(r.prefill_ms / 1000).toFixed(1)} s total`}
+                      {rep.scoped_usage && r.prefill_ms != null &&
+                        ` · First output wait ${(r.prefill_ms / 1000).toFixed(1)} s total`}
                       {r.skills_loaded.length > 0 &&
                         ` · Skills: ${r.skills_loaded.join(", ")}`}
                     </span>

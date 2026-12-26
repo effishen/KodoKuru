@@ -17,6 +17,7 @@ pub struct EngineUsage {
     calls: u64,
     input: Option<u64>,
     output: Option<u64>,
+    cached: Option<u64>,
     partial: u64,
 }
 
@@ -421,16 +422,28 @@ impl Store {
     /// rewound. The inspector's recent-call limit must not truncate totals.
     pub fn engine_usage(&self, since: i64) -> Result<Vec<EngineUsage>> {
         let conn = self.conn();
+        // Old Codex calls used zero messages and zero context size. Their
+        // totals may include previous turns. Keep the calls and mark gaps.
         let mut st = conn.prepare(
-            "SELECT COALESCE(e.agent_id, ''), COALESCE(json_extract(a.data,'$.name'), 'Unknown'),
-                    json_extract(e.data,'$.engine') AS engine, COUNT(*),
-                    SUM(json_extract(e.data,'$.prompt_tokens')),
-                    SUM(json_extract(e.data,'$.completion_tokens')),
-                    SUM(json_extract(e.data,'$.prompt_tokens') IS NULL
-                        OR json_extract(e.data,'$.completion_tokens') IS NULL)
-             FROM events e LEFT JOIN agents a ON a.id=e.agent_id
-             WHERE e.type='llm_call' AND unixepoch(e.ts)>=?1
-             GROUP BY e.agent_id,engine ORDER BY COUNT(*) DESC, 2, 3",
+            "WITH calls AS (
+                 SELECT agent_id, json_extract(data,'$.engine') AS engine,
+                        json_extract(data,'$.prompt_tokens') AS input,
+                        json_extract(data,'$.completion_tokens') AS output,
+                        json_extract(data,'$.cached_input_tokens') AS cached,
+                        COALESCE(json_extract(data,'$.usage_scope') IN ('request','turn'),
+                                 json_extract(data,'$.messages') > 0 OR
+                                 json_extract(data,'$.context_window') > 0, 0) AS scoped
+                 FROM events WHERE type='llm_call' AND unixepoch(ts)>=?1
+             )
+             SELECT COALESCE(c.agent_id, ''), COALESCE(json_extract(a.data,'$.name'), 'Unknown'),
+                    c.engine, COUNT(*),
+                    SUM(CASE WHEN scoped THEN input END),
+                    SUM(CASE WHEN scoped THEN output END),
+                    SUM(NOT scoped OR input IS NULL OR output IS NULL),
+                    CASE WHEN COUNT(*) = COUNT(CASE WHEN scoped THEN cached END)
+                         THEN SUM(cached) END
+             FROM calls c LEFT JOIN agents a ON a.id=c.agent_id
+             GROUP BY c.agent_id,c.engine ORDER BY COUNT(*) DESC, 2, 3",
         )?;
         let rows = st.query_map([since], |r| {
             Ok(EngineUsage {
@@ -441,6 +454,7 @@ impl Store {
                 input: r.get(4)?,
                 output: r.get(5)?,
                 partial: r.get(6)?,
+                cached: r.get(7)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

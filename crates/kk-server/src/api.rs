@@ -2287,8 +2287,17 @@ pub(crate) fn llm_calls(w: &kk_agent::Workspace, limit: usize) -> anyhow::Result
     let mut calls: Vec<Value> = Vec::new();
     for a in &agents {
         for e in w.store().agent_events(&a.id, 0)? {
-            if let EventKind::LlmCall { .. } = &e.kind {
+            if let EventKind::LlmCall { usage_scope, messages, context_window, .. } = &e.kind {
                 let mut v = serde_json::to_value(&e.kind)?;
+                // Old external runs have no reliable first-output time. Legacy
+                // Codex reports can also include the whole thread.
+                if usage_scope.is_none() && *context_window == 0 {
+                    v["first_token_ms"] = Value::Null;
+                    if *messages == 0 {
+                        v["prompt_tokens"] = Value::Null;
+                        v["completion_tokens"] = Value::Null;
+                    }
+                }
                 v["seq"] = json!(e.seq);
                 v["ts"] = json!(e.ts);
                 v["agent"] = json!(a.name);
@@ -2313,7 +2322,7 @@ pub(crate) fn diagnostic_calls(w: &Workspace, limit: usize) -> anyhow::Result<Ve
                     "type" | "seq" | "ts" | "purpose" | "engine" | "model" | "max_tokens"
                         | "temperature" | "messages" | "tools" | "prompt_chars" | "est_prompt_tokens"
                         | "context_window" | "prompt_tokens" | "completion_tokens" | "outcome"
-                        | "first_token_ms" | "elapsed_ms"
+                        | "first_token_ms" | "elapsed_ms" | "usage_scope" | "cached_input_tokens"
                 )
             });
         }

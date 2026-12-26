@@ -34,6 +34,7 @@ type Call = {
   calls: number;
   input: number | null;
   output: number | null;
+  cached?: number | null;
   partial: number;
 };
 type Guard = {
@@ -351,6 +352,9 @@ function WorkspaceUsage({
     : workspaces;
   const rows = view.flatMap((w) => w.rows);
   const partial = rows.reduce((n, r) => n + r.partial, 0);
+  const cached = rows.every((r) => r.cached != null)
+    ? rows.reduce((n, r) => n + (r.cached ?? 0), 0)
+    : null;
   const calls = rows.reduce((n, r) => n + r.calls, 0);
   return (
     <section className="usage-workspaces">
@@ -396,6 +400,7 @@ function WorkspaceUsage({
             </div>
             <div>
               Input tokens<b>{fmt(sum(rows, "input"))}</b>
+              {cached != null && <span className="small muted">Includes {fmt(cached)} cached</span>}
             </div>
             <div>
               Output tokens<b>{fmt(sum(rows, "output"))}</b>
@@ -443,8 +448,8 @@ function WorkspaceUsage({
           </div>
           {partial > 0 && (
             <div className="small usage-warning">
-              Incomplete totals. {fmt(partial)} of {fmt(calls)} calls did not
-              report all token counts. A dash means unknown.
+              Incomplete totals. {fmt(partial)} of {fmt(calls)} calls lack reliable
+              counts. Totals exclude session reports. A dash means unknown.
             </div>
           )}
           <div className="muted small">

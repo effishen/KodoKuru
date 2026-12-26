@@ -194,6 +194,16 @@ interface Inspection {
 const ms = (n?: number | null) =>
   n == null ? "–" : n < 1000 ? `${n} ms` : `${(n / 1000).toFixed(1)} s`;
 
+function inputTokens(c: LlmCall) {
+  const n = c.prompt_tokens;
+  if (c.usage_scope === "session") return "–";
+  if (n == null) return c.est_prompt_tokens > 0 ? `~${c.est_prompt_tokens.toLocaleString()}` : "–";
+  const cached = c.cached_input_tokens;
+  return cached != null && cached > 0 && cached <= n
+    ? `${n.toLocaleString()} (${cached.toLocaleString()} cached)`
+    : n.toLocaleString();
+}
+
 /** What the agent's next request looks like, and what past requests did. */
 export function Inspector({
   wsId,
@@ -317,7 +327,7 @@ export function Inspector({
       </details>
       <h4>Model calls</h4>
       <p className="muted small">
-        Tokens are as reported by the server ("–" = not reported).{" "}
+        Input includes cached tokens. A dash means unknown. A tilde marks an estimate.{" "}
         {d.settings.capture_requests
           ? "KodoKuru saves the full requests in the debug/requests folder of the workspace."
           : "Saving full request bodies is off (workspace settings)."}{" "}
@@ -333,9 +343,9 @@ export function Inspector({
               <th>When</th>
               <th>Purpose</th>
               <th>Ended</th>
-              <th>Prompt</th>
+              <th>Input</th>
               <th>Output</th>
-              <th>Prefill</th>
+              <th>First output</th>
               <th>Total</th>
             </tr>
           </thead>
@@ -361,10 +371,7 @@ export function Inspector({
                     ? ` (${c.finish_reason})`
                     : ""}
                 </td>
-                <td>
-                  {c.prompt_tokens?.toLocaleString() ??
-                    `~${c.est_prompt_tokens.toLocaleString()}`}
-                </td>
+                <td>{inputTokens(c)}</td>
                 <td>
                   {c.completion_tokens?.toLocaleString() ?? "–"} /{" "}
                   {c.max_tokens?.toLocaleString() ?? "–"}
@@ -489,7 +496,8 @@ function ClaudeInspector({ d, wsId }: { d: any; wsId: string }) {
       <h4>Runs</h4>
       <p className="muted small">
         Each row shows one run. A run can include several model calls and
-        tools. Token counts come from {d.backend === "codex" ? "Codex" : "Claude Code"}.{" "}
+        tools. Input includes cached tokens. A dash means unknown.{" "}
+        {d.backend === "codex" && "Session totals include earlier turns and are kept separate. "}
         <button className="link small" onClick={() => exportFor(wsId)}>
           Export diagnostics
         </button>
@@ -502,7 +510,7 @@ function ClaudeInspector({ d, wsId }: { d: any; wsId: string }) {
               <th>Purpose</th>
               <th>Ended</th>
               <th>Model calls</th>
-              <th>Prompt</th>
+              <th>Input</th>
               <th>Output</th>
               <th>Total</th>
             </tr>
@@ -523,7 +531,16 @@ function ClaudeInspector({ d, wsId }: { d: any; wsId: string }) {
                 </td>
                 <td>{c.outcome.replace("_", " ")}</td>
                 <td>{c.messages || "–"}</td>
-                <td>{c.prompt_tokens?.toLocaleString() ?? "–"}</td>
+                <td>
+                  {inputTokens(c)}
+                  {c.session_totals && (
+                    <details className="muted small">
+                      <summary>Session totals</summary>
+                      {c.session_totals.input.toLocaleString()} in · {c.session_totals.output.toLocaleString()} out
+                      {c.session_totals.cached != null && ` · ${c.session_totals.cached.toLocaleString()} cached`}
+                    </details>
+                  )}
+                </td>
                 <td>{c.completion_tokens?.toLocaleString() ?? "–"}</td>
                 <td>{ms(c.elapsed_ms)}</td>
               </tr>

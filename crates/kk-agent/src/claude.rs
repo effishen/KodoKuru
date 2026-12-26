@@ -419,6 +419,27 @@ pub enum Out {
     Running,
 }
 
+// Anthropic reports fresh input, cache reads and cache writes separately.
+// The message and the final run summary use the same convention. Only the
+// latter goes into the call ledger, once per invocation.
+fn claude_usage(u: &Value, scope: UsageScope) -> Usage {
+    let count = |field: &str| u[field].as_u64().and_then(|n| u32::try_from(n).ok());
+    let cache = |field: &str| {
+        if u[field].is_null() { Some(0) } else { count(field) }
+    };
+    let input = count("input_tokens")
+        .and_then(|n| n.checked_add(cache("cache_read_input_tokens")?))
+        .and_then(|n| n.checked_add(cache("cache_creation_input_tokens")?));
+    Usage {
+        scope: Some(scope),
+        prompt_tokens: input.unwrap_or_default(),
+        completion_tokens: count("output_tokens").unwrap_or_default(),
+        cached_input_tokens: input.and(count("cache_read_input_tokens")),
+        cache_creation_input_tokens: input.and(count("cache_creation_input_tokens")),
+        ..Default::default()
+    }
+}
+
 #[derive(Default)]
 struct Pending {
     id: String,
@@ -571,8 +592,7 @@ impl Stream {
                 }
                 let u = &msg["usage"];
                 if u.is_object() {
-                    let input = u["input_tokens"].as_u64().unwrap_or(0) + u["cache_read_input_tokens"].as_u64().unwrap_or(0) + u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
-                    p.usage = Some(Usage { prompt_tokens: input as u32, completion_tokens: u["output_tokens"].as_u64().unwrap_or(0) as u32, ..Default::default() });
+                    p.usage = Some(claude_usage(u, UsageScope::Request));
                 }
                 // A tool call can start running before the message ends:
                 // record it (with the text before it) right away, so the
@@ -775,7 +795,7 @@ pub(crate) fn context_block(ws: &Workspace, agent: &AgentInfo) -> String {
     s
 }
 
-/// The latest Claude Code session of this agent on this engine, if it can
+/// The latest external session of this agent on this engine, if it can
 /// still be continued (a conversation rewind after it started means it
 /// remembers things the agent should no longer see).
 pub(crate) fn current_session(
@@ -783,8 +803,18 @@ pub(crate) fn current_session(
     agent_id: &str,
     engine_id: &str,
 ) -> Result<(Option<String>, i64)> {
+    let (session, upto, _) = session_state(ws, agent_id, engine_id)?;
+    Ok((session, upto))
+}
+
+pub(crate) fn session_state(
+    ws: &Workspace,
+    agent_id: &str,
+    engine_id: &str,
+) -> Result<(Option<String>, i64, Option<SessionTotals>)> {
     let events = ws.store().agent_events(agent_id, 0)?;
     let mut latest: Option<(String, i64)> = None;
+    let mut baseline = None;
     let mut started: HashMap<String, i64> = HashMap::new();
     for e in &events {
         if let EventKind::ExternalSession {
@@ -796,11 +826,18 @@ pub(crate) fn current_session(
             if engine == engine_id {
                 started.entry(session_id.clone()).or_insert(e.seq);
                 latest = Some((session_id.clone(), *upto));
+                // An interrupted invocation must break the chain even if it
+                // never emitted its own LlmCall.
+                baseline = None;
+            }
+        } else if let EventKind::LlmCall { engine, outcome, session_totals, .. } = &e.kind {
+            if engine == engine_id {
+                baseline = if outcome == "complete" { *session_totals } else { None };
             }
         }
     }
     let Some((sid, upto)) = latest else {
-        return Ok((None, 0));
+        return Ok((None, 0, None));
     };
     let start = started[&sid];
     let rewound = ws
@@ -809,9 +846,9 @@ pub(crate) fn current_session(
         .iter()
         .any(|(_, at)| *at > start);
     Ok(if rewound {
-        (None, 0)
+        (None, 0, None)
     } else {
-        (Some(sid), upto)
+        (Some(sid), upto, baseline)
     })
 }
 
@@ -1050,7 +1087,6 @@ async fn invoke(
         for o in stream.feed(&line) {
             match o {
                 Out::Generating => {
-                    first_token_ms.get_or_insert(started.elapsed().as_millis() as u64);
                     rt.publish(
                         Some(&wid),
                         Live::Phase {
@@ -1060,6 +1096,9 @@ async fn invoke(
                     );
                 }
                 Out::Delta { text, reasoning } => {
+                    if text.iter().chain(reasoning.iter()).any(|part| !part.is_empty()) {
+                        first_token_ms.get_or_insert(started.elapsed().as_millis() as u64);
+                    }
                     if record {
                         rt.publish(
                             Some(&wid),
@@ -1220,12 +1259,8 @@ fn record_call(
     cancelled: bool,
 ) {
     let r = s.result.clone().unwrap_or(Value::Null);
-    let u = &r["usage"];
-    let known = |v: Option<u64>| v.filter(|n| *n > 0).map(|n| n as u32);
-    let prompt = u["input_tokens"].as_u64().map(|i| {
-        i + u["cache_read_input_tokens"].as_u64().unwrap_or(0)
-            + u["cache_creation_input_tokens"].as_u64().unwrap_or(0)
-    });
+    let usage = claude_usage(&r["usage"], UsageScope::Turn);
+    let known = |v: u32| (v > 0).then_some(v);
     let (outcome, error) = match end {
         _ if cancelled => ("cancelled", None),
         End::Done(_) => ("complete", None),
@@ -1251,8 +1286,11 @@ fn record_call(
             prompt_chars: 0,
             est_prompt_tokens: 0,
             context_window: 0,
-            prompt_tokens: known(prompt),
-            completion_tokens: known(u["output_tokens"].as_u64()),
+            usage_scope: usage.scope,
+            session_totals: None,
+            cached_input_tokens: usage.cached_input_tokens,
+            prompt_tokens: known(usage.prompt_tokens),
+            completion_tokens: known(usage.completion_tokens),
             finish_reason: r["stop_reason"].as_str().map(str::to_string),
             outcome: outcome.into(),
             first_token_ms: r["ttft_ms"].as_u64().or(first_token_ms),

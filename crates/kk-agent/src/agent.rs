@@ -1243,6 +1243,9 @@ fn record_call(
             context_window: engine
                 .limits(ws.rt.backend_context_now(&engine.id))
                 .context_window,
+            usage_scope: Some(UsageScope::Request),
+            session_totals: None,
+            cached_input_tokens: usage.as_ref().and_then(|u| u.cached_input_tokens),
             prompt_tokens: usage.as_ref().and_then(|u| known(u.prompt_tokens)),
             completion_tokens: usage.as_ref().and_then(|u| known(u.completion_tokens)),
             finish_reason,

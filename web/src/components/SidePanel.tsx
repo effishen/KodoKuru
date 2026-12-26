@@ -206,7 +206,7 @@ export function Envs({
   refresh,
 }: {
   ws: WorkspaceDetail;
-  terminal: boolean;
+  terminal?: "ready" | "paused" | "unavailable";
   logs: Record<string, string[]>;
   events: KEvent[];
   refresh: () => void;
@@ -271,16 +271,27 @@ export function Envs({
       refresh();
     }
   };
-  if (!ws.envs.length)
-    return (
-      <p className="muted small">
-        No VMs yet. The agent proposes the VMs this work needs (usually while
-        designing) and creates them once you approve. Until then it only has
-        file tools.
-      </p>
-    );
   return (
     <div className="envs">
+      {terminal && (
+        <div className="muted small">
+          {terminal === "unavailable"
+            ? "Terminals need HTTPS and a regular Linux account for KodoKuru."
+            : terminal === "paused"
+              ? "Resume this agent to open a VM terminal."
+              : "Select Terminal beside a running VM to open its shell."}{" "}
+          <button type="button" className="link small" onClick={() =>
+            window.dispatchEvent(new CustomEvent("kk-open-settings", { detail: { tab: "terminal" } }))
+          }>Host terminal settings</button>
+        </div>
+      )}
+      {!ws.envs.length && (
+        <p className="muted small">
+          No VMs yet. The agent proposes the VMs this work needs (usually while
+          designing) and creates them once you approve. Until then it only has
+          file tools.
+        </p>
+      )}
       {err && <div className="error">{err}</div>}
       {ws.envs.map((vm) => {
         const { recipe, status, revision } = vm;
@@ -352,7 +363,7 @@ export function Envs({
             )}
             {recipe.kind === "lima" && (
               <div className="env-actions">
-                {terminal && state === "running" && revision && (
+                {terminal === "ready" && state === "running" && revision && (
                   <TerminalButton disabled={!!busy} target={{ kind: "vm", workspace: ws.manifest.id,
                     label: ws.manifest.name, name: recipe.name, revision }} />
                 )}

@@ -300,6 +300,10 @@ pub struct Stream {
     pub used_tools: bool,
     pub started_output: bool,
     final_reply_only: bool,
+    resumed: Option<String>,
+    cumulative: bool,
+    baseline: Option<SessionTotals>,
+    totals: Option<SessionTotals>,
     pending: Pending,
     /// Tool items already recorded as calls.
     called: HashMap<String, String>,
@@ -326,7 +330,68 @@ fn mcp_result_text(item: &Value) -> String {
     parts.join("\n")
 }
 
+// codex exec starts with a zero baseline even on resume. Only interpret
+// reports as cumulative for managed versions with that verified behavior.
+// Other CLIs can report per-turn usage under the very same JSON field.
+fn cumulative_reports(root: &Path, program: &Path) -> bool {
+    crate::codex_setup::is_managed(root, program)
+        && matches!(
+            program.parent().and_then(Path::file_name).and_then(|v| v.to_str()),
+            Some("0.175.0" | "0.176.0" | "0.177.0" | "0.178.0" | "0.179.0" | "0.180.0")
+        )
+}
+
+fn session_delta(now: SessionTotals, before: SessionTotals) -> Option<SessionTotals> {
+    let input = now.input.checked_sub(before.input)?;
+    let output = now.output.checked_sub(before.output)?;
+    let cached = match (now.cached, before.cached) {
+        (Some(a), Some(b)) => Some(a.checked_sub(b)?),
+        _ => None,
+    };
+    if input == 0 || output == 0 || cached.is_some_and(|n| n > input) {
+        return None;
+    }
+    Some(SessionTotals { input, cached, output })
+}
+
 impl Stream {
+    fn turn_usage(&mut self, u: &Value) -> Usage {
+        let input = u["input_tokens"].as_u64();
+        let output = u["output_tokens"].as_u64();
+        let cached = u["cached_input_tokens"].as_u64();
+        let same_thread = self.session_id.as_ref().is_some_and(|sid| {
+            !sid.is_empty() && self.resumed.as_ref().is_none_or(|expected| expected == sid)
+        });
+        self.totals = match (input, output) {
+            (Some(i), Some(o)) if self.cumulative && same_thread && i > 0 && o > 0
+                && cached.is_none_or(|n| n <= i) =>
+            {
+                Some(SessionTotals { input: i, cached, output: o })
+            }
+            _ => None,
+        };
+        let (scope, counts) = if self.resumed.is_none() {
+            (UsageScope::Turn, (input, cached, output))
+        } else if let Some(delta) = self.totals.zip(self.baseline)
+            .and_then(|(now, old)| session_delta(now, old))
+        {
+            (UsageScope::Turn, (Some(delta.input), delta.cached, Some(delta.output)))
+        } else {
+            // Keep the CLI report available for inspection only.
+            (UsageScope::Session, (input, cached, output))
+        };
+        let narrow = |n: u64| u32::try_from(n).ok();
+        let prompt = counts.0.and_then(narrow);
+        Usage {
+            scope: Some(scope),
+            prompt_tokens: prompt.unwrap_or_default(),
+            cached_input_tokens: counts.1.and_then(narrow)
+                .filter(|c| prompt.is_some_and(|p| *c <= p)),
+            completion_tokens: counts.2.and_then(narrow).unwrap_or_default(),
+            ..Default::default()
+        }
+    }
+
     /// Evals grade a single answer. Normal chats keep all progress messages.
     pub fn for_eval() -> Self {
         Self {
@@ -551,12 +616,10 @@ impl Stream {
                 }
             }
             "turn.completed" => {
-                let u = &m["usage"];
-                let usage = Usage {
-                    prompt_tokens: u["input_tokens"].as_u64().unwrap_or(0) as u32,
-                    completion_tokens: u["output_tokens"].as_u64().unwrap_or(0) as u32,
-                    ..Default::default()
-                };
+                if self.completed {
+                    return out;
+                }
+                let usage = self.turn_usage(&m["usage"]);
                 self.usage = Some(usage.clone());
                 self.completed = true;
                 self.flush_with(&mut out, vec![], Some(usage));
@@ -734,7 +797,7 @@ async fn invoke(
 ) -> Result<Invocation, Abort> {
     let rt = &ws.rt;
     let record = extra.is_none();
-    let (session, upto) = claude::current_session(ws, &agent.id, &engine.id)?;
+    let (session, upto, baseline) = claude::session_state(ws, &agent.id, &engine.id)?;
 
     let hist = context::load(ws.store(), &agent.id)?;
     // A local engine can complete a request while the plan is low. Do
@@ -920,6 +983,9 @@ async fn invoke(
     } else {
         Stream::default()
     };
+    stream.cumulative = cumulative_reports(&rt.home.root, &program.path);
+    stream.resumed = session;
+    stream.baseline = baseline;
     let wid = ws.id().to_string();
     ws.set_run_state(&agent.id, RunState::Running);
     rt.publish(
@@ -929,13 +995,12 @@ async fn invoke(
             phase: "waiting".into(),
         },
     );
-    let mut first_token_ms = None;
     let mut session_recorded = false;
     let mut cancelled = false;
-    let emit = |o: Out, first_token_ms: &mut Option<u64>| -> Result<(), Abort> {
+    let emit = |o: Out| -> Result<(), Abort> {
         match o {
             Out::Generating => {
-                first_token_ms.get_or_insert(started.elapsed().as_millis() as u64);
+                // A completed item can be the entire response, not the first token.
                 rt.publish(
                     Some(&wid),
                     Live::Phase {
@@ -953,7 +1018,6 @@ async fn invoke(
                 if record {
                     if let Some(u) = usage.as_mut() {
                         u.elapsed_ms = started.elapsed().as_millis() as u64;
-                        u.first_token_ms = *first_token_ms;
                     }
                     ws.emit(
                         Some(&agent.id),
@@ -1019,7 +1083,7 @@ async fn invoke(
         };
         let Ok(Some(line)) = line else { break };
         for o in stream.feed(&line) {
-            emit(o, &mut first_token_ms)?;
+            emit(o)?;
         }
         if !session_recorded {
             if let Some(sid) = &stream.session_id {
@@ -1045,7 +1109,7 @@ async fn invoke(
     let exit_ok = matches!(status, Ok(Ok(s)) if s.success());
     let stderr = err_task.await.unwrap_or_default();
     for o in stream.finish() {
-        emit(o, &mut first_token_ms)?;
+        emit(o)?;
     }
     drop(registration);
     let end = if cancelled {
@@ -1061,7 +1125,6 @@ async fn invoke(
         &end,
         purpose,
         started,
-        first_token_ms,
         cancelled,
     );
     if cancelled {
@@ -1086,7 +1149,6 @@ fn record_call(
     end: &claude::End,
     purpose: &str,
     started: std::time::Instant,
-    first_token_ms: Option<u64>,
     cancelled: bool,
 ) {
     use claude::End;
@@ -1100,6 +1162,7 @@ fn record_call(
         ),
         End::Failed(m) => ("error", Some(kk_llm::truncate(m, 300))),
     };
+    let turn = s.usage.as_ref().filter(|u| u.scope == Some(UsageScope::Turn));
     let known = |n: u32| (n > 0).then_some(n);
     let _ = ws.emit(
         Some(agent_id),
@@ -1120,11 +1183,14 @@ fn record_call(
             prompt_chars: 0,
             est_prompt_tokens: 0,
             context_window: 0,
-            prompt_tokens: s.usage.as_ref().and_then(|u| known(u.prompt_tokens)),
-            completion_tokens: s.usage.as_ref().and_then(|u| known(u.completion_tokens)),
+            usage_scope: s.usage.as_ref().and_then(|u| u.scope),
+            session_totals: s.totals,
+            cached_input_tokens: turn.and_then(|u| u.cached_input_tokens),
+            prompt_tokens: turn.and_then(|u| known(u.prompt_tokens)),
+            completion_tokens: turn.and_then(|u| known(u.completion_tokens)),
             finish_reason: None,
             outcome: outcome.into(),
-            first_token_ms,
+            first_token_ms: None,
             elapsed_ms: started.elapsed().as_millis() as u64,
             error,
             request_file: None,

@@ -49,7 +49,16 @@ pub enum Visibility {
     Internal,
 }
 
-pub use kk_llm::{SectionSpeed, ToolCall, Usage};
+pub use kk_llm::{SectionSpeed, ToolCall, Usage, UsageScope};
+
+/// One cumulative CLI reading, stored separately from additive call counts.
+/// An ExternalSession event binds it to the agent, engine and thread.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SessionTotals {
+    pub input: u64,
+    pub cached: Option<u64>,
+    pub output: u64,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -238,6 +247,14 @@ pub enum EventKind {
         /// KodoKuru's estimate (the server's count is `prompt_tokens`).
         est_prompt_tokens: u32,
         context_window: u32,
+        /// Request and turn counts can be added. A session report cannot.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage_scope: Option<UsageScope>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_totals: Option<SessionTotals>,
+        /// Cache hits are included in prompt_tokens.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cached_input_tokens: Option<u32>,
         /// Tokens reported by the server; absent = not reported (unknown).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt_tokens: Option<u32>,

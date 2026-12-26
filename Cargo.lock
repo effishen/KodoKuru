@@ -1197,7 +1197,7 @@ dependencies = [
 [[package]]
 name = "kcore"
 version = "0.1.0"
-source = "git+https://github.com/effishen/KCore.git?rev=2261867dc0b406e4490fff10677b427f84ac09ea#2261867dc0b406e4490fff10677b427f84ac09ea"
+source = "git+https://github.com/effishen/KCore.git?rev=c53e011be9cfa862d487f240f474864106fa2c43#c53e011be9cfa862d487f240f474864106fa2c43"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
