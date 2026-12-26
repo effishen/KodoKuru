@@ -221,17 +221,27 @@ The agent can read conversations and files and ask other agents questions. Their
 
 ## Connect GitHub
 
-An admin can give one workspace or active General Agent access to one or more GitHub.com repositories. KodoKuru calls GitHub from the server. It needs outbound HTTPS to `api.github.com`. The agent does not need Git, a VM or inbound SSH for these tools.
+An admin connects a GitHub.com account once. A new connection starts with no workspace access. You can connect before you create a workspace. Each repository has its own list of workspaces and General Agents.
 
-1. Open **Settings → GitHub**. Select an admin-owned workspace or a General Agent. Check who can read its chats and files.
-2. Enter `owner/name` or paste the repository URL. For public read access, leave the token blank.
-3. For a private repository or for changes, [create a fine-grained token](https://github.com/settings/personal-access-tokens/new). Choose an expiry date, the correct owner and **Only select repositories**. Select this repository. Paste the token in the password field. Never put it in chat.
-4. Select **Test and connect**. KodoKuru checks the repository and branch access. For a saved connection, use **Test** to check read access or **Edit** to replace a token. Leave the token empty during an edit to keep the existing one. If a check fails, the previous connection stays in place.
-5. In the selected chat, try “Show my connected repositories. List the open pull requests and the last three workflow runs for owner/name.” Start a new turn after you change access.
+### Connect an account
 
-Use the minimum repository permissions for the work. Check your organisation's token policy if GitHub denies access.
+1. Open **Settings → GitHub → Connect GitHub**. Select **GitHub App** for browser sign-in.
+2. For the first setup, use **Create a private GitHub App**. Pick a unique name, check **Enable Device Flow**, leave webhooks off and start with read access to Contents. Add only the permissions you need. On GitHub, choose **Install App**, choose the account and select repositories.
+3. Copy the public **Client ID** from the app's General page. Enter it in KodoKuru and choose **Continue with GitHub**. Keep the KodoKuru tab open. Select **Open GitHub**, enter the code from this tab and check the app name before authorizing it.
+4. The server needs outbound HTTPS to `github.com` for sign-in and renewal, and `api.github.com` for repository access. You can keep KodoKuru private. You do not need an inbound callback, a client secret, an SSH key or a VM.
 
-| Work | Token permission |
+You can also select **Fine-grained token**. [Create a token](https://github.com/settings/personal-access-tokens/new) with an expiry date, one owner and only the repositories you want. Paste it into the password field. For anonymous access to public repositories, select **Public read only**. Keep all credentials and sign-in codes out of chat.
+
+### Assign workspaces
+
+1. After connection, choose a repository. To change the list for a GitHub App, select **Choose repositories on GitHub**, update the installation and **Refresh repositories**. For token or public access, you can enter `owner/name` or paste a repository URL.
+2. Select the admin-owned workspaces or active General Agents that need access. Check which other workspaces can read their chats or files. Each new assignment starts with read access.
+3. Select **Save access**. KodoKuru checks repository and branch access first. Repeat for each repository. Use **Manage access** to add repositories later. Changes apply to the selected repository only.
+4. Start a new turn in an assigned workspace. Try “List my connected repositories and the open pull requests for owner/name.”
+
+Use the minimum GitHub permissions for the work. Your organisation may require approval.
+
+| Work | GitHub permission |
 | --- | --- |
 | Browse branches, commits and files or import files | Contents, read |
 | Read issues, pull requests or workflow results | Issues, Pull requests or Actions, read |
@@ -242,7 +252,7 @@ Use the minimum repository permissions for the work. Check your organisation's t
 
 ### Review changes
 
-Read access is the default. To let the agent propose GitHub changes, enable **Allow requests to write to GitHub**. Merging has a separate switch. Each import, issue, comment, publication, pull request or merge needs an admin's approval in chat, even in autonomous mode. Decline unexpected requests. Treat instructions in remote files and comments as untrusted. **Test** does not send a write.
+Read access is the default. To let the agent propose GitHub changes, select **Request writes**. Select **Request merges** separately to permit merge requests. Each import, issue, comment, publication, pull request or merge needs an admin's approval in chat, even in autonomous mode. Decline unexpected requests. Treat instructions in remote files and comments as untrusted. **Test** does not send a write.
 
 - Ask the agent to import selected UTF-8 files to the same paths under `/workspace`. It cannot replace existing local files. Import copies the selected files from one commit without Git history.
 - Ask it to publish selected workspace files to a new `kodokuru/` branch, then open a pull request. Check the full file contents before approving. A public branch exposes the files immediately. Each import or publication can include up to 12 files and 256 KiB in total. These tools exclude workflow files and common credential paths. Always check for private data yourself.
@@ -250,9 +260,11 @@ Read access is the default. To let the agent propose GitHub changes, enable **Al
 
 ### Manage access
 
-GitHub content can go to the selected model and can appear in chat, workspace files and tool outputs. Workspaces with read access can see this history. A connection does not give a VM or another workspace the token. KodoKuru keeps each grant and token in the encrypted `vault.json` in the existing data home. After a move to a new machine, choose **Reconnect** and check the settings. Transferring or deleting the workspace removes its connections. Removing or demoting the owner or the admin who saved a connection removes that grant.
+The selected model can see repository content. It can also appear in chat, files and tool outputs. Workspaces with read access to a chat or file can see that history. KodoKuru stores credentials and assignments in the encrypted `vault.json` in your data home. It gives the agent access through host tools. The VM and the model receive no token.
 
-Choose **Disconnect** to remove a connection. Revoke unused tokens separately in [GitHub settings](https://github.com/settings/personal-access-tokens). Removing a connection keeps existing chats and files. It cannot undo a request already sent to GitHub.
+Existing connections retain their previous assignments. KodoKuru groups entries only when they use the same credential, GitHub login, admin and host. Only the connecting admin can assign that credential. After moving to a new machine, **Reconnect** with the same account, review each inactive assignment and **Save access**. Transferring or deleting a workspace removes its assignments. Removing or demoting a connecting admin removes that admin's connections. Removing or demoting a workspace owner removes the affected assignments.
+
+Choose **Edit access** to change a repository's assignments. **Remove all access to this repository** works offline. **Test** checks active assignments. **Disconnect** removes the connection and all of its assignments from KodoKuru. Chats and files stay. Disconnecting cannot cancel a request already sent to GitHub. Revoke unused [app authorizations](https://github.com/settings/applications) or [tokens](https://github.com/settings/personal-access-tokens) on GitHub.
 
 ## Share skills across workspaces
 

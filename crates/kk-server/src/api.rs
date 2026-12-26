@@ -832,8 +832,8 @@ pub async fn codex_logout(State(st): State<AppState>, _a: Admin) -> R {
 }
 
 // GitHub grants are managed by admins only. Never return a vault record.
-pub async fn github_connections(State(st): State<AppState>, _a: Admin) -> R {
-    Ok(Json(kk_agent::github::settings(&st.rt).await?))
+pub async fn github_connections(State(st): State<AppState>, Admin(a): Admin) -> R {
+    Ok(Json(kk_agent::github::settings(&st.rt, &a.user.id).await?))
 }
 
 pub async fn connect_github(
@@ -842,10 +842,42 @@ pub async fn connect_github(
     Ok(Json(kk_agent::github::connect(&st.rt, &a.user.id, r).await?))
 }
 
-pub async fn test_github(
-    State(st): State<AppState>, _a: Admin, Path(revision): Path<String>,
+pub async fn begin_github(
+    State(st): State<AppState>, Admin(a): Admin, Json(r): Json<kk_agent::github::Device>,
 ) -> R {
-    Ok(Json(kk_agent::github::test(&st.rt, &revision).await?))
+    Ok(Json(kk_agent::github::begin(&st.rt, &a.user.id, r).await?))
+}
+
+pub async fn poll_github(
+    State(st): State<AppState>, Admin(a): Admin, Path(id): Path<String>,
+) -> R {
+    Ok(Json(kk_agent::github::poll(&st.rt, &a.user.id, &id).await?))
+}
+
+pub async fn cancel_github(
+    State(st): State<AppState>, Admin(a): Admin, Path(id): Path<String>,
+) -> R {
+    kk_agent::github::cancel(&st.rt, &a.user.id, &id).await;
+    Ok(Json(json!({"ok":true})))
+}
+
+pub async fn github_repositories(
+    State(st): State<AppState>, Admin(a): Admin, Path(revision): Path<String>,
+) -> R {
+    Ok(Json(kk_agent::github::repositories(&st.rt, &a.user.id, &revision).await?))
+}
+
+pub async fn assign_github(
+    State(st): State<AppState>, Admin(a): Admin, Path(revision): Path<String>,
+    Json(r): Json<kk_agent::github::Access>,
+) -> R {
+    Ok(Json(kk_agent::github::assign(&st.rt, &a.user.id, &revision, r).await?))
+}
+
+pub async fn test_github(
+    State(st): State<AppState>, Admin(a): Admin, Path(revision): Path<String>,
+) -> R {
+    Ok(Json(kk_agent::github::test(&st.rt, &a.user.id, &revision).await?))
 }
 
 pub async fn disconnect_github(
