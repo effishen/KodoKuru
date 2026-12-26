@@ -1405,6 +1405,71 @@ textarea.code {
   border-bottom: 1px solid var(--border);
   vertical-align: top;
 }
+.github-settings,
+.github-review {
+  overflow-wrap: anywhere;
+}
+.github-head,
+.github-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.github-head h2 {
+  font-size: 18px;
+  margin: 0;
+}
+.github-link {
+  border-bottom: 1px solid var(--border);
+  padding: 12px 0;
+}
+.github-link > div,
+.github-pair > label,
+.github-pair input,
+.github-pair select {
+  min-width: 0;
+}
+.github-settings .row-actions {
+  margin: 0;
+}
+.github-settings fieldset {
+  min-width: 0;
+  margin-inline: 0;
+  padding: 16px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.github-settings legend {
+  font-weight: 600;
+  padding: 0 6px;
+}
+.github-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+  gap: 12px;
+}
+.github-note {
+  background: var(--panel);
+  padding: 10px 12px;
+  border-radius: 8px;
+}
+.github-settings summary,
+.github-review summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.github-review details {
+  padding: 5px 0;
+}
+.github-review strong {
+  color: var(--warn);
+}
+.github-review pre {
+  unicode-bidi: plaintext;
+}
 .secret-list {
   list-style: none;
   padding: 0;

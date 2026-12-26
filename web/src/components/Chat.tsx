@@ -88,6 +88,10 @@ function parseArgs(a: string): Record<string, any> {
 function toolSummary(c: ToolCall): string {
   const a = parseArgs(c.arguments);
   switch (c.name) {
+    case "github_read":
+    case "github_import":
+    case "github_write":
+      return [a.repository, a.action, a.path, a.branch, a.number ? "#" + a.number : ""].filter(Boolean).join(" · ");
     case "run_command":
       return a.command ?? "";
     case "read_file":
@@ -166,6 +170,9 @@ const TOOL_LABEL: Record<string, string> = {
   WebFetch: "Fetched",
   WebSearch: "Searched the web",
   run_command: "Ran",
+  github_read: "Read GitHub",
+  github_import: "Import from GitHub",
+  github_write: "Change on GitHub",
   read_file: "Read",
   write_file: "Wrote",
   edit_file: "Edited",
@@ -397,6 +404,53 @@ function Collapsible({
   );
 }
 
+function GitHubReview({ request }: { request: Record<string, any> }) {
+  const d = request.details ?? {};
+  const pull = d.pull_request;
+  const destination = pull ? "pull/" + pull.number : d.endpoint === "pulls" ? "pulls" : d.endpoint?.split("/comments")[0];
+  const link = "https://github.com/" + request.repository + (destination ? "/" + destination : "");
+  return (
+    <div className="github-review">
+      <div className="small">
+        <a href={link} target="_blank" rel="noreferrer">{request.repository}{pull ? " #" + pull.number : ""}</a>
+        {request.account && <> · @{request.account}</>}
+        {request.visibility === "public" && request.action !== "Import files" && <strong> · Public change</strong>}
+      </div>
+      {d.request && (
+        <>
+          {d.request.head && <div>{d.request.head} → {d.request.base} · <code>{d.head_sha}</code></div>}
+          {d.endpoint?.endsWith("/comments") && <b>Issue or pull request #{d.endpoint.split("/")[1]}</b>}
+          {d.request.title && <p><b>{d.request.title}</b></p>}
+          <pre className="skill-body">{d.request.body}</pre>
+        </>
+      )}
+      {pull && (
+        <>
+          <p><b>{pull.title}</b></p>
+          <div>{pull.head} → {pull.base}</div>
+          <div>Head commit · <code>{pull.head_sha}</code></div>
+          <div>Base commit · <code>{pull.base_sha}</code></div>
+          <p>Check the changes and CI results on GitHub before you approve this merge.</p>
+        </>
+      )}
+      {Array.isArray(d.files) && (
+        <>
+          {d.message && <p><b>{d.message}</b></p>}
+          {d.branch && <div>Branch · <code>{d.branch}</code></div>}
+          <div>{d.commit ? "Source" : "Parent"} · <code>{d.commit ?? d.parent}</code></div>
+          <p>{d.commit ? "Create these files in /workspace. Existing files stay unchanged." : "Publish the full contents of these files. Check for private data first."}</p>
+          {d.files.map((file: { path: string; content: string }) => (
+            <details key={file.path}>
+              <summary><code>{file.path}</code></summary>
+              <pre className="skill-body">{file.content || "(empty file)"}</pre>
+            </details>
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
+
 function ApprovalCard({
   ev,
   pending,
@@ -418,6 +472,7 @@ function ApprovalCard({
   const [draft, setDraft] = useState<ProposedEnv[] | null>(
     proposal?.environments ?? null,
   );
+  const github = ev.tool === "github_import" || ev.tool === "github_write" ? parseArgs(ev.arguments) : null;
   const isPlan = ev.tool === "submit_plan";
   const isPublish = ev.tool === "publish_skill";
   const isRename = ev.tool === "rename_shared_skill";
@@ -489,6 +544,7 @@ function ApprovalCard({
       ) : (
         <div className="approval-summary">{ev.summary}</div>
       )}
+      {github && <GitHubReview request={github} />}
       {change && (
         <>
           <p className="small">
@@ -541,7 +597,7 @@ function ApprovalCard({
             onChange={(e) => setNote(e.target.value)}
           />
           <button
-            className={isDelete ? "btn danger" : "btn primary"}
+            className={isDelete || github?.details?.pull_request ? "btn danger" : "btn primary"}
             disabled={busy}
             onClick={() => act(true)}
           >
@@ -551,7 +607,7 @@ function ApprovalCard({
                 ? "Approve plan"
                 : isPublish
                   ? "Share skill"
-                  : isRename ? "Rename shared skill" : isDelete ? "Delete shared skill" : "Approve"}
+                  : isRename ? "Rename shared skill" : isDelete ? "Delete shared skill" : github?.action ?? "Approve"}
           </button>
           <button
             className="btn ghost"

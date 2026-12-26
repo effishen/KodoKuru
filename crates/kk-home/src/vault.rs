@@ -162,6 +162,34 @@ struct VaultFileV1 {
     updated_at: kk_core::Timestamp,
 }
 
+// A reserved record in the existing encrypted map. It cannot be addressed
+// by an engine's secret: reference or by the general secrets API.
+const GITHUB: &str = "@github/connections-v1";
+
+/// Internal vault record only. Never serialize this to a response or event.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct GitHubLink {
+    pub revision: String,
+    pub workspace: String,
+    pub created: kk_core::Timestamp,
+    pub owner: String,
+    pub admin: String,
+    pub machine: String,
+    pub repository: String,
+    pub repo_id: u64,
+    pub private: bool,
+    pub account: String,
+    pub token: String,
+    pub write: bool,
+    pub merge: bool,
+}
+
+impl Drop for GitHubLink {
+    fn drop(&mut self) {
+        self.token.zeroize();
+    }
+}
+
 /// An unlocked vault. Holds the master key in memory until dropped.
 pub struct UnlockedVault {
     path: PathBuf,
@@ -669,8 +697,7 @@ impl UnlockedVault {
             }
         }
         check_admins(&users)?;
-        self.file.users = users;
-        self.persist()?;
+        self.save_accounts(users, (role == Some(Role::Member)).then_some(id))?;
         Ok(self.user(id).expect("exists"))
     }
 
@@ -686,8 +713,20 @@ impl UnlockedVault {
             bail!("no such user");
         }
         check_admins(&users)?;
-        self.file.users = users;
-        self.persist()
+        self.save_accounts(users, Some(id))
+    }
+
+    // Revoke grants in the same atomic vault update as the role change.
+    fn save_accounts(&mut self, users: Vec<UserRecord>, revoke: Option<&str>) -> Result<()> {
+        let mut links = self.github_links()?;
+        let before = links.len();
+        links.retain(|g| Some(g.owner.as_str()) != revoke && Some(g.admin.as_str()) != revoke);
+        let previous = std::mem::replace(&mut self.file.users, users);
+        let result = if before == links.len() { self.persist() } else { self.save_github_links(&links) };
+        if result.is_err() {
+            self.file.users = previous;
+        }
+        result
     }
 
     /// Replace the recovery key; returns the new one.
@@ -705,11 +744,40 @@ impl UnlockedVault {
     }
 
     pub fn get(&self, name: &str) -> Option<&str> {
+        if name == GITHUB {
+            return None;
+        }
         self.secrets.get(name).map(String::as_str)
     }
 
     pub fn names(&self) -> Vec<String> {
-        self.secrets.keys().cloned().collect()
+        self.secrets.keys().filter(|k| k.as_str() != GITHUB).cloned().collect()
+    }
+
+    pub fn github_links(&self) -> Result<Vec<GitHubLink>> {
+        match self.secrets.get(GITHUB) {
+            Some(data) => serde_json::from_str(data).context("Cannot read GitHub connections"),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Make the change durable or restore the old grants in memory.
+    pub fn save_github_links(&mut self, links: &[GitHubLink]) -> Result<()> {
+        let value = serde_json::to_string(links)?;
+        let old = self.secrets.insert(GITHUB.into(), value);
+        if let Err(error) = self.persist() {
+            if let Some(mut rejected) = self.secrets.remove(GITHUB) {
+                rejected.zeroize();
+            }
+            if let Some(previous) = old {
+                self.secrets.insert(GITHUB.into(), previous);
+            }
+            return Err(error);
+        }
+        if let Some(mut previous) = old {
+            previous.zeroize();
+        }
+        Ok(())
     }
 
     pub fn set(&mut self, name: &str, value: &str) -> Result<()> {
@@ -719,6 +787,7 @@ impl UnlockedVault {
     }
 
     pub fn remove(&mut self, name: &str) -> Result<bool> {
+        anyhow::ensure!(name != GITHUB, "Use Settings → GitHub to disconnect a repository.");
         let had = self.secrets.remove(name).is_some();
         if had {
             self.persist()?;

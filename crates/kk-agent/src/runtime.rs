@@ -226,10 +226,16 @@ impl Runtime {
     pub async fn secret_values(&self) -> Vec<(String, String)> {
         let g = self.vault.read().await;
         let Some(v) = g.as_ref() else { return vec![] };
-        v.names()
+        let mut entries: Vec<_> = v.names()
             .into_iter()
             .filter_map(|n| v.get(&n).map(|x| (n.clone(), x.to_string())))
-            .collect()
+            .collect();
+        for link in v.github_links().unwrap_or_default() {
+            if !link.token.is_empty() {
+                entries.push(("GitHub".into(), link.token.clone()));
+            }
+        }
+        entries
     }
 
     pub async fn resolve_key(&self, spec: &str) -> Result<Option<String>> {
@@ -716,6 +722,9 @@ impl Runtime {
         let w = self.workspace(id).await.context("no such workspace")?;
         w.erase().await?;
         let _guard = self.reference_guard.lock().await;
+        if self.vault_exists() {
+            crate::github::forget(self, id).await?;
+        }
         self.workspaces.write().await.remove(id);
         for other in self.workspaces().await {
             let m = other.manifest();

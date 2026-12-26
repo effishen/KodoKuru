@@ -203,6 +203,41 @@ Only admins can set a group on an admin-owned workspace. Groups skip the workspa
 
 The agent can read conversations and files and ask other agents questions. Their content can reach the model you choose. Review the group before saving. Existing VM mounts update at the next VM start. Stop active runs and VMs before removing access to their files. Removing access cannot undo information already read. Transferring a workspace clears its outgoing access. A member can select only their own workspaces.
 
+## Connect GitHub
+
+An admin can give one workspace or active General Agent access to one or more GitHub.com repositories. KodoKuru calls GitHub from the server. It needs outbound HTTPS to `api.github.com`. The agent does not need Git, a VM or inbound SSH for these tools.
+
+1. Open **Settings → GitHub**. Select an admin-owned workspace or a General Agent. Check who can read its chats and files.
+2. Enter `owner/name` or paste the repository URL. For public read access, leave the token blank.
+3. For a private repository or for changes, [create a fine-grained token](https://github.com/settings/personal-access-tokens/new). Choose an expiry date, the correct owner and **Only select repositories**. Select this repository. Paste the token in the password field. Never put it in chat.
+4. Select **Test and connect**. KodoKuru checks the repository and branch access. For a saved connection, use **Test** to check read access or **Edit** to replace a token. Leave the token empty during an edit to keep the existing one. If a check fails, the previous connection stays in place.
+5. In the selected chat, try “Show my connected repositories. List the open pull requests and the last three workflow runs for owner/name.” Start a new turn after you change access.
+
+Use the minimum repository permissions for the work. Check your organisation's token policy if GitHub denies access.
+
+| Work | Token permission |
+| --- | --- |
+| Browse branches, commits and files or import files | Contents, read |
+| Read issues, pull requests or workflow results | Issues, Pull requests or Actions, read |
+| Open issues or add issue comments | Issues, write |
+| Open pull requests or add pull request comments | Pull requests, write |
+| Publish files to a branch | Contents, write |
+| Merge a pull request | Contents, write and Pull requests, read |
+
+### Review changes
+
+Read access is the default. To let the agent propose GitHub changes, enable **Allow requests to write to GitHub**. Merging has a separate switch. Each import, issue, comment, publication, pull request or merge needs an admin's approval in chat, even in autonomous mode. Decline unexpected requests. Treat instructions in remote files and comments as untrusted. **Test** does not send a write.
+
+- Ask the agent to import selected UTF-8 files to the same paths under `/workspace`. It cannot replace existing local files. Import copies the selected files from one commit without Git history.
+- Ask it to publish selected workspace files to a new `kodokuru/` branch, then open a pull request. Check the full file contents before approving. A public branch exposes the files immediately. Each import or publication can include up to 12 files and 256 KiB in total. These tools exclude workflow files and common credential paths. Always check for private data yourself.
+- Ask it to check workflow runs and jobs. If you enabled merges, review the pull request and checks on GitHub. Only non-draft pull requests from a `kodokuru/` branch in the same repository to its default branch qualify. The merge requires the reviewed head commit. GitHub rules apply. There are no force pushes, direct default branch writes or remote file deletions.
+
+### Manage access
+
+GitHub content can go to the selected model and can appear in chat, workspace files and tool outputs. Workspaces with read access can see this history. A connection does not give a VM or another workspace the token. KodoKuru keeps each grant and token in the encrypted `vault.json` in the existing data home. After a move to a new machine, choose **Reconnect** and check the settings. Transferring or deleting the workspace removes its connections. Removing or demoting the owner or the admin who saved a connection removes that grant.
+
+Choose **Disconnect** to remove a connection. Revoke unused tokens separately in [GitHub settings](https://github.com/settings/personal-access-tokens). Removing a connection keeps existing chats and files. It cannot undo a request already sent to GitHub.
+
 ## Share skills across workspaces
 
 Ask your agent to save a repeatable procedure as a skill. Say if it should also share it. A local save and a publication are separate actions. The library is available to **everyone with an account**. Keep customer data, workspace files and private instructions out of it.

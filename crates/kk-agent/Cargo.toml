@@ -26,6 +26,7 @@ walkdir.workspace = true
 globset.workspace = true
 rand.workspace = true
 libc.workspace = true
+rustix = { version = "1", features = ["fs"] }
 chrono.workspace = true
 reqwest.workspace = true
 sha2.workspace = true
