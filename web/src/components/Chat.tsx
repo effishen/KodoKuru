@@ -2022,6 +2022,59 @@ function HistoryControl({ history, load }: { history: History; load: () => void 
   );
 }
 
+function atLatest(el: HTMLDivElement) {
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= 8;
+}
+
+/** Keep scroll updates local to the button, even in a long conversation. */
+export function JumpToLatest({
+  scroller,
+  follow,
+}: {
+  scroller: React.RefObject<HTMLDivElement>;
+  follow: React.MutableRefObject<boolean>;
+}) {
+  const [visible, setVisible] = useState(false);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const measure = () => {
+      follow.current = atLatest(el);
+      setVisible(!follow.current);
+    };
+    // The draft, side panel or an expanded tool can change the distance
+    // to the last message without a scroll event.
+    const resize = new ResizeObserver(measure);
+    resize.observe(el);
+    if (el.firstElementChild) resize.observe(el.firstElementChild);
+    el.addEventListener("scroll", measure);
+    return () => {
+      resize.disconnect();
+      el.removeEventListener("scroll", measure);
+    };
+  }, [scroller, follow]);
+
+  if (!visible) return null;
+  return (
+    <button
+      type="button"
+      className="jump-latest"
+      aria-label="Jump to latest"
+      title="Jump to latest"
+      onPointerDown={(e) => e.preventDefault()}
+      onClick={() => {
+        const el = scroller.current;
+        if (!el) return;
+        follow.current = true;
+        el.scrollTop = el.scrollHeight;
+        setVisible(false);
+      }}
+    >
+      <Send size={21} />
+    </button>
+  );
+}
+
 export function Chat({
   ws,
   suspended,
@@ -2096,8 +2149,8 @@ export function Chat({
     if (!el) return;
     const up = el.scrollTop < previousTop.current;
     recordPosition(el);
-    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-    if (up && el.scrollTop < 180 && canLoadOlder) loadOlder();
+    // Hiding the button gives the chat more height and can lower scrollTop.
+    if (up && el.scrollTop < 180 && canLoadOlder && !atLatest(el)) loadOlder();
   };
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -2262,6 +2315,7 @@ export function Chat({
           )}
         </HistoryRows>
       </div>
+      {history.ready && !empty && <JumpToLatest scroller={scroller} follow={stick} />}
       <div className="composer-wrap">
         {history.ready && history.syncError && (
           <div className="chat-history-control" role="alert">
