@@ -179,6 +179,18 @@
 .kc-by time {
   margin-left: 4px;
 }
+.kc-sources {
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.kc-sources > div {
+  max-width: calc(100% - 32px);
+}
+.kc-sources .kc-help-text {
+  /* Include the chat's bottom padding so opening details stays at the latest reply. */
+  scroll-margin-bottom: 40px;
+}
 .kc-answer {
   white-space: pre-wrap;
   line-height: 1.65;

@@ -39,7 +39,14 @@ type Draft = {
   request: number;
   target_request: number;
 };
-type Turn = { at: number; question: string; answer: string; drafts: Draft[] };
+type UpdateSource = { id: string; name: string; messages: number; checklist: number };
+type Turn = {
+  at: number;
+  question: string;
+  answer: string;
+  drafts: Draft[];
+  sources?: UpdateSource[];
+};
 type Options = {
   engine: string;
   project_updates: boolean;
@@ -547,6 +554,9 @@ export function KuruCho({
                     <div className="row assistant">
                       <div className="md kc-answer">{t.answer}</div>
                     </div>
+                    {!!t.sources?.length && (
+                      <UpdateSources sources={t.sources} />
+                    )}
                     {t.drafts.map((d) => {
                       const job = data.jobs.find((j) => j.draft.id === d.id);
                       return (
@@ -1080,12 +1090,34 @@ export function KuruChoSettings({ speech }: { speech?: boolean }) {
   return <Preferences data={data} speech={speech} />;
 }
 
+function UpdateSources({ sources }: { sources: UpdateSource[] }) {
+  const summary =
+    sources.length === 1 ? sources[0].name : `${sources.length} chats`;
+  const available = sources.some((s) => s.messages || s.checklist);
+  const counts = sources.map(({ name, messages, checklist }) =>
+    messages || checklist
+      ? `${name} · ${messages} message excerpt${messages === 1 ? "" : "s"} · ${checklist} checklist item${checklist === 1 ? "" : "s"}`
+      : `${name} · No recent public messages or checklist items`,
+  );
+  return (
+    <div className="kc-option kc-sources small muted">
+      <div>
+        {available ? "Updates from" : "No updates from"} {summary}
+      </div>
+      <Help label={`updates from ${summary}`}>
+        {`What the model received for this reply\n${counts.join("\n")}\nEach chat still checks its own work.`}
+      </Help>
+    </div>
+  );
+}
+
 function Help({ label, children }: { label: string; children: string }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const id = useId();
   useEffect(() => {
     if (!open) return;
+    document.getElementById(id)?.scrollIntoView({ block: "nearest" });
     function outside(e: MouseEvent) {
       if (
         !button.current?.contains(e.target as Node) &&
@@ -1244,14 +1276,15 @@ function Preferences({ data, speech }: { data: Desk; speech?: boolean }) {
             Read project updates
           </label>
           <Help label="project updates">
-            KuruCho can request up to four recent messages and six checklist
-            items per chat. It cannot open files, use the terminal or approve
-            work. Changing the model turns this off.
+            KuruCho refreshes the same chat on direct follow-ups. It can read
+            up to four public message excerpts and six checklist items per chat,
+            from up to six chats per question. It cannot open files, use the
+            terminal or approve work. Changing the model turns this off.
           </Help>
           <span className="small muted">
-            Allow this model to read recent chat excerpts and checklists from
-            all workspaces and agents, including other users’ projects. A hosted
-            model receives this data too.
+            KuruCho sends updates from each workspace or agent you name to
+            this model, even if it is hosted online. The model can also request
+            updates from other users’ projects.
           </span>
         </div>
       )}
