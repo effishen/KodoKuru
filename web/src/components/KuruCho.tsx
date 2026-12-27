@@ -9,6 +9,7 @@ import {
 import { confirmDialog } from "./Dialog";
 import { api } from "../api";
 import { HostLabel } from "./Auth";
+import { JumpToLatest } from "./Chat";
 import { Close, Gear, Menu, Panel, Plus, Send, StopIcon } from "./Icons";
 import { listen, recognition } from "./KuruVoice";
 import "./KuruCho.css";
@@ -377,10 +378,10 @@ export function KuruCho({
     el.style.height = "auto";
     el.style.height = el.scrollHeight + "px";
   }, [question, !!data]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (log.current && follow.current && (data?.chat.length || pending))
       log.current.scrollTop = log.current.scrollHeight;
-  }, [data?.chat.length, data?.chat.at(-1)?.at, pending, busy]);
+  }, [data?.chat.length, data?.chat.at(-1)?.at, pending, busy, question]);
   useEffect(() => {
     if (!narrow && !panelOpen && data) input.current?.focus();
   }, [!!data, narrow, panelOpen]);
@@ -505,16 +506,7 @@ export function KuruCho({
           <div className="empty-main">{!error && "Checking status…"}</div>
         ) : (
           <div className="chat">
-            <div
-              className="chat-scroll"
-              role="log"
-              ref={log}
-              onScroll={(e) => {
-                const el = e.currentTarget;
-                follow.current =
-                  el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-              }}
-            >
+            <div className="chat-scroll" role="log" ref={log}>
               <div className="chat-inner">
                 {!data.chat.length && !pending && (
                   <div className="welcome">
@@ -592,6 +584,9 @@ export function KuruCho({
                 )}
               </div>
             </div>
+            {(data.chat.length > 0 || pending) && (
+              <JumpToLatest scroller={log} follow={follow} />
+            )}
             <div className="composer-wrap">
               <div className="composer">
                 <textarea
