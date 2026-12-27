@@ -2080,6 +2080,9 @@ pub async fn put_settings(
 #[derive(Deserialize)]
 pub struct EventsQ {
     #[serde(default)]
+    latest: bool,
+    before: Option<i64>,
+    #[serde(default)]
     after: i64,
     #[serde(default)]
     limit: Option<u32>,
@@ -2094,6 +2097,30 @@ pub async fn get_events(
     Query(q): Query<EventsQ>,
 ) -> R {
     let w = ws(&st, &a, &id).await?;
+    if q.latest || q.before.is_some() {
+        if q.agent.is_some() || q.after != 0 || (q.latest && q.before.is_some()) {
+            return Err(err(StatusCode::BAD_REQUEST, "Select one history range."));
+        }
+        let limit = q.limit.unwrap_or(80).clamp(1, 200) as usize;
+        let (events, next) = w.store().history_before(q.before, limit)?;
+        let mut pending = Vec::new();
+        if let (true, Some(boundary)) = (q.latest, next) {
+            for item in w.pending_approvals() {
+                let (Some(agent), Some(id)) =
+                    (item["agent_id"].as_str(), item["approval_id"].as_str())
+                else {
+                    continue;
+                };
+                if let Some(event) = w.store().approval_request(agent, id)? {
+                    if event.seq < boundary {
+                        pending.push(event);
+                    }
+                }
+            }
+        }
+        pending.sort_by_key(|e| e.seq);
+        return Ok(Json(json!({"events": events, "before": next, "pending": pending})));
+    }
     let events = match q.agent {
         Some(a) => w.store().agent_events(&a, q.after)?,
         None => w

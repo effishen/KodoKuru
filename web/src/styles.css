@@ -506,6 +506,25 @@ code {
   flex-direction: column;
   gap: 18px;
 }
+.chat-history-control {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.chat-history-loading {
+  margin-top: 12vh;
+}
+.composer-wrap > .chat-history-control {
+  margin-bottom: 10px;
+}
+.chat-scroll[data-away-from-top] .chat-history-earlier:not(:focus-within) {
+  opacity: 0;
+  pointer-events: none;
+}
 .welcome {
   margin: 12vh 0 4vh;
   text-align: center;

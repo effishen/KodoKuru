@@ -22,69 +22,177 @@ const DETAIL_EVENTS = new Set([
   "verification",
 ]);
 
+const PAGE_SIZE = 80;
+type HistoryPage = { events: KEvent[]; before: number | null; pending: KEvent[] };
+type HistoryState = {
+  events: KEvent[];
+  ready: boolean;
+  before: number | null;
+  loadingOlder: boolean;
+  olderError: boolean;
+  syncError: boolean;
+};
+const initialHistory: HistoryState = {
+  events: [], ready: false, before: null, loadingOlder: false,
+  olderError: false, syncError: false,
+};
+
+// Live delivery can overlap either an initial snapshot or reconnect replay.
+function mergeEvents(current: KEvent[], incoming: KEvent[]) {
+  if (!incoming.length) return current;
+  if (!current.length || current.at(-1)!.seq < incoming[0].seq) return [...current, ...incoming];
+  if (incoming.at(-1)!.seq < current[0].seq) return [...incoming, ...current];
+  const bySeq = new Map(current.map((e) => [e.seq, e]));
+  for (const event of incoming) bySeq.set(event.seq, event);
+  return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
+}
+
+// Keep the older-page boundary independent of live delivery. In particular,
+// a pending approval outside the loaded window must not skip a whole page.
+function openHistory(
+  id: string,
+  signal: AbortSignal,
+  update: (f: (prev: HistoryState) => HistoryState) => void,
+) {
+  const path = `/workspaces/${id}/events?`;
+  let before: number | null = null;
+  let through: number | null = null;
+  let loadingOlder = false;
+  let syncing = false;
+  let replay = false;
+
+  const sync = async () => {
+    if (signal.aborted) return;
+    if (syncing) {
+      replay = true;
+      return;
+    }
+    syncing = true;
+    update((prev) => prev.syncError ? { ...prev, syncError: false } : prev);
+    try {
+      do {
+        replay = false;
+        if (through === null) {
+          const page = await api.get<HistoryPage>(path + `latest=true&limit=${PAGE_SIZE}`, signal);
+          if (signal.aborted) return;
+          before = page.before;
+          through = page.events.at(-1)?.seq ?? 0;
+          const first = mergeEvents(page.events, page.pending);
+          update((prev) => ({ ...prev, ready: true, before: page.before, events: mergeEvents(first, prev.events) }));
+        } else {
+          const page = await api.get<{ events: KEvent[] }>(path + `after=${through}&limit=${PAGE_SIZE}`, signal);
+          if (signal.aborted) return;
+          if (page.events.length) {
+            through = page.events.at(-1)!.seq;
+            update((prev) => ({ ...prev, events: mergeEvents(prev.events, page.events) }));
+            if (page.events.length === PAGE_SIZE) replay = true;
+          }
+        }
+      } while (replay);
+    } catch {
+      if (!signal.aborted) update((prev) => ({ ...prev, syncError: true }));
+    } finally {
+      syncing = false;
+    }
+  };
+
+  const older = async () => {
+    if (loadingOlder || before === null || signal.aborted) return;
+    loadingOlder = true;
+    update((prev) => ({ ...prev, loadingOlder: true, olderError: false }));
+    try {
+      const page = await api.get<HistoryPage>(path + `before=${before}&limit=${PAGE_SIZE}`, signal);
+      if (signal.aborted) return;
+      before = page.before;
+      update((prev) => ({
+        ...prev, events: mergeEvents(prev.events, page.events),
+        before: page.before, loadingOlder: false,
+      }));
+    } catch {
+      if (!signal.aborted) update((prev) => ({ ...prev, loadingOlder: false, olderError: true }));
+    } finally {
+      loadingOlder = false;
+    }
+  };
+
+  const receive = (event: KEvent) => {
+    if (through !== null && event.seq <= through) return;
+    update((prev) => ({ ...prev, events: mergeEvents(prev.events, [event]) }));
+    // Do not advance past missing events, including those in a pending GET.
+    if (through !== null && event.seq === through + 1 && !syncing) through = event.seq;
+    else void sync();
+  };
+  return { sync, older, receive };
+}
+
+export type History = Omit<HistoryState, "events"> & {
+  loadOlder: () => void;
+  retry: () => void;
+};
+
 /** Everything about one open workspace, kept live over the WebSocket. */
 export function useWorkspace(id: string | null) {
   const [detail, setDetail] = useState<WorkspaceDetail | null>(null);
-  const [events, setEvents] = useState<KEvent[]>([]);
+  const [historyState, setHistory] = useState<HistoryState>(initialHistory);
+  const feed = useRef<(ReturnType<typeof openHistory> & { refresh: () => void }) | null>(null);
   const [streams, setStreams] = useState<Record<string, Stream>>({});
   const [envLogs, setEnvLogs] = useState<Record<string, string[]>>({});
   /** Per agent: "waiting" (prompt being processed) or "generating". */
   const [phases, setPhases] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
-  const lastSeq = useRef(0);
-  const timer = useRef<number | null>(null);
-  // Late responses from a different workspace must never enter this chat.
-  const generation = useRef(0);
-  const latestDetail = useRef(0);
-
-  const refresh = useCallback(() => {
-    if (!id) return;
-    if (timer.current) window.clearTimeout(timer.current);
-    const request = generation.current;
-    const detailRequest = ++latestDetail.current;
-    timer.current = window.setTimeout(() => {
-      api
-        .get<WorkspaceDetail>(`/workspaces/${id}`)
-        .then((value) => {
-          if (request === generation.current && detailRequest === latestDetail.current) setDetail(value);
-        })
-        .catch((e) => {
-          if (request === generation.current && detailRequest === latestDetail.current) setError(String(e.message ?? e));
-        });
-    }, 120);
-  }, [id]);
-
-  const catchUp = useCallback(async () => {
-    if (!id) return;
-    const request = generation.current;
-    const r = await api.get<{ events: KEvent[] }>(`/workspaces/${id}/events?after=${lastSeq.current}&limit=20000`);
-    if (request !== generation.current) return;
-    if (r.events.length) {
-      lastSeq.current = Math.max(lastSeq.current, r.events[r.events.length - 1].seq);
-      setEvents((prev) => {
-        const known = new Set(prev.map((e) => e.seq));
-        return [...prev, ...r.events.filter((e) => !known.has(e.seq))];
-      });
-    }
-  }, [id]);
+  const refresh = useCallback(() => feed.current?.refresh(), []);
 
   useEffect(() => {
     setDetail(null);
-    setEvents([]);
+    setHistory(initialHistory);
     setStreams({});
     setEnvLogs({});
     setPhases({});
     setError(null);
-    lastSeq.current = 0;
     if (!id) return;
-    refresh();
-    const request = generation.current;
-    catchUp().catch((e) => {
-      if (request === generation.current) setError(String(e.message ?? e));
-    });
+    const controller = new AbortController();
+    const { signal } = controller;
+    const history = openHistory(id, signal, setHistory);
+    // Finish the first request even when the workspace is busy. Coalesce
+    // changes during a slow request into one follow-up, not a series of aborts.
+    let timer: number | undefined;
+    let reading = false;
+    let refreshAgain = false;
+    const readDetail = async () => {
+      if (reading) {
+        refreshAgain = true;
+        return;
+      }
+      reading = true;
+      try {
+        const value = await api.get<WorkspaceDetail>(`/workspaces/${id}`, signal);
+        if (signal.aborted) return;
+        setDetail(value);
+        setError(null);
+      } catch (e) {
+        if (!signal.aborted) setError(String(e));
+      } finally {
+        reading = false;
+        if (refreshAgain && !signal.aborted) {
+          refreshAgain = false;
+          refresh();
+        }
+      }
+    };
+    const refresh = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(readDetail, 120);
+    };
+    feed.current = { ...history, refresh };
+    void history.sync();
+    void readDetail();
     const unsubscribe = live.subscribe((m) => {
+      if (m.live === "disconnected" || m.live === "resync") {
+        setStreams({});
+        setPhases({});
+      }
       if (m.live === "connected" || m.live === "resync") {
-        catchUp().catch(() => {});
+        void history.sync();
         refresh();
         return;
       }
@@ -98,9 +206,7 @@ export function useWorkspace(id: string | null) {
         refresh();
       } else if (m.live === "event") {
         const ev: KEvent = m.event;
-        if (ev.seq <= lastSeq.current) return;
-        lastSeq.current = ev.seq;
-        setEvents((prev) => [...prev, ev]);
+        history.receive(ev);
         if ((ev.type === "assistant" || ev.type === "run_state") && ev.agent_id) {
           setStreams((s) => {
             if (!s[ev.agent_id!]) return s;
@@ -141,13 +247,20 @@ export function useWorkspace(id: string | null) {
       }
     });
     return () => {
-      generation.current++;
-      if (timer.current) window.clearTimeout(timer.current);
+      controller.abort();
+      feed.current = null;
+      window.clearTimeout(timer);
       unsubscribe();
     };
-  }, [id, refresh, catchUp]);
+  }, [id]);
 
-  return { detail: detail?.manifest.id === id ? detail : null, events, streams, envLogs, phases, error, refresh };
+  const { events, ...state } = historyState;
+  const history: History = {
+    ...state,
+    loadOlder: () => void feed.current?.older(),
+    retry: () => void feed.current?.sync(),
+  };
+  return { detail: detail?.manifest.id === id ? detail : null, events, history, streams, envLogs, phases, error, refresh };
 }
 
 /** Engine health and lock state from the live socket. */
