@@ -6,9 +6,10 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(`/api${path}`, {
     method,
+    signal,
     credentials: "same-origin",
     headers: {
       ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
@@ -32,7 +33,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 }
 
 export const api = {
-  get: <T,>(p: string) => call<T>("GET", p),
+  get: <T,>(p: string, signal?: AbortSignal) => call<T>("GET", p, undefined, signal),
   post: <T,>(p: string, b: unknown = {}) => call<T>("POST", p, b),
   put: <T,>(p: string, b: unknown) => call<T>("PUT", p, b),
   patch: <T,>(p: string, b: unknown) => call<T>("PATCH", p, b),

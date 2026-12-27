@@ -1,7 +1,7 @@
 import { effortLabel, effortLevels } from "./ModelPicker";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Component, createRef, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
-import type { Stream } from "../hooks";
+import type { History, Stream } from "../hooks";
 import type {
   AgentInfo,
   KEvent,
@@ -1958,9 +1958,74 @@ function ComposerBar({
   );
 }
 
+// Record the item being read immediately before React prepends a page.
+// Measuring on arrival also handles scrolling and live replies during the GET.
+type Anchor = { node?: Element; top: number; bottom: number };
+class HistoryRows extends Component<{
+  before: number | null;
+  children: React.ReactNode;
+}, object, Anchor | null> {
+  private rows = createRef<HTMLDivElement>();
+
+  getSnapshotBeforeUpdate(prev: Readonly<{ before: number | null }>) {
+    const rows = this.rows.current!;
+    const el = rows.parentElement!;
+    if (prev.before === null || prev.before === this.props.before) return null;
+    const top = el.getBoundingClientRect().top;
+    const node = Array.from(rows.children).find((child) =>
+      !child.classList.contains("chat-history-control") && child.getBoundingClientRect().bottom > top,
+    );
+    return { node, top: node?.getBoundingClientRect().top ?? 0, bottom: el.scrollHeight - el.scrollTop };
+  }
+
+  componentDidUpdate(_prev: unknown, _state: unknown, anchor?: Anchor | null) {
+    if (!anchor) return;
+    const rows = this.rows.current!;
+    const el = rows.parentElement!;
+    if (anchor.node && rows.contains(anchor.node)) {
+      el.scrollTop += anchor.node.getBoundingClientRect().top - anchor.top;
+    } else {
+      el.scrollTop = el.scrollHeight - anchor.bottom;
+    }
+  }
+
+  render() {
+    return <div ref={this.rows} className="chat-inner">{this.props.children}</div>;
+  }
+}
+
+function HistoryControl({ history, load }: { history: History; load: () => void }) {
+  if (!history.ready && !history.syncError) {
+    return (
+      <div className="chat-history-control chat-history-loading" role="status">
+        <span className="spinner" aria-hidden="true" />
+        Loading messages…
+      </div>
+    );
+  }
+  if (!history.ready) {
+    return (
+      <div className="chat-history-control" role="alert">
+        Couldn’t load messages.
+        <button className="btn small" onClick={history.retry}>Try again</button>
+      </div>
+    );
+  }
+  if (history.before === null) return null;
+  return (
+    <div className="chat-history-control chat-history-earlier">
+      {history.olderError && <span role="alert">Couldn’t load earlier messages.</span>}
+      <button type="button" className="btn small" disabled={history.loadingOlder} onClick={load}>
+        {history.loadingOlder ? "Loading…" : history.olderError ? "Try again" : "Load earlier messages"}
+      </button>
+    </div>
+  );
+}
+
 export function Chat({
   ws,
   suspended,
+  history,
   events,
   streams,
   showInternal,
@@ -1968,6 +2033,7 @@ export function Chat({
 }: {
   ws: WorkspaceDetail;
   suspended?: boolean;
+  history: History;
   events: KEvent[];
   streams: Record<string, Stream>;
   showInternal: boolean;
@@ -1984,8 +2050,10 @@ export function Chat({
   const [err, setErr] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const previousTop = useRef(0);
+  const extraPages = useRef(2);
   const ctx: Ctx = { ws, events, streams, showInternal };
-  const empty = !events.some(
+  const empty = history.ready && history.before === null && !history.syncError && !events.some(
     (e) =>
       e.agent_id === main?.agent.id &&
       (e.type === "message" || e.type === "assistant"),
@@ -2000,19 +2068,44 @@ export function Chat({
     if (text) el.style.height = el.scrollHeight + "px";
   }, [text]);
 
+  const loadOlder = () => {
+    extraPages.current = 0;
+    stick.current = false;
+    history.loadOlder();
+  };
+  const recordPosition = (el: HTMLDivElement) => {
+    previousTop.current = el.scrollTop;
+    el.toggleAttribute("data-away-from-top", el.scrollTop > 24);
+  };
+  const canLoadOlder = history.before !== null && !history.loadingOlder && !history.olderError;
+  // A busy helper can fill an entire page with background events. Look back
+  // a little for a readable message, without downloading an unbounded log.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || !canLoadOlder || !stick.current || !extraPages.current) return;
+    if (el.querySelector(".chat-inner > :is(.row, .ws-msg, .approval)")) {
+      extraPages.current = 0;
+      return;
+    }
+    extraPages.current--;
+    history.loadOlder();
+  }, [history.before, canLoadOlder, history.loadOlder]);
+
   const onScroll = () => {
     const el = scroller.current;
-    if (el)
-      stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    if (!el) return;
+    const up = el.scrollTop < previousTop.current;
+    recordPosition(el);
+    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    if (up && el.scrollTop < 180 && canLoadOlder) loadOlder();
   };
   useLayoutEffect(() => {
     const el = scroller.current;
-    // Keep the welcome title in view until the conversation starts.
-    if (el && stick.current && !empty) el.scrollTop = el.scrollHeight;
+    if (el && stick.current && !empty) {
+      el.scrollTop = el.scrollHeight;
+      recordPosition(el);
+    }
   });
-  useEffect(() => {
-    stick.current = true;
-  }, [ws.manifest.id]);
 
   if (!main) return null;
   const wsId = ws.manifest.id;
@@ -2116,8 +2209,16 @@ export function Chat({
           </span>
         </div>
       )}
-      <div className="chat-scroll" ref={scroller} onScroll={onScroll}>
-        <div className="chat-inner">
+      <div
+        className="chat-scroll" ref={scroller} onScroll={onScroll}
+        onWheel={(e) => {
+          // A page made up of collapsed tools might not fill a tall screen.
+          const el = e.currentTarget;
+          if (e.deltaY < 0 && el.scrollHeight <= el.clientHeight && canLoadOlder) loadOlder();
+        }}
+      >
+        <HistoryRows before={history.before}>
+          <HistoryControl history={history} load={loadOlder} />
           {empty && (
             <div className="welcome">
               {ws.manifest.standing ? (
@@ -2159,9 +2260,15 @@ export function Chat({
               {stateLabel(st)}
             </div>
           )}
-        </div>
+        </HistoryRows>
       </div>
       <div className="composer-wrap">
+        {history.ready && history.syncError && (
+          <div className="chat-history-control" role="alert">
+            Couldn’t get the latest messages.
+            <button className="btn small" onClick={history.retry}>Try again</button>
+          </div>
+        )}
         {err && <div className="error">{err}</div>}
         {attachments.length > 0 && (
           <div className="attachments">

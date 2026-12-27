@@ -890,7 +890,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
     }
   };
 
-  const { detail, events, streams, envLogs, phases, refresh } =
+  const { detail, events, history: chatHistory, streams, envLogs, phases, refresh, error: workspaceError } =
     useWorkspace(wsId);
   const current = detail?.agents.find((a) => a.agent.kind === "main");
   const summary = workspaces.find((w) => w.id === detail?.manifest.id);
@@ -1170,8 +1170,12 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
             </button>
             <Logo size={48} />
             <h2>
-              {workspaces.length ? "Loading…" : "Create your first workspace"}
+              {wsId && workspaceError ? "Couldn’t open this workspace." :
+                workspaces.length ? "Loading…" : "Create your first workspace"}
             </h2>
+            {wsId && workspaceError && (
+              <button className="btn" onClick={refresh}>Try again</button>
+            )}
             {!workspaces.length && (
               <button className="btn primary" onClick={() => setCreating(true)}>
                 New workspace
@@ -1282,6 +1286,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
                 !!summary?.standing && !feed.data?.ready.includes(summary.id)
               }
               events={events}
+              history={chatHistory}
               streams={streams}
               showInternal={showInternal}
               phases={phases}

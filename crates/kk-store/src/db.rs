@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS events (
     data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_agent ON events(agent_id, seq);
+CREATE INDEX IF NOT EXISTS events_rewinds ON events(seq) WHERE type='rewind';
 CREATE TABLE IF NOT EXISTS agents (id TEXT PRIMARY KEY, created_seq INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, num INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS checklists (agent_id TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -313,6 +314,53 @@ impl Store {
         )?;
         let rows = st.query_map(params![seq, limit], row_to_event)?;
         rows.map(|r| decode(r?)).collect()
+    }
+
+    /// A page of chat history in display order. Seek directly to the page
+    /// boundary, even for the first (newest) page. An oversized event travels
+    /// alone so large tool results never prevent the cursor from advancing.
+    pub fn history_before(
+        &self,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<(Vec<Event>, Option<i64>)> {
+        const PAGE_BYTES: usize = 512 * 1024;
+        let conn = self.conn();
+        let mut st = conn.prepare(
+            "SELECT seq, ts, agent_id, visibility, data FROM events
+             WHERE seq < ?1 ORDER BY seq DESC LIMIT ?2",
+        )?;
+        let mut rows = st.query(params![before.unwrap_or(i64::MAX), limit + 1])?;
+        let mut bytes = 0;
+        let mut page = Vec::<Event>::new();
+        let mut next = None;
+        while let Some(row) = rows.next()? {
+            let len = row.get_ref(4)?.as_str()?.len();
+            if !page.is_empty() && (page.len() >= limit || bytes + len > PAGE_BYTES) {
+                next = page.last().map(|e| e.seq);
+                break;
+            }
+            bytes += len;
+            page.push(decode(row_to_event(row)?)?);
+        }
+        page.reverse();
+        Ok((page, next))
+    }
+
+    /// An outstanding approval may predate the latest page, especially
+    /// when multiple helpers are working. Keep its full review card available.
+    pub fn approval_request(&self, agent: &str, id: &str) -> Result<Option<Event>> {
+        self.conn()
+            .query_row(
+                "SELECT seq, ts, agent_id, visibility, data FROM events
+                 WHERE agent_id=?1 AND type='approval_requested'
+                   AND json_extract(data,'$.approval_id')=?2 ORDER BY seq DESC LIMIT 1",
+                params![agent, id],
+                row_to_event,
+            )
+            .optional()?
+            .map(decode)
+            .transpose()
     }
 
     /// The engineering ledger: the latest version of every entry.

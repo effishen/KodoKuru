@@ -229,6 +229,8 @@ An active tool can finish. KodoKuru skips remaining calls from the old request a
 
 ## Review chat activity
 
+Open a workspace or agent to see the latest messages first. Scroll up near the start of the chat to load earlier messages, or select **Load earlier messages**. The chat keeps your place. If a page fails to load, select **Try again**. This only changes what the browser loads. Your saved history and the model’s context stay the same.
+
 KodoKuru groups consecutive tool calls and progress updates in chat. Every group starts collapsed, including the one the agent is working on. Select the heading to expand it. Select a tool to see its request and result. If you open a group while the agent works, it stays open as updates arrive and folds when the agent replies. You can open it again at any time.
 
 Replies, attachments, warnings and pending approval requests stay visible. A collapsed group shows its tool count and any failures. Opening or closing it does not change the saved conversation.
