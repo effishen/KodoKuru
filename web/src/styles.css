@@ -895,6 +895,7 @@ pre.plain {
 
 /* composer */
 .composer-wrap {
+  container: composer / inline-size;
   max-width: 780px;
   width: 100%;
   margin: 0 auto;
@@ -955,7 +956,8 @@ pre.plain {
   background: transparent;
   resize: none;
   padding: 6px 0;
-  max-height: 280px;
+  max-height: min(280px, 30dvh);
+  min-width: 0;
   box-shadow: none;
   font-size: 16px;
 }
@@ -3194,13 +3196,21 @@ a.icon-btn {
   font-variant-numeric: tabular-nums;
 }
 .speed-line {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
+  display: grid;
+  grid-template-columns: minmax(0, max-content) auto;
+  justify-content: start;
+  align-items: start;
+  row-gap: 4px;
   margin-top: 6px;
   font-size: 11.5px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+}
+.speed-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  overflow-wrap: anywhere;
 }
 .speed-line b {
   font-weight: 600;
@@ -3662,6 +3672,7 @@ a.btn {
 }
 .bar-btn:disabled {
   cursor: default;
+  opacity: .7;
 }
 .bar-btn.set {
   color: var(--text);
@@ -3672,6 +3683,9 @@ a.btn {
   max-width: 220px;
 }
 .bar-sub {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 12px;
   opacity: 0.75;
 }
@@ -3689,12 +3703,16 @@ a.btn {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-@media (max-width: 600px) {
+.bar-right .bar-btn:not(:first-child) { flex: none; }
+@media (pointer: coarse) {
+  .composer-bar .bar-btn { min-height: 36px; }
+}
+@container composer (max-width: 615px) {
   .bar-sub {
     display: none;
   }
   .bar-label {
-    max-width: 110px;
+    max-width: 170px;
   }
   .bar-btn {
     padding: 4px 6px;
@@ -3704,6 +3722,7 @@ a.btn {
   max-width: min(360px, calc(100vw - 16px));
 }
 .ctx-text {
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -4038,6 +4057,22 @@ textarea.code-edit {
 .info-btn[aria-expanded="true"] {
   color: var(--accent);
 }
+.inline-help {
+  display: inline-grid;
+  place-content: center;
+  width: 28px;
+  height: 28px;
+}
+.inline-help-text {
+  padding: 8px 12px;
+  border-left: 2px solid var(--accent);
+}
+.inline-help:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.speed-line .inline-help { margin: -5px 0; }
+.speed-line .inline-help-text { grid-column: 1 / -1; line-height: 1.5; }
 .info-bubble {
   display: none;
   position: absolute;
@@ -4550,7 +4585,50 @@ textarea.code-edit {
   .settings-body .inline-form > input { width: 100%; }
 }
 
-/* Source updates share the About page and the normal sign-in flow. */
+/* Keep a prepared update visible when the sidebar is closed on a phone. */
+.update-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.app[data-update-ready] :is(.app-settings, .menu-btn) { position: relative; }
+.app[data-update-ready] .menu-btn.corner { position: absolute; }
+.app[data-update-ready] :is(.app-settings, .menu-btn)::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 2px var(--bg);
+}
+.app[data-update-ready] .app-settings::after { box-shadow: 0 0 0 2px var(--side); }
+.update-pill, .update-shortcut, .update-card.prepared .update-title > svg {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 11%, var(--card));
+}
+.update-pill {
+  float: right;
+  padding: 1px 8px;
+  font-size: 12px;
+  border-radius: 12px;
+  font-weight: 600;
+}
+.update-shortcut {
+  margin: 0 0 16px;
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, var(--ok) 30%, var(--border));
+  border-radius: 8px;
+  font-weight: 600;
+}
+.update-shortcut:hover { text-decoration: underline; }
+@container (min-width: 871px) {
+  .update-shortcut.compact { display: none; }
+}
 .update-card {
   margin: 22px 0 26px;
   padding: 18px;
@@ -4586,8 +4664,12 @@ textarea.code-edit {
 .update-card form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .update-card form p { margin-bottom: 8px; }
 .update-card label { font-size: 13px; font-weight: 500; }
-.update-actions { justify-content: flex-start; gap: 9px; }
-.update-actions input { min-width: 0; flex: 1 1 200px; max-width: 340px; }
+.update-actions { display: grid; justify-content: start; gap: 8px 4px; }
+.update-build { grid-template-columns: minmax(0, 340px) auto 28px; }
+.update-build input { min-width: 0; margin-right: 6px; }
+.update-ready { grid-template-columns: auto 28px auto 28px; }
+.update-ready .btn.ghost { margin-left: 10px; }
+.update-actions .inline-help-text { grid-column: 1 / -1; order: 1; }
 .update-release {
   display: grid;
   gap: 7px;
@@ -4633,6 +4715,8 @@ textarea.code-edit {
 .update-restart p { color: var(--muted); }
 @container (max-width: 380px) {
   .update-actions > .btn, .update-top > .btn { width: 100%; }
-  .update-actions input { max-width: none; }
+  .update-actions { grid-template-columns: 1fr 28px; }
+  .update-ready .btn.ghost { margin-left: 0; }
+  .update-build input { grid-column: 1 / -1; margin-right: 0; }
   .update-title { gap: 9px; }
 }

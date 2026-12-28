@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -9,8 +8,10 @@ import {
 import { confirmDialog } from "./Dialog";
 import { api } from "../api";
 import { HostLabel } from "./Auth";
-import { JumpToLatest } from "./Chat";
-import { Close, Gear, Menu, Panel, Plus, Send, StopIcon } from "./Icons";
+import { ChatComposer, ChatMenus, ChatReply, JumpToLatest, QuestionBubble } from "./Chat";
+import { Help } from "./Field";
+import type { Usage } from "../types";
+import { Close, Gear, Menu, Panel, Plus, StopIcon } from "./Icons";
 import { listen, recognition } from "./KuruVoice";
 import "./KuruCho.css";
 
@@ -54,11 +55,14 @@ type Turn = {
   at: number;
   question: string;
   answer: string;
+  usage?: Usage[];
   drafts: Draft[];
   sources?: UpdateSource[];
 };
 type Options = {
   engine: string;
+  thinking: string | null;
+  plan_first: boolean;
   project_updates: boolean;
   project_history: boolean;
   delivered_files: boolean;
@@ -85,7 +89,15 @@ type Desk = {
     sent: number | null;
   }[];
   alerts: { at: number; target: string; text: string; read: boolean }[];
-  engines: { id: string; kind: string; model: string; backend: string }[];
+  engines: {
+    id: string;
+    kind: string;
+    model: string;
+    backend: string;
+    destination: string;
+    reasoning_effort?: string | null;
+    supported_efforts?: string[] | null;
+  }[];
 };
 type Page = "Crew" | "Tasks" | "Alerts";
 const pages: Page[] = ["Crew", "Tasks", "Alerts"];
@@ -376,6 +388,42 @@ export function KuruCho({
     }, 1500);
     return () => clearInterval(timer);
   }, [!!data?.pending, data?.generation, refresh]);
+  const updateChat = async (change: Partial<Options>) => {
+    if (!data || sending || recording) return;
+    const { engine, thinking, plan_first, project_updates, project_history, delivered_files } =
+      { ...data.settings, ...change };
+    const selected = data.engines.find(e => e.kind === "chat" && e.id === engine);
+    const grant = permissions.find(p => change[p.key] && !data.settings[p.key]);
+    if (grant && selected && !await confirmDialog({
+      title: grant.label + "?",
+      message: <><p><b>{engineName(selected)}</b> will receive {grant.shares}.
+        This can include other users’ projects and private information.</p>
+        <p>Access stays on until you turn it off or change models.</p></>,
+      ok: "Allow access",
+    })) return;
+    if (change.engine !== undefined && engine !== data.settings.engine &&
+        (selected || data.settings.project_updates) && !await confirmDialog({
+      title: selected ? "Use this model for KuruCho?" : "Use local commands?",
+      message: <>
+        {selected && <p><b>{engineName(selected)}</b> will receive your questions, recent chat,
+          notes, instructions, crew names and status.</p>}
+        {data.settings.project_updates && <p>Changing models turns off all three project permissions.</p>}
+      </>,
+      ok: "Switch",
+    })) return;
+    serial.current++;
+    void run(async () => {
+      try {
+        await api.patch(root + "/settings", {
+          generation: data.generation, destination: selected?.destination,
+          engine, thinking, plan_first, project_updates, project_history, delivered_files,
+        });
+      } catch (e) {
+        if (main.current) await refresh().catch(() => undefined);
+        throw e;
+      }
+    });
+  };
   const speak = (text: string) => {
     if (!main.current) return;
     const speech = window.speechSynthesis;
@@ -452,12 +500,6 @@ export function KuruCho({
     else if (recording === "Listening…") mic.current?.stop();
   }, [voice, data, recording]);
   useLayoutEffect(() => {
-    const el = input.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = el.scrollHeight + "px";
-  }, [question, !!data]);
-  useLayoutEffect(() => {
     if (log.current && follow.current && (data?.chat.length || pending))
       log.current.scrollTop = log.current.scrollHeight;
   }, [data?.generation, pending?.at, busy, question]);
@@ -513,6 +555,8 @@ export function KuruCho({
     });
   const unread = data?.alerts.filter((a) => !a.read).length || 0;
   const waiting = data?.jobs.filter((j) => j.status === "waiting").length || 0;
+  const models = data?.engines.filter(e => e.kind === "chat") ?? [];
+  const model = models.find(e => e.id === data?.settings.engine);
   const crew = data && <Crew data={data} visit={visit} assign={newTask} />;
   const problem = error && (
     <div className="kc-error" role="alert">
@@ -615,17 +659,10 @@ export function KuruCho({
                 )}
                 {data.chat.map((t, i) => (
                   <div className="kc-turn" key={i}>
-                    <div className="row user">
-                      <div className="bubble">{t.question}</div>
+                    <div className="row user" title={stamp(t.at)}>
+                      <QuestionBubble text={t.question} />
                     </div>
-                    <div className="kc-by">
-                      <Mark size={18} />
-                      <b>KuruCho</b>
-                      <time>{stamp(t.at)}</time>
-                    </div>
-                    <div className="row assistant">
-                      <div className="md kc-answer">{t.answer}</div>
-                    </div>
+                    <ChatReply text={t.answer} crew usage={t.usage?.at(-1)} earlier={t.usage?.slice(0, -1)} />
                     {!!t.sources?.length && (
                       <UpdateSources sources={t.sources} />
                     )}
@@ -659,7 +696,7 @@ export function KuruCho({
                 {pending && (
                   <div className="kc-turn">
                     <div className="row user">
-                      <div className="bubble">{pending.question}</div>
+                      <QuestionBubble text={pending.question} />
                     </div>
                     <Waiting at={pending.at} />
                   </div>
@@ -670,76 +707,60 @@ export function KuruCho({
               <JumpToLatest scroller={log} follow={follow} />
             )}
             <div className="composer-wrap">
-              <div className="composer">
-                <textarea
-                  ref={input}
-                  aria-label="Message KuruCho"
-                  rows={1}
-                  value={question}
-                  placeholder={recording || "Message KuruCho…"}
-                  readOnly={!!recording}
-                  onChange={(e) => setQuestion(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (
-                      e.key === "Enter" &&
-                      !e.shiftKey &&
-                      !e.nativeEvent.isComposing
-                    ) {
-                      e.preventDefault();
-                      if (!recording) ask(question);
-                    }
-                  }}
-                />
-                <div className="composer-actions">
-                  <button
-                    className={"icon-btn" + (recording ? " on" : "")}
-                    disabled={
-                      sending || (!!recording && recording !== "Listening…")
-                    }
-                    title={recording ? "Finish recording" : "Talk to KuruCho"}
-                    aria-label={
-                      recording ? "Finish recording" : "Start voice input"
-                    }
-                    onClick={() => (recording ? mic.current?.stop() : begin())}
-                  >
-                    {recording ? <StopIcon /> : <Mic />}
-                  </button>
-                  <button
-                    className="send"
-                    aria-label="Send to KuruCho"
-                    disabled={!question.trim() || sending || !!recording}
-                    onClick={() => ask(question)}
-                  >
-                    <Send size={18} />
-                  </button>
+              <ChatComposer input={input} value={question} setValue={setQuestion}
+                label="Message KuruCho" placeholder={recording || "Message KuruCho…"}
+                readOnly={!!recording} send={() => ask(question)} sendLabel="Send to KuruCho"
+                sendDisabled={!question.trim() || sending}>
+                <button
+                  className={"icon-btn" + (recording ? " on" : "")}
+                  disabled={
+                    sending || (!!recording && recording !== "Listening…")
+                  }
+                  title={recording ? "Finish recording" : "Talk to KuruCho"}
+                  aria-label={
+                    recording ? "Finish recording" : "Start voice input"
+                  }
+                  onClick={() => (recording ? mic.current?.stop() : begin())}
+                >
+                  {recording ? <StopIcon /> : <Mic />}
+                </button>
+              </ChatComposer>
+              {recording ? (
+                <div className="composer-bar kc-between small muted">
+                  <span role="status">{recording}</span>
+                  <button className="link" onClick={() => {
+                    mic.current?.cancel();
+                    setRecording("");
+                  }}>Cancel recording</button>
                 </div>
-              </div>
-              <div className="composer-bar kc-between small muted">
-                {recording ? (
-                  <>
-                    <span role="status">{recording}</span>
-                    <button
-                      className="link"
-                      onClick={() => {
-                        mic.current?.cancel();
-                        setRecording("");
+              ) : (
+                <>
+                  <div className="composer-bar">
+                    {!!data.signals.length && (
+                      <button className="bar-btn icon" title="Prepare a task" aria-label="Prepare a task"
+                        onClick={() => newTask(data.signals[0].id)}>
+                        <Plus size={17} /><span className="kc-task-label">Task</span>
+                      </button>
+                    )}
+                    <ChatMenus chat={models} engine={model} crew disabled={sending}
+                      empty={data.settings.engine ? data.settings.engine + " · unavailable" : "Local commands"}
+                      thinkingLevel={data.settings.thinking} plan={data.settings.plan_first}
+                      save={change => {
+                        if (change.default_engine !== undefined) {
+                          if (change.default_engine !== data.settings.engine)
+                            void updateChat(switchModel(change.default_engine));
+                        } else if (change.approval_mode) {
+                          void updateChat({ plan_first: change.approval_mode === "plan_first" });
+                        } else {
+                          void updateChat({ thinking: change.thinking });
+                        }
                       }}
-                    >
-                      Cancel recording
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button
-                      className="bar-btn kc-engine"
-                      onClick={() => settings(false)}
-                    >
-                      {data.settings.engine || "Local commands"}
-                    </button>
-                    <span>Review tasks before sending</span>
-                  </>
-                )}
-              </div>
+                    />
+                  </div>
+                  <ProjectAccess options={data.settings} patch={updateChat} compact
+                    disabled={sending} modelAvailable={!!model} />
+                </>
+              )}
             </div>
           </div>
         )}
@@ -1242,63 +1263,78 @@ function UpdateSources({ sources }: { sources: UpdateSource[] }) {
   );
 }
 
-function Help({ label, children }: { label: string; children: React.ReactNode }) {
-  const [open, setOpen] = useState(false);
-  const button = useRef<HTMLButtonElement>(null);
-  const id = useId();
-  useEffect(() => {
-    if (!open) return;
-    document.getElementById(id)?.scrollIntoView({ block: "nearest" });
-    function outside(e: MouseEvent) {
-      if (
-        !button.current?.contains(e.target as Node) &&
-        !document.getElementById(id)?.contains(e.target as Node)
-      )
-        setOpen(false);
-    }
-    function escape(e: KeyboardEvent) {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        setOpen(false);
-        button.current?.focus();
-      }
-    }
-    document.addEventListener("click", outside);
-    document.addEventListener("keydown", escape, true);
-    return () => {
-      document.removeEventListener("click", outside);
-      document.removeEventListener("keydown", escape, true);
-    };
-  }, [open, id]);
+const switchModel = (engine: string) => ({
+  engine, thinking: null, project_updates: false, project_history: false, delivered_files: false,
+});
+
+const permissions = [
+  {
+    key: "project_updates",
+    label: "Read project updates",
+    short: "Updates",
+    shares: "recent public messages and checklist items",
+    hint: "Name a chat or follow up about it. A quick check includes up to four messages and six checklist items per chat, from up to six chats. Turning this off also turns off deep inspection and file access.",
+  },
+  {
+    key: "project_history",
+    label: "Deep inspection",
+    short: "Inspect",
+    shares: "relevant excerpts from older public messages and project records",
+    hint: "Ask what a project delivered or missed. KuruCho searches public chat, requirements, checklists and recorded checks. Each workspace still checks its own work. Turning this off also turns off file access.",
+  },
+  {
+    key: "delivered_files",
+    label: "Read delivered files",
+    short: "Files",
+    shares: "excerpts from delivered text files",
+    hint: "During deep inspection, KuruCho can read up to two text files attached to a chat you name or follow up on. It reads current contents. It cannot browse folders, run tests or change files.",
+  },
+] as const;
+
+function ProjectAccess({ options, patch, compact, disabled, modelAvailable }: {
+  options: Options;
+  patch: (change: Partial<Options>) => void;
+  compact?: boolean;
+  disabled?: boolean;
+  modelAvailable: boolean;
+}) {
   return (
-    <>
-      <button
-        type="button"
-        className="info-btn kc-help"
-        ref={button}
-        aria-label={"About " + label}
-        aria-expanded={open}
-        aria-controls={id}
-        onClick={() => setOpen(!open)}
-      >
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          aria-hidden="true"
-        >
-          <circle cx="12" cy="12" r="9.5" />
-          <path strokeLinecap="round" d="M12 11v5m0-9v.5" />
-        </svg>
-      </button>
-      <span id={id} hidden={!open} className="small muted kc-help-text">
-        {open && children}
-      </span>
-    </>
+    <section className={compact ? "kc-quick-access" : "kc-access"} aria-label="Project access">
+      {permissions.map(({ key, label, short, hint, shares }, i) => {
+        const previous = permissions[i - 1];
+        const reason = !modelAvailable ? "Select a chat model first." :
+          previous && !options[previous.key] ? "Enable “" + previous.label + "” first." :
+          disabled ? "Wait for the current request to finish." : "";
+        return (
+          <div className="kc-option" key={key}>
+            <label className="kc-check" title={reason || label}>
+              <input type="checkbox" checked={options[key]} disabled={!!reason}
+                aria-label={label}
+                onChange={e => {
+                  const checked = e.target.checked;
+                  patch(key === "project_updates"
+                    ? { project_updates: checked, project_history: false, delivered_files: false }
+                    : key === "project_history"
+                      ? { project_history: checked, delivered_files: false }
+                      : { delivered_files: checked });
+                }}
+              />
+              <span>{label}</span>
+              {compact && <span className="kc-short">{short}</span>}
+            </label>
+            <Help label={label}>
+              {reason && <strong>{reason} </strong>}
+              {compact && <><strong>{label}. </strong>The selected model receives {shares}. </>}{hint}
+            </Help>
+            {!compact && <span className="small muted">
+              The selected model receives {shares}.
+              {i === 0 && " This can include other users’ projects. Hosted models receive the excerpts too. Changing the model turns off all three permissions."}
+              {i === 2 && " Files can contain private information."}
+            </span>}
+          </div>
+        );
+      })}
+    </section>
   );
 }
 
@@ -1307,6 +1343,7 @@ function Preferences({ data, speech }: { data: Desk; speech?: boolean }) {
   const [saved, setSaved] = useState("");
   const [error, setError] = useState("");
   const [history, setHistory] = useState(!!data.chat.length || !!data.pending);
+  const [generation, setGeneration] = useState(data.generation);
   const save = async (clear: boolean) => {
     if (busy) return;
     if (
@@ -1325,11 +1362,17 @@ function Preferences({ data, speech }: { data: Desk; speech?: boolean }) {
     setSaved("");
     try {
       if (clear) {
-        await api.del(root + "/chat");
+        const result = await api.del<{ generation: number }>(root + "/chat");
+        setGeneration(result.generation);
         setHistory(false);
         setSaved("Chat history cleared.");
       } else {
-        await api.put(root + "/settings", p);
+        const result = await api.put<{ generation: number }>(root + "/settings", {
+          settings: p,
+          generation,
+          destination: data.engines.find(e => e.kind === "chat" && e.id === p.engine)?.destination,
+        });
+        setGeneration(result.generation);
         setSaved("Settings saved.");
       }
     } catch (e) {
@@ -1375,14 +1418,7 @@ function Preferences({ data, speech }: { data: Desk; speech?: boolean }) {
         <select
           id="kc-model"
           value={p.engine}
-          onChange={(e) =>
-            patch({
-              engine: e.target.value,
-              project_updates: false,
-              project_history: false,
-              delivered_files: false,
-            })
-          }
+          onChange={e => patch(switchModel(e.target.value))}
         >
           <option value="">Local commands · no model</option>
           {p.engine &&
@@ -1402,78 +1438,8 @@ function Preferences({ data, speech }: { data: Desk; speech?: boolean }) {
         </span>
       </div>
       {p.engine && (
-        <section className="kc-access" aria-label="Project access">
-          <div className="kc-option">
-            <label className="kc-check">
-              <input
-                type="checkbox"
-                checked={p.project_updates}
-                onChange={(e) =>
-                  patch({
-                    project_updates: e.target.checked,
-                    project_history: false,
-                    delivered_files: false,
-                  })
-                }
-              />
-              Read project updates
-            </label>
-            <Help label="project updates">
-              Name a chat to get its latest updates. KuruCho refreshes it on
-              direct follow-ups. A quick check includes up to four public
-              messages and six checklist items per chat, from up to six chats.
-              Changing the model turns off all three permissions.
-            </Help>
-            <span className="small muted">
-              The selected model receives updates, including from other users’
-              projects. This also applies to hosted models.
-            </span>
-          </div>
-          {p.project_updates && (
-            <div className="kc-option">
-              <label className="kc-check">
-                <input
-                  type="checkbox"
-                  checked={p.project_history}
-                  onChange={(e) =>
-                    patch({ project_history: e.target.checked, delivered_files: false })
-                  }
-                />
-                Deep inspection
-              </label>
-              <Help label="deep inspection">
-                Ask what a project delivered or missed. KuruCho searches the
-                public chat, requirements, checklists and recorded checks.
-                It sends selected excerpts with source numbers. Simple status
-                checks stay brief. Each chat still checks its own work.
-              </Help>
-              <span className="small muted">
-                Let KuruCho search older work and send relevant excerpts to this model.
-              </span>
-            </div>
-          )}
-          {p.project_history && (
-            <div className="kc-option">
-              <label className="kc-check">
-                <input
-                  type="checkbox"
-                  checked={p.delivered_files}
-                  onChange={(e) => patch({ delivered_files: e.target.checked })}
-                />
-                Read delivered files
-              </label>
-              <Help label="delivered files">
-                During deep inspection, KuruCho can read up to two text
-                files attached to a chat you name or follow up on. It reads
-                current contents. It cannot browse folders, run tests or change files.
-              </Help>
-              <span className="small muted">
-                Allow this model to receive excerpts from delivered files.
-                Files can contain private information.
-              </span>
-            </div>
-          )}
-        </section>
+        <ProjectAccess options={p} patch={patch}
+          modelAvailable={data.engines.some(e => e.kind === "chat" && e.id === p.engine)} />
       )}
       <label>
         Speech input

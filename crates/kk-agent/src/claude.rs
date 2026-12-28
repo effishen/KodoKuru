@@ -430,7 +430,7 @@ pub enum Out {
 // Anthropic reports fresh input, cache reads and cache writes separately.
 // The message and the final run summary use the same convention. Only the
 // latter goes into the call ledger, once per invocation.
-fn claude_usage(u: &Value, scope: UsageScope) -> Usage {
+pub(crate) fn claude_usage(u: &Value, scope: UsageScope) -> Usage {
     let count = |field: &str| u[field].as_u64().and_then(|n| u32::try_from(n).ok());
     let cache = |field: &str| {
         if u[field].is_null() { Some(0) } else { count(field) }

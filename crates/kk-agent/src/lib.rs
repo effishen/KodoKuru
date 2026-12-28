@@ -34,7 +34,7 @@ pub async fn coordinator_turn(
     key: Option<&str>,
     instructions: &str,
     prompt: &str,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<(String, kk_llm::Usage)> {
     use anyhow::{bail, ensure, Context};
     use kk_core::EngineBackend;
     use std::process::Stdio;
@@ -148,6 +148,7 @@ pub async fn coordinator_turn(
     if is_codex {
         cmd.arg("-");
     }
+    let started = std::time::Instant::now();
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -178,15 +179,16 @@ pub async fn coordinator_turn(
         .await
         .context("The chat program stopped.")?
         .success();
+    let elapsed_ms = started.elapsed().as_millis() as u64;
     let output = String::from_utf8_lossy(&bytes);
-    let end = if is_codex {
+    let (end, mut usage) = if is_codex {
         let mut stream = codex::Stream::for_eval();
         for line in output.lines() {
             stream.feed(line);
         }
         stream.finish();
         ensure!(!stream.used_tools, "KuruCho cannot run project tools.");
-        stream.end(ok, "")
+        (stream.end(ok, ""), stream.usage.unwrap_or_default())
     } else {
         let mut stream = claude::Stream::default();
         for line in output.lines() {
@@ -194,10 +196,15 @@ pub async fn coordinator_turn(
         }
         stream.finish();
         ensure!(!stream.used_tools, "KuruCho cannot run project tools.");
-        stream.end(ok, "")
+        // The result already includes the individual assistant events.
+        let usage = stream.result.as_ref()
+            .map(|r| claude::claude_usage(&r["usage"], kk_llm::UsageScope::Turn))
+            .unwrap_or_default();
+        (stream.end(ok, ""), usage)
     };
+    usage.elapsed_ms = elapsed_ms;
     match end {
-        claude::End::Done(text) if ok => Ok(text),
+        claude::End::Done(text) if ok => Ok((text, usage)),
         claude::End::UsageLimit(_) => bail!("This account reached its usage limit."),
         claude::End::Auth(_) => bail!("Sign in again in Settings → Engines."),
         _ => bail!("The chat program could not finish. Check its version and sign-in in Settings → Engines."),

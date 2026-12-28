@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { AppState } from "../types";
 import { confirmDialog } from "./Dialog";
+import { Help } from "./Field";
 
 type Phase =
   | "unavailable" | "idle" | "current" | "available" | "building"
@@ -81,40 +82,56 @@ function reconnect(instance: string) {
   void wait();
 }
 
-export function SoftwareUpdate({ app }: { app: AppState }) {
+// The update job outlives the settings view. Only GET reads the local job.
+// A check against GitHub still needs an explicit button press.
+export function useSoftwareUpdate(app: AppState, connected: boolean) {
+  const enabled = app.user?.role === "admin" && !!app.terminal;
   const [status, setStatus] = useState<Status>();
-  const [error, setError] = useState("");
+  const [readError, setReadError] = useState("");
+  const [actionError, setActionError] = useState("");
   const [request, setRequest] = useState("");
-  const [password, setPassword] = useState("");
-  const generation = useRef(0);
-  const phase = status?.phase;
-  const pending = phase === "building" || phase === "restarting";
-  const prepared = phase === "ready";
-  const offer = phase === "available" || prepared || pending;
-  const caption = error && !phase ? "Cannot check this installation" :
-    request === "check" ? "Checking for updates…" : phase ? labels[phase] : "Software update";
-  const read = useCallback(async () => {
-    const seq = ++generation.current;
-    try {
-      const next = await api.get<Status>(endpoint);
-      if (generation.current === seq) setStatus(next);
-    } catch (e) {
-      if (generation.current === seq) setError((e as Error).message);
-    }
-  }, []);
+  const [revision, refresh] = useState(0);
+  const posting = useRef(false);
   useEffect(() => {
+    if (!enabled || request) return;
+    let timer: number;
+    let current: AbortController | undefined;
+    let active = true;
+    const read = async () => {
+      if (document.hidden || current || posting.current) return;
+      window.clearTimeout(timer);
+      current = new AbortController();
+      let delay = 15000;
+      try {
+        const next = await api.get<Status>(endpoint, current.signal);
+        if (!active || posting.current) return;
+        setStatus(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
+        setReadError("");
+        delay = next.phase === "building" || next.phase === "restarting" ? 2000 :
+          next.phase === "ready" ? 7000 : next.phase === "unavailable" ? 0 : 60000;
+      } catch (e) {
+        if (active && !posting.current) setReadError((e as Error).message);
+      } finally {
+        current = undefined;
+        if (active && delay) timer = window.setTimeout(read, delay);
+      }
+    };
     void read();
-    return () => { generation.current++; };
-  }, [read]);
-  useEffect(() => {
-    if (request || !(pending || prepared)) return;
-    const timer = window.setInterval(() => void read(), prepared ? 7000 : 2000);
-    return () => window.clearInterval(timer);
-  }, [pending, prepared, request, read]);
+    window.addEventListener("focus", read);
+    window.addEventListener("pageshow", read);
+    document.addEventListener("visibilitychange", read);
+    return () => {
+      active = false;
+      current?.abort();
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", read);
+      window.removeEventListener("pageshow", read);
+      document.removeEventListener("visibilitychange", read);
+    };
+  }, [enabled, connected, request, revision]);
 
-  async function send(action: "check" | "build" | "apply" | "discard") {
-    if (request) return;
-    setError("");
+  async function send(action: "check" | "build" | "apply" | "discard", password?: string) {
+    if (posting.current) return;
     if (action === "apply" && !await confirmDialog({
       title: "Restart KodoKuru?",
       message: <>
@@ -133,7 +150,10 @@ export function SoftwareUpdate({ app }: { app: AppState }) {
       ok: "Discard build",
       danger: true,
     })) return;
-    generation.current++;
+    if (posting.current) return;
+    posting.current = true;
+    setActionError("");
+    setReadError("");
     setRequest(action);
     const body = {
       action,
@@ -141,7 +161,6 @@ export function SoftwareUpdate({ app }: { app: AppState }) {
       password: action === "build" ? password : undefined,
       activity: action === "apply" ? status?.activity : undefined,
     };
-    setPassword("");
     try {
       const next = await api.post<Status>(endpoint, body);
       setStatus(next);
@@ -152,16 +171,41 @@ export function SoftwareUpdate({ app }: { app: AppState }) {
         reconnect(app.instance);
         return;
       }
-      setError((e as Error).message);
-      if (action !== "check") void read();
-      else setStatus(undefined);
+      setActionError((e as Error).message);
+      if (action === "check") setStatus(undefined);
     } finally {
+      posting.current = false;
       setRequest("");
     }
   }
 
+  return {
+    status, request, send,
+    error: enabled ? actionError || readError : "Use HTTPS and sign in as an admin on Linux to update KodoKuru.",
+    enabled,
+    refresh,
+    clearError: setActionError,
+  };
+}
+
+export type Updater = ReturnType<typeof useSoftwareUpdate>;
+
+export function SoftwareUpdate({ app, updater }: { app: AppState; updater: Updater }) {
+  const [password, setPassword] = useState("");
+  const { status, request, error, send, refresh, clearError } = updater;
+  const phase = status?.phase;
+  const pending = phase === "building" || phase === "restarting";
+  const prepared = phase === "ready";
+  const offer = phase === "available" || prepared || pending;
+  const caption = error && !phase ? "Cannot check this installation" :
+    request === "check" ? "Checking for updates…" : phase ? labels[phase] : "Software update";
+  useEffect(() => {
+    refresh(n => n + 1);
+    return () => clearError("");
+  }, [refresh, clearError]);
+
   return (
-    <section className="update-card" aria-label="Software update">
+    <section className={prepared ? "update-card prepared" : "update-card"} aria-label="Software update">
       <div className="update-top">
         <div className="update-title">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -174,7 +218,7 @@ export function SoftwareUpdate({ app }: { app: AppState }) {
             </div>
           </div>
         </div>
-        {!pending && !prepared && phase !== "unavailable" &&
+        {updater.enabled && !pending && !prepared && phase !== "unavailable" &&
           <button className="btn" disabled={!!request || (!phase && !error)} onClick={() => send("check")}>
             Check for updates
           </button>}
@@ -197,13 +241,20 @@ export function SoftwareUpdate({ app }: { app: AppState }) {
           <p className={phase === "failed" || phase === "restored" ? "update-alert" : ""} aria-live="polite">
             {status.message}
           </p>}
-        {phase === "available" && <form onSubmit={e => { e.preventDefault(); void send("build"); }}>
+        {phase === "building" && <p className="small muted">
+          You can leave this page. A green dot on Settings will tell you when the update is ready.
+        </p>}
+        {phase === "available" && <form onSubmit={e => { e.preventDefault(); void send("build", password); setPassword(""); }}>
           <p>Build this update while you work. You choose when to restart.</p>
           <label htmlFor="software-password">KodoKuru admin password</label>
-          <div className="update-actions">
+          <div className="update-actions update-build">
             <input id="software-password" type="password" autoComplete="current-password" required
-              disabled={!!request} value={password} onChange={e => {setPassword(e.target.value); setError("");}} />
+              disabled={!!request} value={password} onChange={e => {setPassword(e.target.value); clearError("");}} />
             <button className="btn primary" disabled={!!request || !password}>Build update</button>
+            <Help label="Build update">
+              This updates the source and builds a separate copy while KodoKuru stays online.
+              A green dot on Settings tells you when you can restart.
+            </Help>
           </div>
           {error && <div role="alert" className="error">{error}</div>}
         </form>}
@@ -212,9 +263,16 @@ export function SoftwareUpdate({ app }: { app: AppState }) {
             <strong>A restart will interrupt this work</strong>
             <ul>{status.active.map((a, i) => <li key={i}>{a}</li>)}</ul>
           </div>}
-          <div className="update-actions">
+          <div className="update-actions update-ready">
             <button className="btn primary" disabled={!!request} onClick={() => send("apply")}>Restart and apply</button>
+            <Help label="Restart and apply">
+              After you confirm, KodoKuru closes terminals, stops VMs and starts the new build.
+              Sign in again after the restart.
+            </Help>
             <button className="btn ghost" disabled={!!request} onClick={() => send("discard")}>Discard build</button>
+            <Help label="Discard build">
+              Remove only the prepared build. The current app keeps running and the source stays updated.
+            </Help>
           </div>
         </>}
         {status?.progress && status.progress.length > 1 && (

@@ -187,7 +187,7 @@
 .kc-sources > div {
   max-width: calc(100% - 32px);
 }
-.kc-sources .kc-help-text {
+.kc-sources .inline-help-text {
   /* Include the chat's bottom padding so opening details stays at the latest reply. */
   scroll-margin-bottom: 40px;
   max-height: min(18rem, 40dvh);
@@ -220,18 +220,60 @@
   white-space: pre-wrap;
   line-height: 1.65;
 }
-.kc-main .composer textarea {
-  min-width: 0;
-  max-height: min(280px, 30dvh);
+/* Keep project access separate from the model and mode menus. */
+.kc-quick-access {
+  display: grid;
+  grid-template-columns: repeat(3, auto 28px);
+  justify-content: end;
+  align-items: center;
+  padding: 2px 5px 0;
+  color: var(--muted);
+  font-size: 13px;
 }
-.kc-main .composer-bar {
-  gap: 2px;
+.kc-quick-access > .kc-option { display: contents; }
+.kc-quick-access .kc-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 0;
+  max-width: none;
+  cursor: pointer;
+  min-height: 32px;
 }
-.kc-main .kc-engine {
-  display: block;
-  text-overflow: ellipsis;
-  overflow: hidden;
-  padding-inline: 0;
+.kc-quick-access .kc-check:has(:checked) { color: var(--text); }
+.kc-quick-access .kc-check:has(:disabled) { cursor: default; }
+.kc-quick-access .kc-check:has(:enabled) { color: var(--text); }
+.kc-quick-access input {
+  accent-color: var(--accent);
+  margin: 0;
+  width: 15px;
+  height: 15px;
+}
+.kc-quick-access .kc-short { display: none; }
+.kc-quick-access .inline-help-text {
+  order: 1;
+  grid-column: 1 / -1;
+  line-height: 1.45;
+  max-height: 20dvh;
+  overflow: auto;
+  margin-top: 4px;
+}
+.kc-quick-access .kc-option + .kc-option > label { margin-left: 16px; }
+@container composer (max-width: 560px) {
+  .kc-task-label { display: none; }
+  .kc-quick-access {
+    justify-content: center;
+    padding-inline: 0;
+    font-size: 12px;
+  }
+  .kc-quick-access .kc-option + .kc-option > label { margin-left: clamp(4px, 10cqw - 25px, 24px); }
+  .kc-quick-access .kc-check { gap: 4px; }
+  .kc-quick-access .kc-check > span { display: none; }
+  .kc-quick-access .kc-check > span.kc-short { display: inline; }
+}
+@container composer (max-width: 290px) {
+  .kc-quick-access { grid-template-columns: 1fr auto; }
+  .kc-quick-access .kc-option + .kc-option > label { margin-left: 0; }
 }
 .kc-card {
   background: var(--card);
@@ -331,16 +373,6 @@
 .kc-option > span {
   flex-basis: 100%;
   line-height: 1.5;
-}
-.kc-option .kc-help {
-  display: inline-grid;
-  place-content: center;
-  width: 28px;
-  height: 28px;
-}
-.kc-help-text {
-  padding: 8px 12px;
-  border-left: 2px solid var(--accent);
 }
 .kc-settings input[type="number"] {
   max-width: 130px;
