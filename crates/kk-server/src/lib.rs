@@ -7,6 +7,7 @@ mod kurucho;
 pub mod host_link;
 mod monitor;
 pub mod monitor_link;
+mod remote;
 mod services;
 mod telemetry;
 #[cfg(target_os = "linux")]
@@ -67,6 +68,7 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .merge(agents::routes())
         .merge(kurucho::routes())
+        .merge(remote::routes())
         .merge(usage::routes())
         .merge(web_update::routes())
         .route("/state", get(get_state))
@@ -247,6 +249,9 @@ async fn visible(
     m: &kk_agent::LiveMsg,
 ) -> Option<serde_json::Value> {
     let user = st.rt.user(uid)?;
+    if let kk_agent::Live::Reply { admin: Some(recipient), .. } = &m.body {
+        if recipient != uid || !user.is_admin() { return None; }
+    }
     let mut v = serde_json::to_value(m).ok()?;
     if user.is_admin() {
         return Some(v);

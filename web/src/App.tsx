@@ -1,3 +1,5 @@
+import { useReplyNotifications } from "./components/ReplyNotifications";
+import { useFonts, type Fonts } from "./components/Appearance";
 import { useSoftwareUpdate } from "./components/SoftwareUpdate";
 import { KuruCho, KuruChoLink } from "./components/KuruCho";
 import { EngineUsage } from "./components/EngineUsage";
@@ -263,6 +265,8 @@ function NewWorkspace({
 }
 
 type UiPrefs = {
+  fonts?: Fonts;
+  reply_notifications?: boolean;
   workspace?: string | null;
   kurucho?: boolean;
   panel?: boolean;
@@ -610,6 +614,7 @@ function ResizablePanel({
 function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const { ui, saveUi, loaded } = useUiPrefs();
+  const fonts = useFonts(ui.fonts);
   const chief = app.user?.role === "admin" && ui.kurucho === true;
   const wsId = chief ? null : ui.workspace ?? null;
   const [talk, setTalk] = useState(false);
@@ -705,6 +710,17 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   useEffect(() => {
     if (!chief || settings) setTalk(false);
   }, [chief, settings]);
+  useReplyNotifications(me?.id ?? "", ui.reply_notifications === true, id => {
+    if (!id) {
+      if (isAdmin) openChief(false);
+      return;
+    }
+    setNav(false);
+    setPanelOverlay(false);
+    setSettings(false);
+    setSettingsAt(undefined);
+    setWsId(id);
+  });
   const feed = useMonitoring(isAdmin);
   const agents = workspaces.filter((w) => w.standing);
   const ordinary = useMemo(
@@ -1164,6 +1180,10 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
       <main className="main">
         {settings ? (
           <Settings
+            notify={ui.reply_notifications === true}
+            onNotify={reply_notifications => saveUi(prev => ({ ...prev, reply_notifications }))}
+            fonts={fonts}
+            onFonts={fonts => saveUi(prev => ({ ...prev, fonts }))}
             key={JSON.stringify(settingsAt ?? {})}
             app={app}
             health={health}

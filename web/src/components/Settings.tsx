@@ -9,7 +9,10 @@ import { VmCheck } from "./VmCheck";
 import { Close, Download } from "./Icons";
 import { confirmDialog } from "./Dialog";
 import { WorkspaceReferences } from "./References";
+import { ReplySettings } from "./ReplyNotifications";
+import { Appearance, type AppearanceProps } from "./Appearance";
 import { GitHub } from "./GitHub";
+import { RemoteMachines } from "./RemoteMachines";
 import { TerminalButton } from "./Terminal";
 import { SoftwareUpdate, type Updater } from "./SoftwareUpdate";
 import { Check, Field, FieldGroup, InfoTip } from "./Field";
@@ -36,10 +39,13 @@ import type {
 } from "../types";
 
 type Tab =
+  | "notifications"
+  | "appearance"
   | "monitoring"
   | "users"
   | "engines"
   | "github"
+  | "remote"
   | "terminal"
   | "kurucho"
   | "secrets"
@@ -59,7 +65,13 @@ export function Settings({
   onClose,
   initial,
   updater,
-}: {
+  fonts,
+  onFonts,
+  notify,
+  onNotify,
+}: AppearanceProps & {
+  notify: boolean;
+  onNotify: (enabled: boolean) => void;
   updater: Updater;
   app: AppState;
   health: EngineHealth[];
@@ -72,11 +84,12 @@ export function Settings({
   // Members manage only their own workspaces and password.
   const groups: [string, Tab[]][] = isAdmin
     ? [
-        ["Connections", ["engines", "monitoring", "github", "terminal"]],
+        ["Personal", ["appearance", "notifications"]],
+        ["Connections", ["engines", "monitoring", "github", "remote", "terminal"]],
         ["Agent tools", ["kurucho", "skills", "prompts", "evals"]],
         ["Administration", ["users", "secrets", "security", "export", "updates", "about"]],
       ]
-    : [["Account", ["security", "export", "about"]]];
+    : [["Account", ["appearance", "notifications", "security", "export", "about"]]];
   const tabs = groups.flatMap(([, items]) => items);
   const [tab, setTab] = useState<Tab>(
     tabs.includes(initial?.tab as Tab)
@@ -128,9 +141,12 @@ export function Settings({
             <button className={tab === "about" ? "update-shortcut" : "update-shortcut compact"}
               onClick={() => setTab("updates")}>Update ready · Open Updates →</button>
           )}
+          {tab === "notifications" && <ReplySettings enabled={notify} change={onNotify} />}
+          {tab === "appearance" && <Appearance fonts={fonts} onFonts={onFonts} />}
           {tab === "engines" && <Engines health={health} />}
           {isAdmin && tab === "monitoring" && <MonitoringSettings />}
           {isAdmin && tab === "github" && <GitHub />}
+          {isAdmin && tab === "remote" && <RemoteMachines enabled={!!app.terminal} />}
           {isAdmin && tab === "kurucho" && <KuruChoSettings speech={initial?.speech} />}
           {isAdmin && tab === "terminal" && (
             <section className="term-settings">
@@ -172,9 +188,12 @@ export function Settings({
 }
 
 const TAB_LABELS: Record<Tab, string> = {
+  appearance: "Appearance",
+  notifications: "Notifications",
   engines: "Engines",
   monitoring: "Monitoring",
   github: "GitHub",
+  remote: "Remote machines",
   terminal: "Host terminal",
   kurucho: "KuruCho",
   secrets: "Secrets",

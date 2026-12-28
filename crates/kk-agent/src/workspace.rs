@@ -148,6 +148,9 @@ impl Workspace {
     pub fn created_at(&self) -> Timestamp {
         self.dir.manifest.created_at
     }
+    pub fn is_eval(&self) -> bool {
+        self.eval_mode.is_some()
+    }
     pub fn is_standing(&self) -> bool {
         self.manifest.read().unwrap().standing.is_some()
     }

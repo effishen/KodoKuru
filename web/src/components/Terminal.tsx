@@ -5,6 +5,7 @@ import "./Terminal.css";
 
 type Target =
   | { kind: "host"; machine: string }
+  | { kind: "remote"; machine: string; revision: string }
   | { kind: "vm"; workspace: string; label: string; name: string; revision: string };
 type Phase = "confirm" | "connecting" | "online" | "closed";
 type Status = { phase: Phase; message: string };
@@ -33,7 +34,7 @@ function openSession(
   };
   const finish = (message: string) => {
     if (disposed || ended) return;
-    const retry = target.kind === "host" && !online;
+    const retry = target.kind !== "vm" && !online;
     stop();
     update({ phase: retry ? "confirm" : "closed", message });
   };
@@ -58,7 +59,8 @@ function openSession(
     if (disposed || ended) return;
     const term = new Terminal({
       cursorBlink: true, disableStdin: true, scrollback: 3000,
-      fontSize: 14, lineHeight: 1.15, fontFamily: 'ui-monospace, "SFMono-Regular", Consolas, monospace',
+      fontSize: parseFloat(getComputedStyle(mount).getPropertyValue("--terminal-size")) || 14,
+      lineHeight: 1.15, fontFamily: 'ui-monospace, "SFMono-Regular", Consolas, monospace',
       theme: { background: "#16191f", foreground: "#e1e7ef", cursor: "#f3b383", selectionBackground: "#485368" },
     });
     terminal = term;
@@ -92,6 +94,7 @@ function openSession(
       // The password is sent once, never in the socket URL or in a shell command.
       const request = target.kind === "host"
         ? { kind: "host", password }
+        : target.kind === "remote" ? { kind: "remote", revision: target.revision, password }
         : { kind: "vm", workspace: target.workspace, name: target.name, revision: target.revision };
       ws.send(JSON.stringify({ ...request, ...size }));
       password = "";
@@ -142,7 +145,7 @@ export function TerminalButton({ target, disabled }: { target: Target; disabled?
     <>
       <button type="button" className={target.kind === "host" ? "btn primary" : "btn small"}
         disabled={disabled} onClick={() => setSelected(target)}>
-        {target.kind === "host" ? "Open host terminal" : "Terminal"}
+        {target.kind === "host" ? "Open host terminal" : target.kind === "remote" ? "Open SSH terminal" : "Terminal"}
       </button>
       {selected && <TerminalDialog target={selected} close={() => setSelected(null)} />}
     </>
@@ -156,11 +159,11 @@ function TerminalDialog({ target, close }: { target: Target; close: () => void }
   const session = useRef<ReturnType<typeof openSession> | null>(null);
   const [wide, setWide] = useState(false);
   const [status, update] = useState<Status>({
-    phase: target.kind === "host" ? "confirm" : "connecting",
-    message: target.kind === "host" ? "" : "Connecting…",
+    phase: target.kind !== "vm" ? "confirm" : "connecting",
+    message: target.kind !== "vm" ? "" : "Connecting…",
   });
   const connected = status.phase === "online";
-  const checking = target.kind === "host" && status.phase === "connecting";
+  const checking = target.kind !== "vm" && status.phase === "connecting";
   const confirm = status.phase === "confirm" || checking;
   const closed = status.phase === "closed";
   useEffect(() => {
@@ -197,13 +200,13 @@ function TerminalDialog({ target, close }: { target: Target; close: () => void }
 
   return (
     <dialog className={"kk-terminal" + (wide ? " wide" : "") + (confirm ? " confirm" : "")}
-      ref={dialog} aria-label={target.kind === "vm" ? "VM terminal" : "Host terminal"}
+      ref={dialog} aria-label={target.kind === "vm" ? "VM terminal" : target.kind === "remote" ? "SSH terminal" : "Host terminal"}
       onKeyDown={(e) => e.stopPropagation()}
       onCancel={(e) => { e.preventDefault(); if (confirm || closed) close(); }}>
       <header>
         <div className="term-name">
-          <b className={"term-type " + target.kind}>{target.kind === "host" ? "Host" : "VM"}</b>
-          <strong>{target.kind === "host" ? target.machine : target.label + " / " + target.name}</strong>
+          <b className={"term-type " + target.kind}>{target.kind === "host" ? "Host" : target.kind === "remote" ? "SSH" : "VM"}</b>
+          <strong>{target.kind !== "vm" ? target.machine : target.label + " / " + target.name}</strong>
         </div>
         <div className="row-actions">
           {!confirm && <button className="btn ghost small" onClick={() => setWide(!wide)}>
@@ -220,12 +223,14 @@ function TerminalDialog({ target, close }: { target: Target; close: () => void }
           connect(field.value);
           field.value = "";
         }}>
-          <p>This shell can read and change data across workspaces. Confirm your identity to continue.</p>
+          <p>{target.kind === "remote"
+            ? "This shell has all the permissions of the remote user. Agent limits do not apply."
+            : "This shell can read and change data across workspaces."} Confirm your identity to continue.</p>
           <label>KodoKuru admin password
             <input ref={password} type="password" disabled={checking} autoComplete="current-password" required />
           </label>
           {status.message && !checking && <p className="error" role="alert">{status.message}</p>}
-          <button type="submit" disabled={checking} className="btn primary">{checking ? "Connecting…" : "Connect to host"}</button>
+          <button type="submit" disabled={checking} className="btn primary">{checking ? "Connecting…" : target.kind === "remote" ? "Connect with SSH" : "Connect to host"}</button>
         </form>
       )}
       <div className="term-screen" hidden={confirm} ref={mount} />

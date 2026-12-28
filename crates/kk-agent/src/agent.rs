@@ -188,7 +188,13 @@ async fn run_inner(ws: &Arc<Workspace>, agent_id: &str, ctl: &RunCtl) -> Result<
         if let Some(text) = crate::refs::notice(ws).await {
             harness(ws, agent_id, &text)?;
         }
-        run_turns(ws, &agent, ctl, Mode::Main { inputs_after }).await?;
+        let answer = run_turns(ws, &agent, ctl, Mode::Main { inputs_after }).await?;
+        if agent.is_main() && ws.eval_mode.is_none() && !answer.trim().is_empty() {
+            ws.rt.publish(Some(ws.id()), Live::Reply {
+                nonce: format!("{:032x}", rand::random::<u128>()),
+                admin: None,
+            });
+        }
         time_summary(ws, agent_id, inputs_after);
         // Answers to questions from other workspaces go back to them.
         if let Err(e) = crate::refs::deliver_answers(ws, agent_id).await {

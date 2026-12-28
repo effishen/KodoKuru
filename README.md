@@ -228,6 +228,17 @@ Send another message in the same chat. KodoKuru saves it immediately. For a dire
 
 An active tool can finish. KodoKuru skips remaining calls from the old request and closes superseded approval cards without granting permission. Completed changes stay in place. Use **Stop** to stop work.
 
+## Change text size and reply notifications
+
+Open **Settings → Appearance**. Adjust **Interface**, **Chat** and **Terminal** independently.
+Check the live preview. New terminals use the selected size. KodoKuru saves all three sizes with your account.
+
+Open **Settings → Notifications**. Select **Notify me of replies when I switch tabs**.
+Allow desktop notifications in your browser. Leave a KodoKuru tab open and connected.
+When a workspace, agent or KuruCho replies in the background, the tab title changes.
+A desktop notification hides the project name and reply text. Select it to open the chat.
+If your browser blocks desktop notifications, check the tab title.
+
 ## Review chat activity
 
 Open a workspace or agent to see the latest messages first. Scroll up near the start of the chat to load earlier messages, or select **Load earlier messages**. The chat keeps your place. If a page fails to load, select **Try again**. This only changes what the browser loads. Your saved history and the model’s context stay the same.
@@ -237,6 +248,39 @@ While you read earlier messages, select the **↓ Jump to latest** button above 
 KodoKuru groups consecutive tool calls and progress updates in chat. Every group starts collapsed, including the one the agent is working on. Select the heading to expand it. Select a tool to see its request and result. If you open a group while the agent works, it stays open as updates arrive and folds when the agent replies. You can open it again at any time.
 
 Replies, attachments, warnings and pending approval requests stay visible. A collapsed group shows its tool count and any failures. Opening or closing it does not change the saved conversation.
+
+## Connect an existing machine with SSH
+
+Use an admin account over HTTPS. Run KodoKuru on Linux as a regular user with OpenSSH installed.
+Your server must be able to reach the machine directly or through one SSH jump host.
+Use a dedicated remote account with the minimum permissions for the work.
+
+1. Open **Settings → Remote machines → Add machine**.
+2. Enter a name, host, SSH user and port. For a private network, add the jump host first.
+3. Use a trusted console on the remote machine. Run `cat /etc/ssh/ssh_host_ed25519_key.pub`.
+4. Paste the complete public key into **Host public key**. KodoKuru checks this key on each connection.
+5. Select **Save machine** to generate a client key. Alternatively, supply a dedicated OpenSSH key without a passphrase.
+6. Check the host fingerprint. Add the **Client public key** to `~/.ssh/authorized_keys` for the remote user.
+7. Select **Test connection**. The test runs `true`. Check **Recent activity** for the result.
+8. Open **Access**. Select the workspaces or general agents that can request commands. Select **Save access**.
+
+| Access | Commands that the main agent can request |
+| --- | --- |
+| No access | None |
+| Monitor | `uptime` |
+| Read-only | `uptime`, `df -h /`, `free -h`, `uname -sr` |
+| Operator | Only the complete commands that you specify |
+| Admin | Any command the remote account can run |
+
+The main agent uses `ssh_list` and `ssh_exec`. Each command needs approval.
+An active KuruCho watch can give that approval. The workspace can store command text and results in its history.
+Keep secrets out of commands. The vault holds the private key. Helpers cannot use it.
+
+For manual access, enable **Allow my manual SSH terminal**. Save access and select **Open SSH terminal**.
+Enter your KodoKuru admin password. The terminal has the remote user's full permissions.
+Changing access closes active sessions. A remote program can continue after disconnection.
+**Remove machine** deletes the local connection, key and activity history. It leaves the remote machine running.
+Remove its client public key from the remote account when you finish.
 
 ## Open a terminal
 
@@ -411,6 +455,7 @@ As an admin, select **KuruCho** above Workspaces to open the main chat. On a pho
 - For conversation, open the model menu below the message box. Select ChatGPT via Codex, Claude Code, or a local or hosted chat API. Add the engine in **Settings → Engines** first. KuruCho receives your question, recent KuruCho chat, instructions, notes, project links, crew names, status and task delivery states. The model coordinates the crew. Project work and completion checks stay in each workspace or agent. **Self-check passed** means the worker checked its own reply. **Reviewer passed** means a separate reviewer checked it.
 - Use the next menu to select the thinking level on supported models. **Auto** can prepare task drafts for review. **Plan first** lets KuruCho investigate and propose a plan. Switch to **Auto** and ask for a draft when you agree. In both modes you control delivery. Use **+** to prepare a task yourself.
 - New model replies show the same token, timing and speed information as workspace replies when the engine supplies enough data. If a lookup or retry needed more calls, expand **Earlier model calls** for their numbers. Local commands and briefings run without a model.
+- If the chosen model has no free slot, KuruCho queues your question. The model timeout starts when a slot becomes available. You do not need to send the question again.
 - You can leave KuruCho while it waits for a reply. Open another workspace, switch browser tabs or reload the page. When you return, the question and elapsed time stay visible until the reply arrives. You can type the next question while you wait. Send becomes available when the first request ends. If the server restarts, KuruCho marks the question as interrupted and waits for you to send it again.
 - Under the message box, select **Read project updates**. On small screens the three checkboxes read **Updates**, **Inspect** and **Files**. Select **ⓘ** beside a checkbox to see what it shares. Ask “What did Shop finish?” A quick status check uses up to four recent public message excerpts and six checklist items per chat. “What should it do next?” refreshes that chat. Each question can cover up to six chats, including other users’ projects.
 - For a closer review, also select **Deep inspection**. Ask “Check Shop against the original checkout requirements. What failed or is still missing?” KuruCho searches the public history of the main chat, checklists, requirements, decisions, issues, test plans and recorded checks. It sends selected excerpts to the model. A test plan alone does not confirm a test passed. Open **ⓘ** below the answer and choose **Read a source** to see a cited record locally. To follow up, include the chat name and source number.
@@ -421,6 +466,18 @@ As an admin, select **KuruCho** above Workspaces to open the main chat. On a pho
 - **Alerts** shows approvals, errors, replies and runs with no recent activity. By default, KuruCho alerts you if a running workspace or agent records no new activity for 30 minutes. Each new event resets that workspace’s timer. Idle workspaces and pending approvals are excluded. A long model call can trigger an alert even while work continues. To change the interval, go to **Settings → KuruCho** and select **Save settings** after you make your changes.
 
 The server checks the queue and alerts every 10 seconds while running and unlocked. You can close the browser. After a server restart, sign in to unlock KodoKuru.
+
+### Approve requests in one workspace
+
+As an admin, tell KuruCho “In Processing workspace, approve everything.” Use the exact workspace name.
+Check the name and ID on the proposal. Select **15 minutes**, **1 hour** or **4 hours**.
+Select **Confirm and start watch**. The proposal expires after 10 minutes.
+
+**This approves all current and new approval cards in that workspace.** It includes paid calls, remote commands and VM deletion.
+The watch also applies to later tasks until it stops. It continues when you close the tab.
+Check **Alerts** and the workspace history for decisions. Select **Stop watch** to prevent further approvals.
+This does not undo earlier decisions. Expiry, a server restart or a change of workspace identity ends the watch.
+Task delivery and verification keep their usual checks.
 
 ### Talk to KuruCho
 

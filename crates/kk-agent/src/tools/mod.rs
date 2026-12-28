@@ -11,6 +11,7 @@ pub(crate) mod delegate;
 pub(crate) mod envs;
 mod fs;
 mod github;
+mod remote;
 pub(crate) mod ledger;
 mod media;
 mod plan;
@@ -135,6 +136,8 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
     let mut v: Vec<Arc<dyn Tool>> = Vec::new();
     v.extend(fs::tools());
     v.extend(github::tools());
+    v.push(Arc::new(remote::Ssh::List));
+    v.push(Arc::new(remote::Ssh::Exec));
     v.extend(shell::tools());
     v.extend(board::tools());
     v.extend(skills::tools());

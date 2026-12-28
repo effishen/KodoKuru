@@ -237,6 +237,7 @@ impl Runtime {
             .into_iter()
             .filter_map(|n| v.get(&n).map(|x| (n.clone(), x.to_string())))
             .collect();
+        entries.extend(crate::remote::secrets(v));
         for account in v.github_accounts().unwrap_or_default() {
             for token in [&account.token, &account.refresh_token] {
                 if !token.is_empty() {
@@ -752,6 +753,7 @@ impl Runtime {
         let _guard = self.reference_guard.lock().await;
         if self.vault_exists() {
             crate::github::forget(self, id).await?;
+            crate::remote::forget(self, id).await?;
         }
         self.workspaces.write().await.remove(id);
         for other in self.workspaces().await {

@@ -29,7 +29,7 @@ THE SOFTWARE.
 }
 .term-settings h2 {
   margin: 0;
-  font-size: 18px;
+  font-size: calc(18 * var(--ui-unit));
   overflow-wrap: anywhere;
 }
 .term-host-card {
@@ -44,11 +44,11 @@ THE SOFTWARE.
   gap: 12px;
   align-items: center;
 }
-.term-host-title strong { font-weight: 600; font-size: 16px; }
+.term-host-title strong { font-weight: 600; font-size: calc(16 * var(--ui-unit)); }
 .term-host-title svg { color: var(--accent); flex: none; }
 .term-host-card > p { margin: 16px 0; }
 .term-host-card > p:last-child { margin-bottom: 0; }
-.term-hint { font-size: 13px; color: var(--muted); }
+.term-hint { font-size: calc(13 * var(--ui-unit)); color: var(--muted); }
 .kk-terminal {
   color: var(--text);
   background: var(--card);
@@ -84,7 +84,7 @@ THE SOFTWARE.
 }
 .kk-terminal.confirm label { font-weight: 500; min-width: 0; }
 .kk-terminal.confirm input { min-width: 0; font-weight: 400; }
-.kk-terminal.confirm .error { font-size: 13px; }
+.kk-terminal.confirm .error { font-size: calc(13 * var(--ui-unit)); }
 .kk-terminal.confirm .term-screen {
   display: none;
 }
@@ -114,11 +114,11 @@ THE SOFTWARE.
   min-width: 0;
 }
 .term-name strong {
-  font-size: 14px;
+  font-size: calc(14 * var(--ui-unit));
   overflow-wrap: anywhere;
 }
 .term-type {
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   letter-spacing: .04em;
   border-radius: 5px;
   padding: 3px 8px;
@@ -159,7 +159,7 @@ THE SOFTWARE.
   display: flex;
   flex-wrap: wrap;
   gap: 4px 12px;
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
 }
 .term-keys {
   display: flex;
@@ -185,6 +185,6 @@ THE SOFTWARE.
   .term-screen { padding: 6px; }
   .term-status .muted { display: none; }
   .term-keys { width: 100%; }
-  .kk-terminal.confirm input { font-size: 16px; }
+  .kk-terminal.confirm input { font-size: calc(16 * var(--ui-unit)); }
   .kk-terminal.confirm form { padding: 14px; gap: 12px; }
 }

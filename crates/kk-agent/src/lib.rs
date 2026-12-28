@@ -13,6 +13,7 @@ pub mod github;
 pub mod mcp;
 pub mod prompt;
 pub mod refs;
+pub mod remote;
 pub mod runtime;
 pub mod skills;
 pub mod timing;
@@ -215,6 +216,12 @@ pub async fn coordinator_turn(
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "live", rename_all = "snake_case")]
 pub enum Live {
+    /// Notify connected tabs only after the reply has passed the final gate.
+    Reply {
+        nonce: String,
+        #[serde(skip)]
+        admin: Option<String>,
+    },
     /// A persisted event.
     Event {
         event: Box<Event>,

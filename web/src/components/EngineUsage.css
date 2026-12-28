@@ -21,7 +21,7 @@
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--card);
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -98,7 +98,7 @@
 }
 .usage-dialog h3 {
   margin: 0;
-  font-size: 15px;
+  font-size: calc(15 * var(--ui-unit));
   font-weight: 600;
 }
 .allowances,
@@ -128,7 +128,7 @@
   gap: 12px;
 }
 .allowances .usage-warning[role="status"] {
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   margin-bottom: 7px;
 }
 .usage-window {
@@ -166,14 +166,14 @@
 .usage-summary {
   display: grid;
   grid-template-columns: 0.7fr 1fr 1fr;
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   color: var(--muted);
   gap: 8px;
 }
 .usage-summary b {
   display: block;
   font-weight: 550;
-  font-size: 18px;
+  font-size: calc(18 * var(--ui-unit));
   color: var(--text);
   overflow-wrap: anywhere;
 }
@@ -186,7 +186,7 @@
 .usage-table table {
   margin: 0;
   width: 100%;
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   border-collapse: collapse;
 }
 .usage-table :is(td, th) {
@@ -198,7 +198,7 @@
   position: sticky;
   top: 0;
   background: var(--side);
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   font-weight: 600;
 }
 .usage-table td {
@@ -220,14 +220,14 @@
   cursor: pointer;
 }
 .usage-guard summary span {
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   float: right;
   font-weight: 400;
 }
 .usage-guard label {
   display: grid;
   gap: 4px;
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   margin: 9px 0;
 }
 .usage-guard p {
@@ -241,13 +241,13 @@
     padding-top: 12px;
   }
   .usage-dialog .modal-head h2 {
-    font-size: 19px;
+    font-size: calc(19 * var(--ui-unit));
   }
   .usage-summary b {
-    font-size: 15px;
+    font-size: calc(15 * var(--ui-unit));
   }
   .usage-table :is(th, td) {
-    font-size: 12px;
+    font-size: calc(12 * var(--ui-unit));
     padding: 6px 4px;
   }
 }

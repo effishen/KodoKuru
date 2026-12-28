@@ -1,0 +1,43 @@
+.ssh-settings { max-width: 46rem; overflow-wrap: anywhere; }
+.ssh-settings h2, .ssh-settings h3 { margin: 0; }
+.ssh-settings fieldset { min-width: 0; padding: 0; margin: 16px 0; border: 0; }
+.ssh-card, .ssh-permissions, .ssh-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.ssh-card {
+  margin: 16px 0;
+  padding: clamp(12px, 3vw, 22px);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.ssh-card :is(p, ol) { margin: 6px 0; }
+.ssh-card :is(input:not([type="checkbox"]), textarea, select) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin-top: 6px;
+}
+.ssh-card textarea { resize: vertical; }
+.ssh-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr)); }
+.ssh-buttons { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.ssh-card button { justify-self: start; }
+.ssh-card summary { cursor: pointer; font-weight: 600; padding: 10px 0; }
+.ssh-card details { border-top: 1px solid var(--border); min-width: 0; }
+.ssh-card ol { padding-left: 1.5em; }
+.ssh-card li { margin: 6px 0; }
+.ssh-key, .ssh-notice {
+  display: block;
+  padding: 10px;
+  margin: 8px 0;
+  background: var(--panel);
+  border-radius: 8px;
+}
+.ssh-key { white-space: pre-wrap; user-select: all; }
+.ssh-notice { position: sticky; top: 0; z-index: 2; border: 1px solid var(--border); }
+.ssh-assignment { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ssh-assignment span { flex: 1 1 10rem; min-width: 0; }
+.ssh-assignment small { display: block; color: var(--muted); }
+.ssh-assignment select { margin: 0; flex: 1 0 10rem; max-width: 100%; }
