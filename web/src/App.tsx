@@ -1,3 +1,4 @@
+import { useSoftwareUpdate } from "./components/SoftwareUpdate";
 import { KuruCho, KuruChoLink } from "./components/KuruCho";
 import { EngineUsage } from "./components/EngineUsage";
 import {
@@ -657,7 +658,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
     if (location.hash === "#software-update") {
       history.replaceState(null, "", location.pathname + location.search);
       if (app.user?.role === "admin") {
-        setSettingsAt({ tab: "about" });
+        setSettingsAt({ tab: "updates" });
         setSettings(true);
       }
     }
@@ -691,6 +692,8 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const vmChecked = vmLive === undefined ? app.vm_checked : vmLive;
   const me = app.user ?? null;
   const isAdmin = me?.role === "admin";
+  const updater = useSoftwareUpdate(app, connected);
+  const updateReady = isAdmin && updater.status?.phase === "ready";
   const openChief = useCallback((voice: boolean) => {
     setNav(false);
     setPanelOverlay(false);
@@ -974,8 +977,12 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
 
   return (
     <div
+      data-update-ready={updateReady || undefined}
       className={`app ${hasPanel ? "with-panel" : ""} ${nav ? "nav-open" : ""}`}
     >
+      <span className="update-announcement" role="status">
+        {updateReady && "Update ready. Open Settings to review and restart."}
+      </span>
       {narrow && (nav || hasPanel) && (
         <div
           className="overlay-backdrop"
@@ -1057,7 +1064,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
         <div className="side-foot">
           <EngineUsage admin={isAdmin} workspace={wsId} health={health} />
           {vmChecked !== true && isAdmin && (
-            <button className="vm-hint" onClick={() => setSettings(true)}>
+            <button className="vm-hint" onClick={() => { setSettingsAt({ tab: "about" }); setSettings(true); }}>
               {vmChecked === false
                 ? "The VM check on this machine failed"
                 : "VMs not checked on this machine"}{" "}
@@ -1066,9 +1073,13 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           )}
           <div className="foot-actions">
             <button
-              className="icon-btn"
-              title="Settings"
-              onClick={() => setSettings(true)}
+              className="icon-btn app-settings"
+              title={updateReady ? "Settings · Update ready" : "Settings"}
+              aria-label={updateReady ? "Settings · Update ready" : "Settings"}
+              onClick={() => {
+                setSettingsAt(updateReady ? { tab: "updates" } : undefined);
+                setSettings(true);
+              }}
             >
               <Gear />
             </button>
@@ -1156,6 +1167,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
             key={JSON.stringify(settingsAt ?? {})}
             app={app}
             health={health}
+            updater={updater}
             initial={settingsAt}
             onClose={() => (setSettings(false), setSettingsAt(undefined))}
           />

@@ -1,3 +1,4 @@
+import { Help } from "./Field";
 import { effortLabel, effortLevels } from "./ModelPicker";
 import { Component, createRef, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
@@ -33,7 +34,7 @@ import {
 } from "./Icons";
 import { ContextMenu, menuAt, type MenuAt } from "./Menu";
 import { rawUrl } from "./Explorer";
-import { defaultChat, useEngineCatalog, workspaceEngines } from "./Engines";
+import { defaultChat, useEngineCatalog, workspaceEngines, type EngineEntry } from "./Engines";
 import {
   dragHasFiles,
   filesFromDrop,
@@ -399,6 +400,19 @@ function usageParts(u: Usage) {
       });
     }
   }
+  // End-to-end throughput is different from the server's decode speed.
+  // Never divide cumulative session totals or estimated text length by time.
+  const measured = request && u.generation_tokens_per_second != null &&
+    Number.isFinite(u.generation_tokens_per_second) && u.generation_tokens_per_second > 0;
+  if ((request || turn) && !measured &&
+      Number.isSafeInteger(output) && output > 0 && Number.isFinite(u.elapsed_ms) && u.elapsed_ms > 0) {
+    const rate = output * 1000 / u.elapsed_ms;
+    parts.push({
+      label: turn ? "Turn average" : "Request average",
+      text: (rate < 0.1 ? "<0.1" : rate.toLocaleString(undefined, { maximumFractionDigits: 1 })) + " tok/s",
+      title: "Output tokens divided by total elapsed time.",
+    });
+  }
   // Legacy records have no reliable scope. Their wall time is still useful.
   if (u.elapsed_ms > 0) parts.push({ label: "Total", text: fmtMs(u.elapsed_ms) });
   return parts;
@@ -412,11 +426,40 @@ function SpeedLine({ usage }: { usage?: Usage | null }) {
     <div className="speed-line" title={usage.sections?.some((s) => s.estimated)
       ? "~ means the token count is estimated from the text length."
       : undefined}>
-      {parts.map((p) => (
-        <span key={p.label} title={p.title}>
-          <b>{p.label}</b> {p.text}
-        </span>
-      ))}
+      <div className="speed-values">
+        {parts.map(p => (
+          <span key={p.label} title={p.title}>
+            <b>{p.label}</b> {p.text}
+          </span>
+        ))}
+      </div>
+      <Help label="reply statistics">
+        Input includes cached tokens. Output can include reasoning.
+        An average divides output tokens by total time, including waits and tool use.
+        Prefill and Generation use the server’s own timings.
+        {usage.scope === "session" && " Codex reported a session total, so there is no reliable rate for this turn."}
+        {usage.sections?.some(s => s.estimated) && " A ~ marks an estimated token count."}
+      </Help>
+    </div>
+  );
+}
+
+export function ChatReply({ text, usage, earlier, crew }: {
+  text: string;
+  usage?: Usage | null;
+  earlier?: Usage[];
+  crew?: boolean;
+}) {
+  return (
+    <div className="row assistant">
+      <Markdown text={text} allowImages={!crew} />
+      <SpeedLine usage={usage} />
+      {!!earlier?.length && (
+        <details className="small muted">
+          <summary>Earlier model calls ({earlier.length})</summary>
+          {earlier.map((u, i) => <SpeedLine usage={u} key={i} />)}
+        </details>
+      )}
     </div>
   );
 }
@@ -817,6 +860,15 @@ function HelperTranscript({ helper, ctx }: { helper: AgentInfo; ctx: Ctx }) {
   );
 }
 
+export function QuestionBubble({ text, children }: { text: string; children?: React.ReactNode }) {
+  return (
+    <div className="user-line">
+      {children}
+      <div className="bubble">{text}</div>
+    </div>
+  );
+}
+
 /** One of your messages to the agent: hover for ⋯ or right-click to edit
  *  or remove it. Both rewind the conversation and the files to just before
  *  it, after a warning; there is no undo. */
@@ -837,7 +889,7 @@ function UserMessage({
   };
   return (
     <div className="row user" onContextMenu={open}>
-      <div className="user-line">
+      <QuestionBubble text={text}>
         <button
           className="icon-btn small msg-more"
           title="Edit or remove"
@@ -846,8 +898,7 @@ function UserMessage({
         >
           <Dots />
         </button>
-        <div className="bubble">{text}</div>
-      </div>
+      </QuestionBubble>
       {menu && (
         <ContextMenu
           at={menu}
@@ -1222,11 +1273,11 @@ function Timeline({
         }
         if (hasText) {
           reply(
-            <div key={e.seq} className="row assistant">
-              <Markdown text={e.content} />
-              {!hasCalls && <SpeedLine usage={e.usage} />}
-            </div>,
+            <ChatReply key={e.seq} text={e.content} usage={!hasCalls ? e.usage : null} />,
           );
+        } else if (!thinking && !hasCalls && e.usage) {
+          // Some CLIs report usage in a completion event after the reply.
+          show(<SpeedLine key={e.seq} usage={e.usage} />);
         }
         if (e.cut_off) {
           show(
@@ -1773,6 +1824,77 @@ function ActivityLine({
   );
 }
 
+function sizeDraft(el: HTMLTextAreaElement) {
+  el.style.height = "auto";
+  if (el.value) el.style.height = el.scrollHeight + "px";
+}
+
+export function ChatComposer({
+  input, value, setValue, placeholder, label, onPaste, disabled, readOnly,
+  send, sendDisabled, title = "Send (Enter)", sendLabel, children,
+}: {
+  input: React.RefObject<HTMLTextAreaElement>;
+  value: string;
+  setValue: (v: string) => void;
+  placeholder: string;
+  label?: string;
+  onPaste?: React.ClipboardEventHandler<HTMLTextAreaElement>;
+  disabled?: boolean;
+  readOnly?: boolean;
+  send: () => void;
+  sendDisabled: boolean;
+  title?: string;
+  sendLabel?: string;
+  children?: React.ReactNode;
+}) {
+  // Resize on send, paste, dictation and panel changes, including when no
+  // input event fires. An empty draft always returns to one line.
+  useLayoutEffect(() => {
+    const el = input.current;
+    if (!el) return;
+    let width = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth === width) return;
+      width = el.clientWidth;
+      sizeDraft(el);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [input]);
+  useLayoutEffect(() => {
+    if (input.current) sizeDraft(input.current);
+  }, [input, value]);
+
+  return (
+    <div className="composer">
+      <textarea
+        ref={input}
+        aria-label={label}
+        rows={1}
+        value={value}
+        placeholder={placeholder}
+        readOnly={readOnly}
+        disabled={disabled}
+        onPaste={onPaste}
+        onChange={e => setValue(e.target.value)}
+        onKeyDown={e => {
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            if (!sendDisabled && !disabled && !readOnly) send();
+          }
+        }}
+      />
+      <div className="composer-actions">
+        {children}
+        <button className="send" title={title} aria-label={sendLabel}
+          disabled={disabled || readOnly || sendDisabled} onClick={send}>
+          <Send size={16} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** The row under the chat box: attach on the left; on the right, quick
  *  pickers for this workspace's engine, thinking level and way of working.
  *  Each change saves the workspace settings and applies from the next model
@@ -1785,10 +1907,6 @@ function ComposerBar({
   onAttach: () => void;
 }) {
   const { info, error: catalogError } = useEngineCatalog();
-  const [menu, setMenu] = useState<{
-    at: MenuAt;
-    which: "engine" | "thinking" | "mode";
-  } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [local, setLocal] = useState<
     Partial<WorkspaceDetail["manifest"]["settings"]>
@@ -1814,18 +1932,59 @@ function ComposerBar({
     (ws.manifest.standing ? settings.default_engine : undefined);
   const globalDefault = defaultChat(info);
   const engine = fixed ? chat.find((e) => e.id === fixed) : current;
-  const engineId = engine?.id ?? "";
   const empty = catalogError ? "Engines unavailable" : !info ? "Loading engines…" : !chat.length
     ? "No allowed chat engine" : fixed ? "Engine unavailable" : "Choose an engine";
   const health = (id: string) => info?.health.find((h) => h.id === id)?.status;
+  const monitoring = ws.manifest.standing?.plan.duty === "monitoring";
+  return (
+    <div className="composer-bar">
+      {!monitoring && (
+        <button
+          className="bar-btn icon"
+          title="Attach files (or drop them anywhere on the chat, or paste)"
+          aria-label="Attach files"
+          onClick={onAttach}
+        >
+          <Plus size={17} />
+        </button>
+      )}
+      {(err || catalogError) && <span className="bar-err">{err || catalogError}</span>}
+      <ChatMenus chat={chat} engine={engine} empty={empty} fixed={!!fixed}
+        health={health} globalDefault={globalDefault} thinkingLevel={settings.thinking}
+        plan={monitoring ? undefined : settings.approval_mode === "plan_first"} save={save} />
+    </div>
+  );
+}
+
+type MenuChange = Partial<Pick<WorkspaceDetail["manifest"]["settings"], "default_engine" | "thinking" | "approval_mode">>;
+
+export function ChatMenus({
+  chat, engine, empty, fixed, health, globalDefault, thinkingLevel, plan, save, crew, disabled,
+}: {
+  chat: EngineEntry[];
+  engine?: EngineEntry;
+  empty: string;
+  fixed?: boolean;
+  health?: (id: string) => string | undefined;
+  globalDefault?: string;
+  thinkingLevel?: string | null;
+  plan?: boolean;
+  save: (change: MenuChange) => void;
+  crew?: boolean;
+  disabled?: boolean;
+}) {
+  const [menu, setMenu] = useState<{
+    at: MenuAt;
+    which: "engine" | "thinking" | "mode";
+  } | null>(null);
+  const engineId = engine?.id ?? "";
+  const chooseEngine = !fixed && (chat.length > 0 || !!crew);
   const levels = engine ? effortLevels(engine) : [];
-  const thinking = levels.includes(settings.thinking ?? "")
-    ? settings.thinking
+  const thinking = levels.includes(thinkingLevel ?? "")
+    ? thinkingLevel
     : null;
   const own = engine?.reasoning_effort;
   const activeEffort = thinking || own;
-  const monitoring = ws.manifest.standing?.plan.duty === "monitoring";
-  const plan = settings.approval_mode === "plan_first";
   const open =
     (which: "engine" | "thinking" | "mode") => (e: React.MouseEvent) =>
       setMenu({ at: menuAt(e, true), which });
@@ -1833,15 +1992,22 @@ function ComposerBar({
   const items =
     menu?.which === "engine"
       ? [
+          ...(crew ? [{
+            label: "Local commands",
+            hint: chat.length ? "Check status and prepare tasks without a model" : "Add a model in Settings → Engines to start a conversation.",
+            checked: empty === "Local commands" && !engine,
+            onClick: () => save({ default_engine: "", thinking: null }),
+          }] : []),
           ...chat.map((e) => ({
             label: e.id,
             hint: [
+              crew && e.backend === "codex" ? "ChatGPT via Codex" : "",
               e.model && e.model !== e.id
                 ? e.model
                 : e.backend === "claude_code" && !e.model
                   ? "Claude"
                   : "",
-              health(e.id) === "offline" ? "offline" : "",
+              health?.(e.id) === "offline" ? "offline" : "",
               e.id === globalDefault ? "KodoKuru's default" : "",
             ]
               .filter(Boolean)
@@ -1861,7 +2027,7 @@ function ComposerBar({
         ? [
             {
               label: `Engine default${own ? ` (${effortLabel(own)})` : ""}`,
-              hint: "The setting of the engine",
+              hint: "Use the default set in Settings → Engines",
               checked: !thinking,
               onClick: () => save({ thinking: null }),
             },
@@ -1874,45 +2040,35 @@ function ComposerBar({
         : [
             {
               label: "Auto",
-              hint: "The agent does the work of each request on its own",
+              hint: crew ? "Check progress and draft tasks. You confirm each task before it goes out." : "The agent does the work of each request on its own",
               checked: !plan,
               onClick: () => save({ approval_mode: "autonomous" }),
             },
             {
               label: "Plan first",
-              hint: "It only investigates, then waits until you approve its plan",
+              hint: crew ? "Investigate and suggest a plan. Switch to Auto to prepare drafts." : "It only investigates, then waits until you approve its plan",
               checked: plan,
               onClick: () => save({ approval_mode: "plan_first" }),
             },
           ];
 
   return (
-    <div className="composer-bar">
-      {!monitoring && (
-        <button
-          className="bar-btn icon"
-          title="Attach files (or drop them anywhere on the chat, or paste)"
-          aria-label="Attach files"
-          onClick={onAttach}
-        >
-          <Plus size={17} />
-        </button>
-      )}
-      {(err || catalogError) && <span className="bar-err">{err || catalogError}</span>}
+    <>
       <div className="bar-right">
         <button
           className="bar-btn"
           title={
-            !info ? "Loading engines"
+            crew ? "Chat model for KuruCho"
               : !chat.length ? "Check Workspace settings → Permissions for an allowed chat engine."
               : fixed ? "Change this engine in Agent settings."
               : "Engine for this workspace's agent (from the next message)"
           }
-          disabled={!!fixed || !chat.length}
+          aria-label={"Chat model · " + (engine?.model || engineId || empty)}
+          disabled={disabled || !chooseEngine}
           aria-haspopup="menu"
           onClick={open("engine")}
         >
-          {health(engineId) === "offline" && (
+          {health?.(engineId) === "offline" && (
             <span className="status-dot error" />
           )}
           <span className="bar-label">
@@ -1921,28 +2077,31 @@ function ComposerBar({
           <span className="bar-sub">
             {engine?.model && engine.model !== engineId ? engineId : ""}
           </span>
-          {!fixed && chat.length > 0 && <Chevron open size={12} />}
+          {chooseEngine && <Chevron open size={12} />}
         </button>
         <button
           className={`bar-btn ${thinking ? "set" : ""}`}
           title={
             levels.length
-              ? "How much the model thinks in this workspace"
+              ? "How much the model thinks"
               : "This model has no reasoning effort control"
           }
-          disabled={!levels.length}
+          aria-label={"Thinking · " + (levels.length ? activeEffort ? effortLabel(activeEffort) : "Engine default" : "Unavailable")}
+          disabled={disabled || !levels.length}
           aria-haspopup="menu"
           onClick={open("thinking")}
         >
           <span className="bar-label">
             {activeEffort ? effortLabel(activeEffort) : "Thinking"}
           </span>
-          <Chevron open size={12} />
+          {!!levels.length && <Chevron open size={12} />}
         </button>
-        {!monitoring && (
+        {plan !== undefined && (
           <button
             className={`bar-btn ${plan ? "set" : ""}`}
             title="Way of working"
+            aria-label={"Way of working · " + (plan ? "Plan first" : "Auto")}
+            disabled={disabled}
             aria-haspopup="menu"
             onClick={open("mode")}
           >
@@ -1951,10 +2110,10 @@ function ComposerBar({
           </button>
         )}
       </div>
-      {menu && (menu.which !== "engine" || (!fixed && chat.length > 0)) && (
+      {!disabled && menu && (menu.which !== "engine" || chooseEngine) && (
         <ContextMenu at={menu.at} items={items} onClose={() => setMenu(null)} />
       )}
-    </div>
+    </>
   );
 }
 
@@ -2038,12 +2197,19 @@ export function JumpToLatest({
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
+    let width = el.clientWidth;
+    let height = el.clientHeight;
     const measure = () => {
+      // Reflow can cause a scroll event before ResizeObserver fires. Check
+      // both paths before interpreting a layout change as scrolling up.
+      if (width !== el.clientWidth || height !== el.clientHeight) {
+        width = el.clientWidth;
+        height = el.clientHeight;
+        if (follow.current) el.scrollTop = el.scrollHeight;
+      }
       follow.current = atLatest(el);
       setVisible(!follow.current);
     };
-    // The draft, side panel or an expanded tool can change the distance
-    // to the last message without a scroll event.
     const resize = new ResizeObserver(measure);
     resize.observe(el);
     if (el.firstElementChild) resize.observe(el.firstElementChild);
@@ -2111,15 +2277,6 @@ export function Chat({
       e.agent_id === main?.agent.id &&
       (e.type === "message" || e.type === "assistant"),
   );
-
-  // A successful send clears the draft without firing an input event.
-  // Resize before scrolling the conversation to the newest message.
-  useLayoutEffect(() => {
-    const el = composer.current;
-    if (!el) return;
-    el.style.height = "auto";
-    if (text) el.style.height = el.scrollHeight + "px";
-  }, [text]);
 
   const loadOlder = () => {
     extraPages.current = 0;
@@ -2352,84 +2509,48 @@ export function Chat({
             ))}
           </div>
         )}
-        <div className="composer">
-          <input
-            ref={pick}
-            type="file"
-            multiple
-            hidden
-            onChange={(e) => {
-              const fs = Array.from(e.target.files ?? []);
-              e.target.value = "";
-              attach(fs.map((f) => ({ path: f.name, file: f })));
-            }}
-          />
-          <textarea
-            ref={composer}
-            onPaste={(e) => {
-              const fs = Array.from(e.clipboardData.files);
-              if (!fs.length) return;
-              e.preventDefault();
-              const stamp = new Date()
-                .toISOString()
-                .slice(0, 19)
-                .replace(/[T:]/g, "-");
-              attach(
-                fs.map((f, i) => ({
-                  // Pasted screenshots are all called "image.png".
-                  path:
-                    f.name === "image.png"
-                      ? `pasted-${stamp}${i ? `-${i}` : ""}.png`
-                      : f.name,
-                  file: f,
-                })),
-              );
-            }}
-            value={text}
-            rows={1}
-            disabled={suspended}
-            placeholder={
-              suspended
-                ? "Review Agent settings to resume"
-                : monitoring
-                  ? "Ask about these machines…"
-                  : `Message ${main.agent.name}…`
-            }
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if (
-                e.key === "Enter" &&
-                !e.shiftKey &&
-                !e.nativeEvent.isComposing
-              ) {
-                e.preventDefault();
-                send();
-              }
-            }}
-          />
-          <div className="composer-actions">
-            {running && (
-              <button className="icon-btn" title="Stop" onClick={stop}>
-                <StopIcon size={16} />
-              </button>
-            )}
-            <button
-              className="send"
-              title={
-                uploading ? "Waiting for uploads to finish" : "Send (Enter)"
-              }
-              disabled={
-                suspended ||
-                (!text.trim() && !ready.length) ||
-                sending ||
-                uploading
-              }
-              onClick={send}
-            >
-              <Send size={16} />
+        <input
+          ref={pick}
+          type="file"
+          multiple
+          hidden
+          onChange={(e) => {
+            const fs = Array.from(e.target.files ?? []);
+            e.target.value = "";
+            attach(fs.map((f) => ({ path: f.name, file: f })));
+          }}
+        />
+        <ChatComposer input={composer} value={text} setValue={setText}
+          placeholder={suspended ? "Review Agent settings to resume" :
+            monitoring ? "Ask about these machines…" : `Message ${main.agent.name}…`}
+          disabled={suspended} sendDisabled={(!text.trim() && !ready.length) || sending || uploading}
+          send={send} title={uploading ? "Waiting for uploads to finish" : "Send (Enter)"}
+          onPaste={(e) => {
+            const fs = Array.from(e.clipboardData.files);
+            if (!fs.length) return;
+            e.preventDefault();
+            const stamp = new Date()
+              .toISOString()
+              .slice(0, 19)
+              .replace(/[T:]/g, "-");
+            attach(
+              fs.map((f, i) => ({
+                // Pasted screenshots are all called "image.png".
+                path:
+                  f.name === "image.png"
+                    ? `pasted-${stamp}${i ? `-${i}` : ""}.png`
+                    : f.name,
+                file: f,
+              })),
+            );
+          }}
+        >
+          {running && (
+            <button className="icon-btn" title="Stop" onClick={stop}>
+              <StopIcon size={16} />
             </button>
-          </div>
-        </div>
+          )}
+        </ChatComposer>
         <ComposerBar key={ws.manifest.id} ws={ws} onAttach={() => pick.current?.click()} />
       </div>
     </div>

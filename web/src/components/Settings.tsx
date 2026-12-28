@@ -11,7 +11,7 @@ import { confirmDialog } from "./Dialog";
 import { WorkspaceReferences } from "./References";
 import { GitHub } from "./GitHub";
 import { TerminalButton } from "./Terminal";
-import { SoftwareUpdate } from "./SoftwareUpdate";
+import { SoftwareUpdate, type Updater } from "./SoftwareUpdate";
 import { Check, Field, FieldGroup, InfoTip } from "./Field";
 import {
   Engines,
@@ -48,6 +48,7 @@ type Tab =
   | "evals"
   | "security"
   | "export"
+  | "updates"
   | "about";
 
 /** KodoKuru-wide settings (the cogwheel). A workspace's own settings open
@@ -57,7 +58,9 @@ export function Settings({
   health,
   onClose,
   initial,
+  updater,
 }: {
+  updater: Updater;
   app: AppState;
   health: EngineHealth[];
   onClose: () => void;
@@ -65,12 +68,13 @@ export function Settings({
   initial?: { tab?: string; ws?: string; speech?: boolean };
 }) {
   const isAdmin = app.user?.role === "admin";
+  const ready = isAdmin && updater.status?.phase === "ready";
   // Members manage only their own workspaces and password.
   const groups: [string, Tab[]][] = isAdmin
     ? [
         ["Connections", ["engines", "monitoring", "github", "terminal"]],
         ["Agent tools", ["kurucho", "skills", "prompts", "evals"]],
-        ["Administration", ["users", "secrets", "security", "export", "about"]],
+        ["Administration", ["users", "secrets", "security", "export", "updates", "about"]],
       ]
     : [["Account", ["security", "export", "about"]]];
   const tabs = groups.flatMap(([, items]) => items);
@@ -81,6 +85,12 @@ export function Settings({
         ? "engines"
         : "security",
   );
+  useEffect(() => {
+    if (initial?.tab && tabs.includes(initial.tab as Tab)) setTab(initial.tab as Tab);
+  }, [initial]);
+  useEffect(() => {
+    document.querySelector(".settings-nav [aria-current]")?.scrollIntoView({ block: "nearest" });
+  }, [tab]);
   return (
     <div className="settings">
       <div className="settings-head">
@@ -97,6 +107,7 @@ export function Settings({
               {items.map(t => (
                 <button key={t} aria-current={tab === t ? "page" : undefined} onClick={() => setTab(t)}>
                   {TAB_LABELS[t]}
+                  {t === "updates" && ready && <span className="update-pill">Ready</span>}
                 </button>
               ))}
             </div>
@@ -107,12 +118,16 @@ export function Settings({
           <select value={tab} onChange={e => setTab(e.target.value as Tab)}>
             {groups.map(([title, items]) => (
               <optgroup key={title} label={title}>
-                {items.map(t => <option value={t} key={t}>{TAB_LABELS[t]}</option>)}
+                {items.map(t => <option value={t} key={t}>{TAB_LABELS[t]}{t === "updates" && ready ? " · Ready" : ""}</option>)}
               </optgroup>
             ))}
           </select>
         </label>
         <div className="settings-body" key={tab}>
+          {ready && tab !== "updates" && (
+            <button className={tab === "about" ? "update-shortcut" : "update-shortcut compact"}
+              onClick={() => setTab("updates")}>Update ready · Open Updates →</button>
+          )}
           {tab === "engines" && <Engines health={health} />}
           {isAdmin && tab === "monitoring" && <MonitoringSettings />}
           {isAdmin && tab === "github" && <GitHub />}
@@ -134,7 +149,7 @@ export function Settings({
                   : <p role="alert" className="error">Use HTTPS and run KodoKuru as a regular Linux user to open a terminal.</p>}
                 <p className="small muted">Enter your KodoKuru admin password each time. The shell closes after 15 minutes without input. Terminal input and output stay out of chat and diagnostics.</p>
               </div>
-              <p className="term-hint">To update KodoKuru, open <button className="link" onClick={() => setTab("about")}>About</button>. Restarting here closes this shell and can leave KodoKuru offline.</p>
+              <p className="term-hint">To update KodoKuru, open <button className="link" onClick={() => setTab("updates")}>Updates</button>. Restarting here closes this shell and can leave KodoKuru offline.</p>
               <p className="term-hint">To work inside a VM, open the workspace and select <b>VMs → Terminal</b>.</p>
             </section>
           )}
@@ -145,6 +160,10 @@ export function Settings({
           {tab === "users" && <Users app={app} />}
           {tab === "security" && <Security app={app} />}
           {tab === "export" && <Export isAdmin={isAdmin} only={initial?.ws} />}
+          {isAdmin && tab === "updates" && <>
+            <h2>Updates</h2>
+            <SoftwareUpdate app={app} updater={updater} />
+          </>}
           {tab === "about" && <About app={app} />}
         </div>
       </div>
@@ -165,6 +184,7 @@ const TAB_LABELS: Record<Tab, string> = {
   users: "Users",
   security: "Security",
   export: "Export",
+  updates: "Updates",
   about: "About",
 };
 
@@ -2729,7 +2749,6 @@ function About({ app }: { app: AppState }) {
         <summary>Inter font license</summary>
         <pre className="plain">{interLicense}</pre>
       </details>
-      {app.user?.role === "admin" && <SoftwareUpdate app={app} />}
       <h3>VM check</h3>
       {app.user?.role === "admin" ? (
         <VmCheck />

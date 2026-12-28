@@ -1,5 +1,65 @@
 // A setting with an explanation: an ⓘ next to its name.
-import { useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+
+export function Help({ label, children }: { label: string; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const id = useId();
+  useEffect(() => {
+    if (!open) return;
+    document.getElementById(id)?.scrollIntoView({ block: "nearest" });
+    function outside(e: MouseEvent) {
+      if (
+        !button.current?.contains(e.target as Node) &&
+        !document.getElementById(id)?.contains(e.target as Node)
+      )
+        setOpen(false);
+    }
+    function escape(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+        button.current?.focus();
+      }
+    }
+    document.addEventListener("click", outside);
+    document.addEventListener("keydown", escape, true);
+    return () => {
+      document.removeEventListener("click", outside);
+      document.removeEventListener("keydown", escape, true);
+    };
+  }, [open, id]);
+  return (
+    <>
+      <button
+        type="button"
+        className="info-btn inline-help"
+        ref={button}
+        aria-label={"About " + label}
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => setOpen(!open)}
+      >
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="9.5" />
+          <path strokeLinecap="round" d="M12 11v5m0-9v.5" />
+        </svg>
+      </button>
+      <span id={id} hidden={!open} className="small muted inline-help-text">
+        {open && children}
+      </span>
+    </>
+  );
+}
 
 /** An ⓘ next to a setting: hover or focus shows what the setting does at
  *  once; a click or a tap keeps the text open under the setting (phones
