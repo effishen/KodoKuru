@@ -190,6 +190,31 @@
 .kc-sources .kc-help-text {
   /* Include the chat's bottom padding so opening details stays at the latest reply. */
   scroll-margin-bottom: 40px;
+  max-height: min(18rem, 40dvh);
+  overflow-y: auto;
+  min-width: 0;
+}
+.kc-reader {
+  display: block;
+  margin-top: 8px;
+  scroll-margin-bottom: 70px;
+}
+.kc-reader select {
+  width: min(100%, 360px);
+  font-size: 13px;
+}
+.kc-record {
+  display: block;
+  white-space: pre-wrap;
+  color: var(--text);
+  max-height: min(10rem, 16dvh);
+  overflow-y: auto;
+  font-size: 14px;
+  margin-top: 8px;
+}
+.kc-record time {
+  display: block;
+  margin-bottom: 4px;
 }
 .kc-answer {
   white-space: pre-wrap;
@@ -286,6 +311,13 @@
   min-width: 0;
   width: 100%;
   text-overflow: ellipsis;
+}
+.kc-access {
+  display: grid;
+  gap: 12px;
+}
+.kc-access > .kc-option + .kc-option {
+  margin-left: 20px;
 }
 .kc-option {
   display: flex;
