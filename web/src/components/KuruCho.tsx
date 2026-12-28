@@ -73,9 +73,12 @@ type Options = {
   quiet_minutes: number;
   links: { project: string; needs: string }[];
 };
-type Pending = { question: string; at: number };
-type Badge = { count: number; waiting?: boolean; generation?: number };
+type Pending = { question: string; at: number; queued?: boolean };
+type Badge = { count: number; queued?: boolean; waiting?: boolean; generation?: number };
+type ApprovalWatch = { id: string; name: string; target: string; until: number; approved: number };
 type Desk = {
+  proposal?: ApprovalWatch | null;
+  watches?: ApprovalWatch[];
   generation: number;
   pending: Pending | null;
   settings: Options;
@@ -251,7 +254,7 @@ export function KuruChoLink({
   );
 }
 
-function Waiting({ at }: { at: number }) {
+function Waiting({ at, queued }: { at: number; queued?: boolean }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -261,7 +264,7 @@ function Waiting({ at }: { at: number }) {
   return (
     <div className="kc-by small muted">
       <span className="spinner" aria-hidden />
-      <span role="status">Waiting for KuruCho’s reply…</span>
+      <span role="status">{queued ? "Queued · Waiting for a free model slot…" : "Waiting for KuruCho’s reply…"}</span>
       <time aria-hidden>{seconds} s</time>
     </div>
   );
@@ -368,18 +371,22 @@ export function KuruCho({
       window.speechSynthesis?.cancel();
     };
   }, [refresh]);
-  // A different tab, or a view that has since unmounted, owns the POST.
+  // The model can queue this request even while this tab owns the POST.
   // Poll just the status until it finishes, then refresh the thread once.
   useEffect(() => {
-    if (!data?.pending) return;
+    if (!data || !pending) return;
     let checking = false;
     const timer = setInterval(async () => {
-      if (checking || document.hidden || busyRef.current) return;
+      if (checking || document.hidden) return;
       checking = true;
       try {
         const state = await api.get<Badge>(root + "/badge");
-        if (main.current && (!state.waiting || state.generation !== data.generation))
-          await refresh();
+        if (!main.current) return;
+        if (state.waiting && state.generation === data.generation) {
+          setSubmitted(prev => prev && { ...prev, queued: state.queued });
+          setData(prev => prev?.pending && prev.generation === state.generation
+            ? { ...prev, pending: { ...prev.pending, queued: state.queued } } : prev);
+        } else if (!busyRef.current) await refresh();
       } catch {
         // The normal refresh handles reconnects and reports persistent errors.
       } finally {
@@ -387,7 +394,7 @@ export function KuruCho({
       }
     }, 1500);
     return () => clearInterval(timer);
-  }, [!!data?.pending, data?.generation, refresh]);
+  }, [!!pending, data?.generation, refresh]);
   const updateChat = async (change: Partial<Options>) => {
     if (!data || sending || recording) return;
     const { engine, thinking, plan_first, project_updates, project_history, delivered_files } =
@@ -554,6 +561,22 @@ export function KuruCho({
       setPage("Tasks");
     });
   const unread = data?.alerts.filter((a) => !a.read).length || 0;
+  const [minutes, setMinutes] = useState(15);
+  const [watchBusy, setWatchBusy] = useState(false);
+  const changeWatch = async (id: string, start = false) => {
+    if (watchBusy) return;
+    setWatchBusy(true);
+    setError("");
+    try {
+      if (start) await api.post(root + "/watches", { id, minutes });
+      else await api.del(root + "/watches/" + id);
+      await refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setWatchBusy(false);
+    }
+  };
   const waiting = data?.jobs.filter((j) => j.status === "waiting").length || 0;
   const models = data?.engines.filter(e => e.kind === "chat") ?? [];
   const model = models.find(e => e.id === data?.settings.engine);
@@ -629,6 +652,14 @@ export function KuruCho({
           <div className="empty-main">{!error && "Checking status…"}</div>
         ) : (
           <div className="chat">
+            {!!data.watches?.length && (
+              <section className="kc-watches" aria-label="Active approval watches">
+                {data.watches.map(w => <div className="kc-between" key={w.id}>
+                  <span><b>{w.name}</b> · Approving all requests until {stamp(w.until)} · {w.approved} approved</span>
+                  <button className="btn small" disabled={watchBusy} onClick={() => changeWatch(w.id)}>Stop watch</button>
+                </div>)}
+              </section>
+            )}
             <div className="chat-scroll" role="log" ref={log}>
               <div className="chat-inner">
                 {!data.chat.length && !pending && (
@@ -666,6 +697,26 @@ export function KuruCho({
                     {!!t.sources?.length && (
                       <UpdateSources sources={t.sources} />
                     )}
+                    {data.proposal && i === data.chat.length - 1 && !pending && (
+                      <section className="kc-card kc-watch">
+                        <strong>Approve everything in {data.proposal.name}?</strong>
+                        <div className="small muted">{data.proposal.target}</div>
+                        <p>KuruCho will approve all pending and new requests in this workspace, including plans, paid calls, remote commands and VM deletion.</p>
+                        <p>The watch continues if you close this tab. You can stop it here. Check Alerts for each decision.</p>
+                        <div className="kc-actions">
+                          <label>Duration{" "}
+                            <select value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
+                              <option value={15}>15 minutes</option>
+                              <option value={60}>1 hour</option>
+                              <option value={240}>4 hours</option>
+                            </select>
+                          </label>
+                          <Help label="Approval watches">A watch also covers later tasks in this workspace. Stopping a watch leaves earlier approvals in effect. A server restart ends all watches.</Help>
+                          <button className="btn" disabled={watchBusy} onClick={() => changeWatch(data.proposal!.id)}>Dismiss</button>
+                          <button className="btn primary" disabled={watchBusy || busy} onClick={() => changeWatch(data.proposal!.id, true)}>Confirm and start watch</button>
+                        </div>
+                      </section>
+                    )}
                     {t.drafts.map((d) => {
                       const job = data.jobs.find((j) => j.draft.id === d.id);
                       return (
@@ -698,7 +749,7 @@ export function KuruCho({
                     <div className="row user">
                       <QuestionBubble text={pending.question} />
                     </div>
-                    <Waiting at={pending.at} />
+                    <Waiting at={pending.at} queued={pending.queued} />
                   </div>
                 )}
               </div>

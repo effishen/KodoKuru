@@ -1,4 +1,5 @@
 :root {
+  --ui-unit: 1px;
   --bg: #faf9f5;
   --side: #f2f0e9;
   --panel: #f6f4ee;
@@ -63,7 +64,7 @@ body,
 body {
   background: var(--bg);
   color: var(--text);
-  font: 14px/1.5 var(--sans);
+  font: calc(14 * var(--ui-unit))/1.5 var(--sans);
   font-optical-sizing: auto;
   -webkit-font-smoothing: antialiased;
 }
@@ -97,7 +98,7 @@ code {
   color: var(--muted);
 }
 .small {
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
 }
 .pad {
   padding: 0 12px;
@@ -133,7 +134,7 @@ code {
 }
 .btn.small {
   padding: 3px 10px;
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
 }
 .btn.wide {
   width: 100%;
@@ -192,7 +193,7 @@ code {
   align-items: center;
   gap: 8px;
   padding: 16px 16px 10px;
-  font-size: 19px;
+  font-size: calc(19 * var(--ui-unit));
   font-weight: 650;
   letter-spacing: -0.025em;
 }
@@ -200,7 +201,7 @@ code {
   flex: none;
 }
 .brand .host-label {
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   gap: 6px;
 }
 .host-label {
@@ -224,7 +225,7 @@ code {
   padding: 0 8px;
 }
 .side-label {
-  font-size: 11px;
+  font-size: calc(11 * var(--ui-unit));
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -252,7 +253,7 @@ code {
   text-align: left;
   padding: 8px 10px;
   border-radius: 9px;
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
 }
 .side-add:hover {
   background: var(--border);
@@ -304,7 +305,7 @@ code {
   background: var(--accent);
   color: #fff;
   border-radius: 10px;
-  font-size: 11px;
+  font-size: calc(11 * var(--ui-unit));
   padding: 0 7px;
   line-height: 18px;
 }
@@ -420,7 +421,7 @@ code {
   .workspace-heading { flex-direction: column; align-items: flex-start; gap: 0; }
   .workspace-heading > * { max-width: 100%; }
   .workspace-heading .host-label > span { display: none; }
-  .workspace-heading .host-label { font-size: 12px; }
+  .workspace-heading .host-label { font-size: calc(12 * var(--ui-unit)); }
   .topbar-right .state-text { max-width: 23cqw; }
 }
 .topbar-right {
@@ -433,7 +434,7 @@ code {
   flex: none;
 }
 .state-text {
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   color: var(--muted);
   max-width: min(340px, 30cqw);
   min-width: 0;
@@ -459,7 +460,7 @@ code {
 }
 .banner {
   padding: 8px 18px;
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   border-bottom: 1px solid var(--border);
 }
 .banner.warn {
@@ -513,7 +514,7 @@ code {
   flex-wrap: wrap;
   gap: 8px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
 }
 .chat-history-loading {
   margin-top: 12vh;
@@ -533,12 +534,12 @@ code {
 .welcome h2 {
   font-weight: 600;
   letter-spacing: -0.025em;
-  font-size: 28px;
+  font-size: calc(28 * var(--ui-unit));
   margin: 0 0 10px;
 }
 @media (max-height: 600px) {
   .welcome { margin: 0; }
-  .welcome h2 { font-size: 22px; }
+  .welcome h2 { font-size: calc(22 * var(--ui-unit)); }
 }
 .row.user {
   display: flex;
@@ -554,7 +555,7 @@ code {
   word-wrap: break-word;
 }
 .who {
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   font-weight: 600;
   color: var(--muted);
   margin-bottom: 4px;
@@ -564,7 +565,7 @@ code {
 }
 .row.assistant .md,
 .row.user .bubble {
-  font-size: 16px;
+  font-size: var(--chat-size, 16px);
   line-height: 1.625;
   letter-spacing: -0.01em;
 }
@@ -587,14 +588,14 @@ code {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   font-weight: 600;
   color: var(--muted);
   margin-bottom: 6px;
 }
 .harness,
 .divider-c {
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   color: var(--muted);
 }
 .collapse-head {
@@ -622,7 +623,7 @@ pre.plain {
   margin: 0;
 }
 .notice {
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   color: var(--muted);
   text-align: center;
 }
@@ -641,7 +642,7 @@ pre.plain {
   align-items: flex-start;
   gap: 10px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   padding: 2px 0;
 }
 .activity > .spinner,
@@ -660,12 +661,12 @@ pre.plain {
   color: var(--text);
 }
 .activity-title code {
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
 }
 .activity-time {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
 }
 .activity-detail {
   margin-top: 2px;
@@ -673,7 +674,7 @@ pre.plain {
 }
 .activity-cmd {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   overflow-wrap: anywhere;
 }
 .activity.queued,
@@ -703,7 +704,7 @@ pre.plain {
   border: 1px solid var(--border-strong);
   border-radius: 999px;
   padding: 1px 8px;
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
 }
 .activity-chip.queued,
 .activity-chip.waiting {
@@ -732,7 +733,7 @@ pre.plain {
 .chat-batch > .collapse-head {
   min-height: 30px;
   gap: 6px;
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   font-weight: 500;
 }
 .chat-batch > .collapse-head:hover,
@@ -765,12 +766,12 @@ pre.plain {
   border: none;
   padding: 2px 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
 }
 .thinking-body {
   white-space: pre-wrap;
   color: var(--muted);
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   border-left: 2px solid var(--border-strong);
   padding: 4px 12px;
   margin: 4px 0 8px;
@@ -807,7 +808,7 @@ pre.plain {
   background: none;
   padding: 7px 10px;
   text-align: left;
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   color: var(--muted);
 }
 .tool-head:hover {
@@ -821,14 +822,14 @@ pre.plain {
 .tool-sum {
   flex: 1;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 .tool-status.error {
   color: var(--err);
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
 }
 .tool-body {
   border-top: 1px solid var(--border);
@@ -836,7 +837,7 @@ pre.plain {
   background: var(--panel);
 }
 .tool-label {
-  font-size: 11px;
+  font-size: calc(11 * var(--ui-unit));
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
@@ -847,7 +848,7 @@ pre.plain {
 .env-log,
 .file-view pre {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   white-space: pre-wrap;
   word-break: break-word;
   margin: 0;
@@ -871,12 +872,12 @@ pre.plain {
 }
 .approval-title {
   font-weight: 600;
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   color: var(--info);
 }
 .approval-summary {
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: calc(12.5 * var(--ui-unit));
   margin: 6px 0;
   white-space: pre-wrap;
 }
@@ -933,7 +934,7 @@ pre.plain {
   }
 }
 .step-in {
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   color: var(--warn);
   margin-bottom: 6px;
 }
@@ -959,7 +960,7 @@ pre.plain {
   max-height: min(280px, 30dvh);
   min-width: 0;
   box-shadow: none;
-  font-size: 16px;
+  font-size: var(--chat-size, 16px);
 }
 .composer-actions {
   display: flex;
@@ -1026,7 +1027,7 @@ pre.plain {
   border-radius: 10px;
   padding: 12px 14px;
   overflow-x: auto;
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   line-height: 1.5;
 }
 .md pre code {
@@ -1038,7 +1039,7 @@ pre.plain {
   border-collapse: collapse;
   margin: 0 0 1em;
   font-family: var(--sans);
-  font-size: 14px;
+  font-size: calc(14 * var(--ui-unit));
 }
 .md th,
 .md td {
@@ -1056,7 +1057,7 @@ pre.plain {
 }
 .agent-msg .md,
 .task-detail .md {
-  font-size: 14px;
+  font-size: calc(14 * var(--ui-unit));
 }
 
 /* syntax highlighting (highlight.js classes) */
@@ -1235,7 +1236,7 @@ pre.plain {
   margin-bottom: 6px;
 }
 .pill {
-  font-size: 11px;
+  font-size: calc(11 * var(--ui-unit));
   padding: 1px 8px;
   border-radius: 10px;
   background: var(--border);
@@ -1281,7 +1282,7 @@ pre.plain {
   padding-top: 8px;
 }
 .task-note {
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   margin-top: 4px;
 }
 .env {
@@ -1310,7 +1311,7 @@ pre.plain {
   max-height: 220px;
 }
 .crumbs {
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   margin-bottom: 8px;
 }
 .file-list {
@@ -1342,7 +1343,7 @@ pre.plain {
 .file-view-head {
   display: flex;
   justify-content: space-between;
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   margin-bottom: 4px;
 }
 
@@ -1362,7 +1363,7 @@ pre.plain {
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 24px;
+  font-size: calc(24 * var(--ui-unit));
   font-weight: 600;
   margin-bottom: 28px;
 }
@@ -1373,7 +1374,7 @@ pre.plain {
 .auth h1 {
   font-weight: 600;
   letter-spacing: -0.025em;
-  font-size: 26px;
+  font-size: calc(26 * var(--ui-unit));
   margin: 0 0 8px;
 }
 .form {
@@ -1386,7 +1387,7 @@ pre.plain {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   font-weight: 500;
 }
 .form label.check,
@@ -1415,7 +1416,7 @@ label.check {
   justify-content: center;
   gap: 8px 14px;
   font-family: var(--mono);
-  font-size: 17px;
+  font-size: calc(17 * var(--ui-unit));
   letter-spacing: 0.06em;
   user-select: all;
 }
@@ -1552,7 +1553,7 @@ label.check {
 .settings-nav div + div { margin-top: 22px; }
 .settings-nav h2 {
   margin: 0 0 6px 10px;
-  font-size: 11px;
+  font-size: calc(11 * var(--ui-unit));
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: .055em;
@@ -1588,7 +1589,7 @@ label.check {
   }
   .settings-nav { display: none; }
   .settings-head { padding: 12px 16px; }
-  .settings-head h1 { font-size: 23px; }
+  .settings-head h1 { font-size: calc(23 * var(--ui-unit)); }
   .settings-picker {
     display: flex;
     align-items: center;
@@ -1603,7 +1604,7 @@ label.check {
 textarea.code {
   width: 100%;
   font-family: var(--mono);
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   margin-top: 12px;
 }
 .health {
@@ -1629,7 +1630,7 @@ textarea.code {
   gap: 10px;
 }
 .github-head h2 {
-  font-size: 18px;
+  font-size: calc(18 * var(--ui-unit));
   margin: 0;
 }
 .github-link {
@@ -1685,7 +1686,7 @@ textarea.code {
   display: block;
   letter-spacing: .12em;
   margin: 10px 0 14px;
-  font-size: 22px;
+  font-size: calc(22 * var(--ui-unit));
   font-weight: 600;
 }
 .github-choice {
@@ -1804,7 +1805,7 @@ textarea.code {
 }
 .role-form textarea {
   font-family: var(--mono);
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
 }
 
 @media (max-width: 1100px) {
@@ -1836,7 +1837,7 @@ textarea.code {
   display: flex;
   gap: 8px;
   align-items: baseline;
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
 }
 .arg.multi {
   flex-direction: column;
@@ -1867,21 +1868,21 @@ textarea.code {
   gap: 10px;
 }
 .helper .row.assistant .md {
-  font-size: 14px;
+  font-size: calc(var(--chat-size, 16px) * .875);
 }
 .helper-head {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   font-weight: 600;
   color: var(--muted);
 }
 .helper .bubble {
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
 }
 .notice-link {
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 6px 10px;
@@ -1951,7 +1952,7 @@ textarea.code {
 }
 pre.skill-body {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   white-space: pre-wrap;
   background: var(--code-bg);
   border-radius: 6px;
@@ -2023,7 +2024,7 @@ table.evals td {
 }
 .eval-selects label {
   min-width: 0;
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   font-weight: 600;
 }
 .eval-selects select {
@@ -2150,7 +2151,7 @@ table.evals td {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   color: var(--muted);
 }
 .proposal-sizes input {
@@ -2159,7 +2160,7 @@ table.evals td {
 .proposal-provision textarea {
   width: 100%;
   font-family: var(--mono, ui-monospace, monospace);
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   margin-top: 6px;
 }
 .vmcheck {
@@ -2190,7 +2191,7 @@ table.evals td {
   gap: 10px;
   align-items: flex-start;
   padding: 9px 12px;
-  font-size: 14px;
+  font-size: calc(14 * var(--ui-unit));
 }
 .vmcheck-steps li + li {
   border-top: 1px solid var(--border);
@@ -2208,7 +2209,7 @@ table.evals td {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 11px;
+  font-size: calc(11 * var(--ui-unit));
   font-weight: 700;
   border: 1.5px solid var(--border-strong, var(--border));
 }
@@ -2267,7 +2268,7 @@ table.evals td {
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 8px 10px;
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   white-space: pre-wrap;
 }
 .pre-wrap {
@@ -2297,7 +2298,7 @@ table.evals td {
   display: block;
   width: 100%;
   text-align: left;
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   color: var(--warn);
   background: var(--warn-soft);
   border: none;
@@ -2323,7 +2324,7 @@ table.evals td {
 }
 .notice.small,
 .tiny {
-  font-size: 11px;
+  font-size: calc(11 * var(--ui-unit));
 }
 .row.assistant .notice.warn {
   text-align: left;
@@ -2341,7 +2342,7 @@ table.evals td {
   color: var(--warn);
 }
 .verify {
-  font-size: 12.5px;
+  font-size: calc(12.5 * var(--ui-unit));
   border-radius: 10px;
   padding: 6px 12px;
   border: 1px solid var(--border);
@@ -2376,12 +2377,12 @@ table.evals td {
 .plan-edit {
   width: 100%;
   font-family: var(--mono, monospace);
-  font-size: 12.5px;
+  font-size: calc(12.5 * var(--ui-unit));
 }
 .ledger h4,
 .inspector h4 {
   margin: 14px 0 6px;
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--muted);
@@ -2392,7 +2393,7 @@ table.evals td {
   border-radius: 8px;
   padding: 7px 10px;
   margin-bottom: 6px;
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   background: var(--card);
 }
 .ledger-item {
@@ -2414,7 +2415,7 @@ table.evals td {
 }
 .inspector table.kv {
   width: 100%;
-  font-size: 12.5px;
+  font-size: calc(12.5 * var(--ui-unit));
   border-collapse: collapse;
 }
 .inspector table.kv td {
@@ -2428,12 +2429,12 @@ table.evals td {
 }
 .inspector details {
   margin: 8px 0;
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
 }
 .inspector pre.plain,
 .tool-schema pre.plain {
   font-family: var(--mono, monospace);
-  font-size: 11.5px;
+  font-size: calc(11.5 * var(--ui-unit));
   max-height: 360px;
   overflow: auto;
   background: var(--bg);
@@ -2445,7 +2446,7 @@ table.evals td {
 }
 table.calls {
   width: 100%;
-  font-size: 11.5px;
+  font-size: calc(11.5 * var(--ui-unit));
   border-collapse: collapse;
 }
 table.calls th,
@@ -2489,7 +2490,7 @@ details.budgets > label {
   border-bottom: none;
   border-radius: 7px;
   padding: 6px 4px;
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   text-align: center;
 }
 .panel .tabs button:hover {
@@ -2530,7 +2531,7 @@ details.budgets > label {
 .engine-form h3,
 .claude-panel h3 {
   margin: 0 0 10px;
-  font-size: 15px;
+  font-size: calc(15 * var(--ui-unit));
 }
 .engine-form .models-hint {
   display: flex;
@@ -2597,7 +2598,7 @@ details.advanced {
 details.advanced summary {
   cursor: pointer;
   color: var(--muted);
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
 }
 
 /* ---- Shared spacing and sizing rules ----
@@ -2742,7 +2743,7 @@ ol.steps {
   display: flex;
   flex-wrap: wrap;
   gap: 6px 18px;
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
 }
 ol.steps li {
   display: flex;
@@ -2761,7 +2762,7 @@ ol.steps .step-n {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   border: 1px solid var(--border-strong);
   flex: none;
 }
@@ -2852,7 +2853,7 @@ ol.steps li.done .step-n {
   background: none;
   padding: 4px 10px;
   font: inherit;
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   color: var(--muted);
   cursor: pointer;
 }
@@ -2879,7 +2880,7 @@ a.icon-btn {
   color: var(--err);
 }
 .explorer-crumbs {
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   padding: 2px 2px 6px;
   overflow-wrap: anywhere;
 }
@@ -2928,7 +2929,7 @@ a.icon-btn {
   padding: 5px 6px;
   border-radius: 6px;
   cursor: pointer;
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   min-height: 30px;
 }
 .explorer-row:hover {
@@ -2949,7 +2950,7 @@ a.icon-btn {
   flex: 1;
   min-width: 0;
   padding: 2px 6px;
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
 }
 .explorer-row .size {
   min-width: 56px;
@@ -2997,7 +2998,7 @@ a.icon-btn {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
 }
 .uploads li {
   display: flex;
@@ -3046,7 +3047,7 @@ a.icon-btn {
   gap: 6px;
   padding: 6px 8px;
   border-bottom: 1px solid var(--border);
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
 }
 .explorer-view-head .path {
   flex: 1;
@@ -3065,7 +3066,7 @@ a.icon-btn {
   margin: 0;
   padding: 10px 12px;
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: calc(12.5 * var(--ui-unit));
   line-height: 1.5;
   overflow: auto;
   white-space: pre;
@@ -3174,7 +3175,7 @@ a.icon-btn {
   border: 1px solid var(--border-strong);
   border-radius: 8px;
   background: var(--card);
-  font-size: 12.5px;
+  font-size: calc(12.5 * var(--ui-unit));
 }
 .attachment .name {
   max-width: 240px;
@@ -3191,7 +3192,7 @@ a.icon-btn {
 /* ---- Token speeds ---- */
 .thinking-head .speed {
   margin-left: 6px;
-  font-size: 11.5px;
+  font-size: calc(11.5 * var(--ui-unit));
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
@@ -3202,7 +3203,7 @@ a.icon-btn {
   align-items: start;
   row-gap: 4px;
   margin-top: 6px;
-  font-size: 11.5px;
+  font-size: calc(11.5 * var(--ui-unit));
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
@@ -3224,7 +3225,7 @@ a.icon-btn {
 }
 .device-code span {
   font-family: var(--mono);
-  font-size: 22px;
+  font-size: calc(22 * var(--ui-unit));
   font-weight: 600;
   letter-spacing: 0.12em;
   padding: 6px 14px;
@@ -3255,7 +3256,7 @@ a.icon-btn {
   border-radius: 6px;
   padding: 7px 10px;
   font: inherit;
-  font-size: 14px;
+  font-size: calc(14 * var(--ui-unit));
   color: inherit;
   text-align: left;
   cursor: pointer;
@@ -3380,7 +3381,7 @@ a.icon-btn {
   flex-direction: column;
 }
 .ws-status {
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   font-weight: 400;
   color: var(--muted);
   overflow: hidden;
@@ -3403,7 +3404,7 @@ a.icon-btn {
 
 /* "Time taken" under a run's final reply */
 .time-taken {
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   border-left: 2px solid var(--border-strong);
   padding: 2px 0 2px 12px;
   line-height: 1.5;
@@ -3418,7 +3419,7 @@ a.icon-btn {
   z-index: 90;
 }
 .modal.dialog h2 {
-  font-size: 20px;
+  font-size: calc(20 * var(--ui-unit));
   margin-bottom: 8px;
 }
 .dialog-msg {
@@ -3430,7 +3431,7 @@ a.icon-btn {
   margin: 0 0 8px;
 }
 .dialog-msg .muted {
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
 }
 
 /* VM start/stop progress; the raw log is collapsed */
@@ -3441,12 +3442,12 @@ a.icon-btn {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   margin-bottom: 6px;
 }
 .vm-progress-label .muted {
   margin-left: auto;
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
 }
 .bar {
   position: relative;
@@ -3485,7 +3486,7 @@ a.icon-btn {
 }
 .env-log-box {
   margin-top: 8px;
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
 }
 .env-log-box summary {
   cursor: pointer;
@@ -3544,7 +3545,7 @@ a.icon-btn {
   overflow-wrap: anywhere;
 }
 .attach-caption {
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   margin-top: 2px;
 }
 .attach-actions {
@@ -3598,7 +3599,7 @@ a.icon-btn {
 .warn-pill {
   background: var(--warn-soft);
   color: var(--warn);
-  font-size: 11px;
+  font-size: calc(11 * var(--ui-unit));
 }
 .btn.disabled {
   opacity: 0.5;
@@ -3616,7 +3617,7 @@ a.btn {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: calc(12.5 * var(--ui-unit));
   color: var(--warn);
 }
 .wait-line b {
@@ -3654,7 +3655,7 @@ a.btn {
   border-radius: 8px;
   padding: 4px 8px;
   font: inherit;
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   color: var(--muted);
   cursor: pointer;
   min-width: 0;
@@ -3686,7 +3687,7 @@ a.btn {
   max-width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   opacity: 0.75;
 }
 .bar-sub:empty {
@@ -3697,7 +3698,7 @@ a.btn {
   opacity: 0.7;
 }
 .bar-err {
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   color: var(--err);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3729,7 +3730,7 @@ a.btn {
   min-width: 0;
 }
 .ctx-hint {
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   color: var(--muted);
   white-space: normal;
 }
@@ -3758,7 +3759,7 @@ a.btn {
   border-left-color: var(--ok);
 }
 .ws-msg-head {
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   color: var(--muted);
   margin-bottom: 4px;
 }
@@ -3774,7 +3775,7 @@ a.btn {
   cursor: pointer;
   border: none;
   font: inherit;
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   max-width: 260px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3808,7 +3809,7 @@ a.btn {
 }
 .refs-section h3 {
   margin: 0 0 4px;
-  font-size: 15px;
+  font-size: calc(15 * var(--ui-unit));
 }
 .refs-list {
   list-style: none;
@@ -3906,7 +3907,7 @@ a.btn {
   border: none;
   background: none;
   font: inherit;
-  font-size: 11px;
+  font-size: calc(11 * var(--ui-unit));
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -4022,7 +4023,7 @@ a.btn {
 textarea.code-edit {
   width: 100%;
   font-family: var(--mono);
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   line-height: 1.45;
   tab-size: 2;
 }
@@ -4084,7 +4085,7 @@ textarea.code-edit {
   border-radius: 8px;
   background: var(--text);
   color: var(--bg);
-  font-size: 12.5px;
+  font-size: calc(12.5 * var(--ui-unit));
   font-weight: 400;
   line-height: 1.45;
   text-transform: none;
@@ -4115,7 +4116,7 @@ textarea.code-edit {
 }
 .refs-h {
   margin: 4px 0 4px;
-  font-size: 15px;
+  font-size: calc(15 * var(--ui-unit));
 }
 .refs-section .refs-h + p,
 .refs-section > p {
@@ -4161,7 +4162,7 @@ textarea.code-edit {
   align-items: center;
   gap: 6px;
   padding: 4px 8px 4px 24px;
-  font-size: 12.5px;
+  font-size: calc(12.5 * var(--ui-unit));
   color: var(--muted);
   cursor: pointer;
 }
@@ -4241,12 +4242,12 @@ textarea.code-edit {
   text-overflow: ellipsis;
 }
 .ag-clip b {
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   font-weight: 550;
 }
 .ag-clip small {
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: calc(11.5 * var(--ui-unit));
 }
 .ag-top {
   background: var(--panel);
@@ -4254,7 +4255,7 @@ textarea.code-edit {
   padding: 8px 16px;
 }
 .ag-sub {
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   color: var(--muted);
   overflow-wrap: anywhere;
 }
@@ -4273,7 +4274,7 @@ textarea.code-edit {
   overflow-wrap: anywhere;
 }
 .ag-panel-title > b {
-  font-size: 19px;
+  font-size: calc(19 * var(--ui-unit));
   font-weight: 500;
 }
 .ag-body {
@@ -4319,7 +4320,7 @@ textarea.code-edit {
   margin: 14px 0;
 }
 .ag-meter .ag-row {
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
 }
 .ag-track {
   height: 5px;
@@ -4338,7 +4339,7 @@ textarea.code-edit {
   gap: 20px;
 }
 .ag-metric strong {
-  font-size: 22px;
+  font-size: calc(22 * var(--ui-unit));
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
@@ -4352,13 +4353,13 @@ textarea.code-edit {
   border-top: 1px solid var(--border);
   padding: 10px 0;
   margin-top: 8px;
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
 }
 .ag-tag {
   margin-left: auto;
   background: var(--side);
   color: var(--muted);
-  font-size: 11px;
+  font-size: calc(11 * var(--ui-unit));
   font-weight: 600;
   border-radius: 12px;
   padding: 3px 8px;
@@ -4379,11 +4380,11 @@ textarea.code-edit {
 .ag-alarm {
   border-radius: 6px;
   padding: 6px 9px;
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   margin: 8px 0;
 }
 .ag-facts {
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   margin: 12px 0;
   padding: 10px 0;
   border-block: 1px solid var(--border);
@@ -4510,7 +4511,7 @@ textarea.code-edit {
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   margin: 0;
   min-height: 36px;
   line-height: 1.4;
@@ -4537,14 +4538,14 @@ textarea.code-edit {
 }
 .ag-update {
   color: var(--warn);
-  font-size: 11px;
+  font-size: calc(11 * var(--ui-unit));
 }
 .ag-other-services {
   padding-top: 10px;
   border-top: 1px solid var(--border);
 }
 .ag-other-services summary {
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
   cursor: pointer;
 }
 .ag-other-services input[type="search"] {
@@ -4614,7 +4615,7 @@ textarea.code-edit {
 .update-pill {
   float: right;
   padding: 1px 8px;
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   border-radius: 12px;
   font-weight: 600;
 }
@@ -4660,10 +4661,10 @@ textarea.code-edit {
   background: var(--accent-soft);
 }
 .update-card h3, .update-card p, .update-restart h2 { margin: 0; }
-.update-card h3 { font-size: 16px; font-weight: 600; letter-spacing: -.015em; }
+.update-card h3 { font-size: calc(16 * var(--ui-unit)); font-weight: 600; letter-spacing: -.015em; }
 .update-card form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .update-card form p { margin-bottom: 8px; }
-.update-card label { font-size: 13px; font-weight: 500; }
+.update-card label { font-size: calc(13 * var(--ui-unit)); font-weight: 500; }
 .update-actions { display: grid; justify-content: start; gap: 8px 4px; }
 .update-build { grid-template-columns: minmax(0, 340px) auto 28px; }
 .update-build input { min-width: 0; margin-right: 6px; }

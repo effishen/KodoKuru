@@ -27,6 +27,9 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
+#[path = "approval_watch.rs"]
+mod approvals;
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/kurucho", post(open).get(report))
@@ -35,6 +38,8 @@ pub fn routes() -> Router<AppState> {
         .route("/kurucho/settings", axum::routing::put(settings).patch(chat_controls))
         .route("/kurucho/chat", post(chat).delete(clear))
         .route("/kurucho/seen", post(seen))
+        .route("/kurucho/watches", post(approvals::start))
+        .route("/kurucho/watches/{id}", axum::routing::delete(approvals::stop))
         .route("/kurucho/jobs", post(confirm))
         .route("/kurucho/jobs/{id}", axum::routing::delete(cancel))
         .layer(DefaultBodyLimit::max(65536))
@@ -46,6 +51,10 @@ pub fn routes() -> Router<AppState> {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Desk {
+    #[serde(default)]
+    proposal: Option<approvals::Watch>,
+    #[serde(default)]
+    watches: Vec<approvals::Watch>,
     settings: Settings,
     #[serde(default)]
     updates_for: Option<String>,
@@ -65,6 +74,10 @@ static INSTANCE: std::sync::LazyLock<u64> = std::sync::LazyLock::new(rand::rando
 #[derive(Serialize, Deserialize)]
 struct Pending {
     instance: u64,
+    #[serde(default)]
+    queued: bool,
+    #[serde(default)]
+    active_at: i64,
     at: i64,
     question: String,
 }
@@ -440,7 +453,7 @@ fn load(conn: &Connection, uid: &str) -> Result<Desk> {
     };
     if d.pending
         .as_ref()
-        .is_some_and(|p| p.instance != *INSTANCE || now() - p.at > 240)
+        .is_some_and(|p| p.instance != *INSTANCE || now() - p.active_at.max(p.at) > 240)
     {
         d.finish(
             "The previous request was interrupted. No task was sent. Please ask again.".into(),
@@ -650,9 +663,11 @@ fn tick(rt: &Runtime, crew: &Crew) -> Result<()> {
     for uid in ids {
         let mut d = load(&conn, &uid)?;
         if !rt.user(&uid).is_some_and(|u| u.is_admin()) {
-            if !d.jobs.iter().any(|j| j.status == "waiting") {
+            if d.watches.is_empty() && d.proposal.is_none() && !d.jobs.iter().any(|j| j.status == "waiting") {
                 continue;
             }
+            d.watches.clear();
+            d.proposal = None;
             for j in &mut d.jobs {
                 if j.status == "waiting" {
                     j.status = "blocked".into();
@@ -662,7 +677,8 @@ fn tick(rt: &Runtime, crew: &Crew) -> Result<()> {
             save(&conn, &uid, &d)?;
             continue;
         }
-        let changed = run_jobs(rt, crew, &mut d);
+        let approvals = approvals::process(&mut d, crew, &uid, rt);
+        let changed = run_jobs(rt, crew, &mut d) || approvals;
         let list = signals(crew, d.settings.quiet_minutes);
         if watch(&mut d, &list) || changed {
             save(&conn, &uid, &d)?;
@@ -725,7 +741,9 @@ async fn change(
 }
 
 async fn open(State(st): State<AppState>, Admin(a): Admin) -> R {
-    change(&st, a.user.id, |d, crew, _| {
+    let uid = a.user.id;
+    change(&st, uid.clone(), move |d, crew, rt| {
+        approvals::process(d, crew, &uid, rt);
         let list = signals(crew, d.settings.quiet_minutes);
         watch(d, &list);
         Ok(())
@@ -739,7 +757,7 @@ async fn badge(State(st): State<AppState>, Admin(a): Admin) -> R {
     }
     let status = access(st.rt, move |rt, _| {
         let d = load(&db(rt)?, &a.user.id)?;
-        Ok(json!({"count":unread(&d), "waiting":d.pending.is_some(), "generation":d.generation}))
+        Ok(json!({"count":unread(&d), "waiting":d.pending.is_some(), "queued":d.pending.as_ref().is_some_and(|p| p.queued), "generation":d.generation}))
     })
     .await?;
     Ok(Json(status))
@@ -767,7 +785,9 @@ async fn report(State(st): State<AppState>, Admin(a): Admin) -> R {
         let list = signals(crew, d.settings.quiet_minutes);
         Ok(
             json!({"settings":d.settings,"chat":d.chat,"jobs":d.jobs,"alerts":d.alerts,
-            "generation":d.generation,"pending":d.pending.map(|p|json!({"at":p.at,"question":p.question})),
+            "generation":d.generation,"pending":d.pending.map(|p|json!({"at":p.at,"question":p.question,"queued":p.queued})),
+            "watches":d.watches.iter().filter(|w| w.current(crew).is_some()).map(|w| w.view()).collect::<Vec<_>>(),
+            "proposal":d.proposal.as_ref().filter(|p| p.current(crew).is_some()).map(|p| p.view()),
             "signals":list,"engines":engines,"now":now()}),
         )
     })
@@ -831,6 +851,7 @@ async fn seen(State(st): State<AppState>, Admin(a): Admin) -> R {
 
 async fn clear(State(st): State<AppState>, Admin(a): Admin) -> R {
     change(&st, a.user.id, |d, _, _| {
+        d.proposal = None;
         d.chat.clear();
         d.pending = None;
         d.generation += 1;
@@ -1938,6 +1959,57 @@ fn meaningful(text: &str) -> bool {
         && !text.contains("</tool_call>")
 }
 
+// Keep one FIFO wait across checks. No desk or workspace lock spans the wait.
+async fn queued_reply(
+    rt: &Arc<Runtime>, uid: &str, d: &Desk, question: &str, usage: &mut Vec<Usage>,
+) -> Result<(String, Vec<Draft>, Vec<UpdateSource>)> {
+    let e = engine(rt, &d.settings.engine, EngineKind::Chat).await?;
+    let wait = rt.slot(&e).acquire_owned();
+    tokio::pin!(wait);
+    let generation = d.generation;
+    let _slot = loop {
+        let permit = tokio::select! {
+            acquired = &mut wait => Some(acquired.context("The model stopped.")?),
+            _ = tokio::time::sleep(Duration::from_secs(3)) => None,
+        };
+        let current = engine(rt, &e.id, EngineKind::Chat).await?;
+        ensure!(model_scope(&current) == model_scope(&e) && current.max_concurrent == e.max_concurrent,
+            "The model changed while waiting. Check the model and ask again.");
+        if let Some(permit) = permit {
+            break permit;
+        }
+        let admin = uid.to_owned();
+        access(rt.clone(), move |rt, _| {
+            let conn = db(rt)?;
+            let mut desk = load(&conn, &admin)?;
+            ensure!(desk.generation == generation && rt.user(&admin).is_some_and(|u| u.is_admin()),
+                "The chat or permissions changed.");
+            let p = desk.pending.as_mut().context("This question was cancelled.")?;
+            if now() - p.active_at > 60 {
+                p.active_at = now();
+                save(&conn, &admin, &desk)?;
+            }
+            Ok(())
+        }).await?;
+    };
+    let admin = uid.to_owned();
+    let list = access(rt.clone(), move |rt, crew| {
+        let conn = db(rt)?;
+        let mut desk = load(&conn, &admin)?;
+        ensure!(desk.generation == generation && rt.user(&admin).is_some_and(|u| u.is_admin()),
+            "The chat or permissions changed.");
+        let pending = desk.pending.as_mut().context("This question was cancelled.")?;
+        pending.queued = false;
+        pending.active_at = now();
+        save(&conn, &admin, &desk)?;
+        Ok(signals(crew, desk.settings.quiet_minutes))
+    }).await?;
+    let e = e.with_thinking(d.settings.thinking.as_deref());
+    tokio::time::timeout(
+        Duration::from_secs(180), ask_model(rt, uid, d, &list, question, usage, e),
+    ).await.context("KuruCho timed out. Please try again.")?
+}
+
 async fn ask_model(
     rt: &Arc<Runtime>,
     uid: &str,
@@ -1945,17 +2017,12 @@ async fn ask_model(
     list: &[Signal],
     question: &str,
     usage: &mut Vec<Usage>,
+    e: EngineConfig,
 ) -> Result<(String, Vec<Draft>, Vec<UpdateSource>)> {
-    let e = engine(rt, &d.settings.engine, EngineKind::Chat).await?
-        .with_thinking(d.settings.thinking.as_deref());
     let key = rt
         .resolve_key(&e.api_key)
         .await
         .map_err(|_| anyhow::anyhow!("Check the chat engine key."))?;
-    let _slot = rt
-        .slot(&e)
-        .try_acquire_owned()
-        .context("The KuruCho model is busy. Try again shortly.")?;
     let can_read = d.settings.project_updates && d.updates_for.as_ref() == Some(&model_scope(&e));
     let can_search = can_read && d.settings.project_history;
     let can_open = can_search && d.settings.delivered_files;
@@ -2216,16 +2283,20 @@ async fn run_chat(
             return Ok(None);
         }
         let list = signals(crew, d.settings.quiet_minutes);
+        let approval_reply = if briefing { d.proposal = None; None }
+            else { approvals::propose(&mut d, crew, &list, &question) };
         d.pending = Some(Pending {
             instance: *INSTANCE,
+            queued: approval_reply.is_none() && !briefing && !d.settings.engine.is_empty(),
+            active_at: now(),
             at: now(),
             question,
         });
         save(&conn, &uid, &d)?;
-        Ok(Some((d, list)))
+        Ok(Some((d, list, approval_reply)))
     })
     .await?;
-    let Some((desk, list)) = reserved else {
+    let Some((desk, list, approval_reply)) = reserved else {
         return Err(err(
             StatusCode::CONFLICT,
             "This chat has changed. Check the latest message before sending again.",
@@ -2237,20 +2308,18 @@ async fn run_chat(
         .context("Question unavailable.")?
         .question;
     let mut usage = Vec::new();
-    let (answer, drafts, sources) = if desk.settings.engine.is_empty() || briefing {
+    let (answer, drafts, sources) = if let Some(answer) = approval_reply {
+        (answer, vec![], vec![])
+    } else if desk.settings.engine.is_empty() || briefing {
         let (answer, drafts) = local(question, &list, &desk.settings);
         (answer, drafts, vec![])
     } else {
-        tokio::time::timeout(
-            Duration::from_secs(180),
-            ask_model(&st.rt, &admin, &desk, &list, question, &mut usage),
-        )
+        queued_reply(&st.rt, &admin, &desk, question, &mut usage)
         .await
-        .unwrap_or_else(|_| Err(anyhow::anyhow!("KuruCho timed out. Please try again.")))
         .unwrap_or_else(|e| (format!("{e} No tasks were sent."), vec![], vec![]))
     };
     let result = json!({"answer":answer,"drafts":drafts});
-    let _ = change(&st, admin, move |d, _, _| {
+    let _ = change(&st, admin.clone(), move |d, _, _| {
         ensure!(
             d.pending.is_some() && d.generation == desk.generation,
             "The chat or settings changed. Please ask again."
@@ -2259,6 +2328,10 @@ async fn run_chat(
         Ok(())
     })
     .await?;
+    st.rt.publish(None, kk_agent::Live::Reply {
+        nonce: format!("{:032x}", rand::random::<u128>()),
+        admin: Some(admin),
+    });
     Ok(Json(result))
 }
 

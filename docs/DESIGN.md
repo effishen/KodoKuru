@@ -11,6 +11,41 @@ KodoKuru is a local LLM harness. It is a server that you run on a Linux machine.
 5. **Isolated, portable workspaces.** Each workspace is one folder. To move a workspace, copy its folder.
 6. **Robust.** KodoKuru continues after restarts, engine outages, cut generations and context limits. It does not lose work. It does not report success that nobody verified.
 
+## Personal settings, KuruCho and remote access
+
+Users can change three text sizes and ask for a notification when they leave the tab.
+Administrators can use existing SSH servers and delegate approvals for a specified workspace.
+These features use the existing account settings, workspace approvals, encrypted vault and KuruCho database.
+
+- **KuruCho.** Reserve one pending question per administrator. Wait in the engine queue before the model timeout starts.
+  Check the question, engine, permissions and current project status again when the slot becomes available.
+  A restart interrupts the question. Retrying the task could send it twice.
+- **Approval watches.** Recognize an explicit request in the administrator's own question. Require confirmation of one matching workspace and a limited duration.
+  The server checks pending cards immediately and during its regular checks. Resolve the original cards without edits.
+  Record each decision in the target history and show alerts in KuruCho.
+  Stop on cancellation, expiry, restart, loss of administrator access or a change of target identity.
+  Model output and project text cannot start a watch.
+- **Appearance.** Save the interface, chat and terminal sizes with the user's layout at `/me/ui`.
+  Bound each value and preserve the existing defaults. Use CSS variables and the xterm font option.
+- **Notifications.** Ask for browser permission only after a click. Use live public replies and a private KuruCho event.
+  Exclude tool activity and history. Keep the content private. Open the source chat on a click.
+  Notifications require a connected browser. No external push service receives conversation data.
+- **Remote machines.** An administrator registers an SSH target, a pinned host key, an optional jump host and workspace grants.
+  Keep secret material in a reserved vault entry. Give the agent a named command tool and a list of permitted operations.
+  Each command needs approval and a fresh grant check. Keep monitoring, fixed diagnostics, operator commands and full shell access distinct.
+  The remote account must enforce its own privileges. Local file protections cannot limit a remote shell.
+  Use the existing authenticated terminal for manual access. Keep terminal contents out of history.
+  A remote connection has no VM disk or lifecycle operations. A VM recipe would give imported files too much authority.
+  A dedicated relay VM is optional because OpenSSH can connect directly.
+
+Build on Linux with stable Rust, Node.js 22 and OpenSSH. Use an isolated server and temporary keys for tests.
+
+1. Test contention with one occupied slot, release and cancellation.
+2. Test the workspace binding, confirmation, expiry and audit trail of watches.
+3. Build the web app and check sizes, persistence and notifications in a browser.
+4. Test SSH pins, access checks, direct and jump connections, revocation and terminal sessions.
+5. Run the full test suite and check the delivery files.
+
 ## Hierarchy
 
 ```

@@ -452,6 +452,7 @@ pub async fn set_owner(
     if w.owner() != r.owner {
         check_owner_change(&st, &w.owner(), Some(w.id()), Some(&r.owner)).await?;
         kk_agent::github::forget(&st.rt, w.id()).await?;
+        kk_agent::remote::forget(&st.rt, w.id()).await?;
     }
     // The new owner's rules (engines, VM-only) apply to
     // the next run.
@@ -2177,7 +2178,7 @@ pub async fn resolve_approval(
         && w.pending_approvals()
             .iter()
             .any(|p| p["approval_id"] == apid && matches!(p["tool"].as_str(),
-                Some("publish_skill" | "rename_shared_skill" | "delete_shared_skill" | "github_write" | "github_import")))
+                Some("publish_skill" | "rename_shared_skill" | "delete_shared_skill" | "github_write" | "github_import" | "ssh_exec")))
     {
         return Err(err(
             StatusCode::FORBIDDEN,

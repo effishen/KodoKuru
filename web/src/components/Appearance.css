@@ -1,0 +1,45 @@
+.appearance { max-width: 42rem; overflow-wrap: anywhere; }
+.appearance h2 { margin: 0; }
+.type-controls, .type-sample {
+  display: grid;
+  gap: 18px;
+  padding: clamp(12px, 3vw, 22px);
+  margin: 18px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  grid-template-columns: minmax(0, 1fr);
+}
+.type-name, .type-sample header {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  font-weight: 550;
+}
+.type-name output, .type-sample header span {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.type-name output { color: var(--accent); }
+.type-controls input[type=range] {
+  display: block;
+  padding: 0;
+  height: 28px;
+  margin: 0;
+  width: 100%;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.type-controls input:focus-visible { outline: 2px solid var(--accent); }
+.type-sample header { border-bottom: 1px solid var(--border); padding-bottom: 12px; }
+.type-sample pre {
+  white-space: pre-wrap;
+  margin: 0;
+  border-radius: 8px;
+  padding: 12px;
+  background: #16191f;
+  color: #e1e7ef;
+  font: var(--terminal-size, 14px)/1.35 var(--mono);
+}
+.type-sample pre span { color: #7ce0aa; }

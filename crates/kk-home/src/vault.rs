@@ -165,6 +165,7 @@ struct VaultFileV1 {
 // A reserved record in the existing encrypted map. It cannot be addressed
 // by an engine's secret: reference or by the general secrets API.
 const GITHUB: &str = "@github/connections-v1";
+const SSH: &str = "@ssh/machines-v1";
 
 /// Internal vault record only. Never serialize this to a response or event.
 #[derive(Clone, Serialize, Deserialize)]
@@ -785,14 +786,14 @@ impl UnlockedVault {
     }
 
     pub fn get(&self, name: &str) -> Option<&str> {
-        if name == GITHUB {
+        if matches!(name, GITHUB | SSH) {
             return None;
         }
         self.secrets.get(name).map(String::as_str)
     }
 
     pub fn names(&self) -> Vec<String> {
-        self.secrets.keys().filter(|k| k.as_str() != GITHUB).cloned().collect()
+        self.secrets.keys().filter(|k| !matches!(k.as_str(), GITHUB | SSH)).cloned().collect()
     }
 
     pub fn github_accounts(&self) -> Result<Vec<GitHubAccount>> {
@@ -827,13 +828,26 @@ impl UnlockedVault {
     /// Make the change durable or restore the old grants in memory.
     pub fn save_github_accounts(&mut self, accounts: &[GitHubAccount]) -> Result<()> {
         let value = serde_json::to_string(accounts)?;
-        let old = self.secrets.insert(GITHUB.into(), value);
+        self.save_reserved(GITHUB, value)
+    }
+
+    /// Private SSH data is never an engine secret or a general API key.
+    pub fn ssh_data(&self) -> &str {
+        self.secrets.get(SSH).map(String::as_str).unwrap_or("[]")
+    }
+
+    pub fn save_ssh_data(&mut self, data: String) -> Result<()> {
+        self.save_reserved(SSH, data)
+    }
+
+    fn save_reserved(&mut self, name: &str, value: String) -> Result<()> {
+        let old = self.secrets.insert(name.into(), value);
         if let Err(error) = self.persist() {
-            if let Some(mut rejected) = self.secrets.remove(GITHUB) {
+            if let Some(mut rejected) = self.secrets.remove(name) {
                 rejected.zeroize();
             }
             if let Some(previous) = old {
-                self.secrets.insert(GITHUB.into(), previous);
+                self.secrets.insert(name.into(), previous);
             }
             return Err(error);
         }
@@ -850,6 +864,7 @@ impl UnlockedVault {
     }
 
     pub fn remove(&mut self, name: &str) -> Result<bool> {
+        anyhow::ensure!(name != SSH, "Use Remote machines to remove an SSH connection.");
         anyhow::ensure!(name != GITHUB, "Use Settings → GitHub to disconnect a repository.");
         let had = self.secrets.remove(name).is_some();
         if had {

@@ -60,6 +60,7 @@ pub(crate) async fn upgrade(
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Open {
     Host { password: String, cols: u16, rows: u16 },
+    Remote { password: String, revision: String, cols: u16, rows: u16 },
     Vm { workspace: String, name: String, revision: String, cols: u16, rows: u16 },
 }
 
@@ -70,10 +71,9 @@ enum Control {
     Ack { bytes: usize },
 }
 
-struct Guest {
-    workspace: Arc<Workspace>,
-    owner: String,
-    _lease: OwnedRwLockReadGuard<u64>,
+enum Guest {
+    Vm { workspace: Arc<Workspace>, owner: String, _lease: OwnedRwLockReadGuard<u64> },
+    Remote(kk_agent::remote::Session),
 }
 
 type ResponseResult<T> = Result<T, &'static str>;
@@ -90,26 +90,34 @@ async fn authorized(st: &AppState, user: &Authed, guest: Option<&Guest>) -> bool
     {
         return false;
     }
-    if let Some(g) = guest {
-        let w = &g.workspace;
-        return w.owner() == g.owner && w.armed_here() && !w.monitors()
-            && st.rt.workspace(w.id()).await.is_some_and(|live| Arc::ptr_eq(&live, w));
+    match guest {
+        Some(Guest::Vm { workspace: w, owner, .. }) =>
+            w.owner() == *owner && w.armed_here() && !w.monitors()
+                && st.rt.workspace(w.id()).await.is_some_and(|live| Arc::ptr_eq(&live, w)),
+        Some(Guest::Remote(session)) => session.authorized(&st.rt, uid).await,
+        None => true,
     }
-    true
 }
 
 async fn prepare(st: &AppState, user: &Authed, request: Open)
     -> ResponseResult<(Command, Option<Guest>, u16, u16)>
 {
     if !authorized(st, user, None).await { return Err(DENIED); }
+    if let Open::Host { password, .. } | Open::Remote { password, .. } = &request {
+        tokio::time::sleep(st.sessions.backoff()).await;
+        let verified = st.rt.with_users(|v| v.login(&user.user.name, password))
+            .await.map_err(|_| DENIED)?
+            .is_some_and(|u| u.id == user.user.id && u.is_admin());
+        st.sessions.record(verified);
+        if !verified { return Err("Check your KodoKuru admin password."); }
+    }
     match request {
-        Open::Host { password, cols, rows } => {
-            tokio::time::sleep(st.sessions.backoff()).await;
-            let verified = st.rt.with_users(|v| v.login(&user.user.name, &password))
-                .await.map_err(|_| DENIED)?
-                .is_some_and(|u| u.id == user.user.id && u.is_admin());
-            st.sessions.record(verified);
-            if !verified { return Err("Check your KodoKuru admin password."); }
+        Open::Remote { revision, cols, rows, .. } => {
+            let (cmd, session) = kk_agent::remote::terminal(&st.rt, &user.user.id, &revision)
+                .await.map_err(|_| "Check SSH access in Settings → Remote machines.")?;
+            Ok((cmd, Some(Guest::Remote(session)), cols, rows))
+        }
+        Open::Host { cols, rows, .. } => {
             let home = std::env::var_os("HOME").ok_or("The service has no home directory.")?;
             let mut cmd = Command::new("/bin/bash");
             cmd.env_clear()
@@ -127,7 +135,7 @@ async fn prepare(st: &AppState, user: &Authed, request: Open)
             let w = st.rt.workspace(&workspace).await.ok_or(VM_ERROR)?;
             let owner = w.owner();
             let (cmd, lease) = w.vm_terminal(&name, &revision).await.map_err(|_| VM_ERROR)?;
-            let guest = Guest { workspace: w, owner, _lease: lease };
+            let guest = Guest::Vm { workspace: w, owner, _lease: lease };
             Ok((cmd, Some(guest), cols, rows))
         }
     }
@@ -145,7 +153,7 @@ async fn session(ws: &mut WebSocket, st: &AppState, user: &Authed) -> ResponseRe
     };
     if !authorized(st, user, guest.as_ref()).await { return Err(DENIED); }
     let mut pty = Pty::start(cmd, cols, rows).map_err(|_| "Could not start the terminal.")?;
-    let kind = if guest.is_some() { "vm" } else { "host" };
+    let kind = match &guest { Some(Guest::Vm { .. }) => "vm", Some(Guest::Remote(_)) => "ssh", None => "host" };
     tracing::info!(kind, "admin terminal opened");
     let result = relay(ws, &mut pty, st, user, guest.as_ref()).await;
     drop(pty);

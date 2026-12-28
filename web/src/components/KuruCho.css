@@ -38,7 +38,7 @@
 }
 .kc-count,
 .kc-badge {
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   color: var(--accent-hover);
   background: var(--accent-soft);
   padding: 1px 7px;
@@ -57,13 +57,13 @@
   right: -6px;
   background: var(--accent);
   color: white;
-  font-size: 10px;
+  font-size: calc(10 * var(--ui-unit));
   padding: 1px 5px;
 }
 .kc-main time,
 .kc-side time {
   color: var(--muted);
-  font-size: 11px;
+  font-size: calc(11 * var(--ui-unit));
   font-variant-numeric: tabular-nums;
 }
 .kc-side {
@@ -75,7 +75,7 @@
 }
 .kc-side h2,
 .kc-settings h2 {
-  font-size: 16px;
+  font-size: calc(16 * var(--ui-unit));
   font-weight: 600;
   margin: 0;
 }
@@ -114,7 +114,7 @@
 }
 .kc-crew h3 {
   color: var(--muted);
-  font-size: 11px;
+  font-size: calc(11 * var(--ui-unit));
   text-transform: uppercase;
   margin: 16px 6px 6px;
   letter-spacing: 0.05em;
@@ -138,7 +138,7 @@
 }
 .kc-line {
   display: block;
-  font-size: 12px;
+  font-size: calc(12 * var(--ui-unit));
   color: var(--muted);
 }
 .kc-line::first-letter,
@@ -201,7 +201,7 @@
 }
 .kc-reader select {
   width: min(100%, 360px);
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
 }
 .kc-record {
   display: block;
@@ -209,7 +209,7 @@
   color: var(--text);
   max-height: min(10rem, 16dvh);
   overflow-y: auto;
-  font-size: 14px;
+  font-size: calc(14 * var(--ui-unit));
   margin-top: 8px;
 }
 .kc-record time {
@@ -228,7 +228,7 @@
   align-items: center;
   padding: 2px 5px 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: calc(13 * var(--ui-unit));
 }
 .kc-quick-access > .kc-option { display: contents; }
 .kc-quick-access .kc-check {
@@ -264,7 +264,7 @@
   .kc-quick-access {
     justify-content: center;
     padding-inline: 0;
-    font-size: 12px;
+    font-size: calc(12 * var(--ui-unit));
   }
   .kc-quick-access .kc-option + .kc-option > label { margin-left: clamp(4px, 10cqw - 25px, 24px); }
   .kc-quick-access .kc-check { gap: 4px; }
@@ -282,6 +282,15 @@
   padding: 15px 16px;
   margin-top: 14px;
 }
+.kc-watch, .kc-watches { overflow-wrap: anywhere; }
+.kc-watches {
+  padding: 8px 16px;
+  background: var(--warn-soft);
+  border-block-end: 1px solid var(--border);
+  max-height: 22dvh;
+  overflow: auto;
+}
+.kc-watches .kc-between, .kc-watch .kc-actions { flex-wrap: wrap; gap: 8px; }
 .kc-alert {
   padding: 15px 0;
   border-bottom: 1px solid var(--border);
@@ -345,7 +354,7 @@
   max-width: 720px;
 }
 .kc-settings h2 {
-  font-size: 20px;
+  font-size: calc(20 * var(--ui-unit));
 }
 .kc-form select,
 .kc-form textarea,
@@ -407,7 +416,7 @@
 @media (max-width: 860px) {
   .kc-form textarea,
   .kc-form select {
-    font-size: 16px;
+    font-size: calc(16 * var(--ui-unit));
   }
   .kc-main .icon-btn,
   .kc-member .icon-btn {
