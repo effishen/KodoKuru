@@ -300,6 +300,67 @@ impl Store {
         Ok(exchanges)
     }
 
+    /// Scan public evidence from newest to oldest without retaining an entire
+    /// conversation or projecting tool output, reasoning or helper messages.
+    /// Release the store lock between pages so a live workspace can write.
+    pub fn visit_project_history(
+        &self,
+        agent: &str,
+        only: Option<i64>,
+        mut visit: impl FnMut(Event),
+    ) -> Result<()> {
+        let mut through = only.unwrap_or(self.last_seq()?);
+        let lower = only.unwrap_or(1).max(1);
+        let hidden = self.rewound_ranges()?;
+        let mut ledger = std::collections::HashSet::new();
+        while through >= lower {
+            let page = {
+                let conn = self.conn();
+                let mut st = conn.prepare_cached(
+                    "SELECT seq, ts, agent_id, visibility,
+                        CASE type WHEN 'assistant' THEN json_remove(data,'$.reasoning') ELSE data END
+                     FROM events WHERE seq BETWEEN ?3 AND ?1 AND visibility='public' AND
+                     ((agent_id IS NULL AND type='ledger_entry') OR
+                      (agent_id=?2 AND (
+                        type IN ('verification','attachment','checklist') OR
+                        (type='message' AND json_extract(data,'$.from.kind') IN ('user','workspace')
+                          AND coalesce(json_extract(data,'$.kind.kind'),'chat')='chat') OR
+                        (type='assistant' AND json_extract(data,'$.cut_off') IS NULL
+                          AND coalesce(json_array_length(data,'$.tool_calls'),0)=0
+                          AND length(trim(json_extract(data,'$.content')))>0))))
+                     ORDER BY seq DESC LIMIT 128",
+                )?;
+                let mut rows = st.query(params![through, agent, lower])?;
+                let mut page = Vec::new();
+                let mut bytes = 0;
+                while let Some(row) = rows.next()? {
+                    let raw = row_to_event(row)?;
+                    bytes += raw.4.len();
+                    page.push(raw);
+                    if bytes >= 512 * 1024 {
+                        break;
+                    }
+                }
+                page
+            };
+            let Some(last) = page.last() else { break };
+            through = last.0 - 1;
+            for raw in page {
+                if hidden.iter().any(|(a, b)| *a < raw.0 && raw.0 < *b) {
+                    continue;
+                }
+                let event = decode(raw)?;
+                if let EventKind::LedgerEntry { entry } = &event.kind {
+                    if !ledger.insert(entry.id.clone()) {
+                        continue;
+                    }
+                }
+                visit(event);
+            }
+        }
+        Ok(())
+    }
+
     pub fn last_seq(&self) -> Result<i64> {
         Ok(self
             .conn()

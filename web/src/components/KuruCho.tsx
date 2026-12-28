@@ -39,7 +39,17 @@ type Draft = {
   request: number;
   target_request: number;
 };
-type UpdateSource = { id: string; name: string; messages: number; checklist: number };
+type UpdateSource = {
+  id: string;
+  name: string;
+  messages: number;
+  checklist: number;
+  inspection?: {
+    searched: number;
+    references: { seq: number; kind: string }[];
+    files: number;
+  };
+};
 type Turn = {
   at: number;
   question: string;
@@ -50,6 +60,8 @@ type Turn = {
 type Options = {
   engine: string;
   project_updates: boolean;
+  project_history: boolean;
+  delivered_files: boolean;
   stt: string;
   speak: boolean;
   instructions: string;
@@ -57,7 +69,11 @@ type Options = {
   quiet_minutes: number;
   links: { project: string; needs: string }[];
 };
+type Pending = { question: string; at: number };
+type Badge = { count: number; waiting?: boolean; generation?: number };
 type Desk = {
+  generation: number;
+  pending: Pending | null;
   settings: Options;
   chat: Turn[];
   signals: Signal[];
@@ -155,7 +171,7 @@ export function KuruChoLink({
   active: boolean;
   open: (voice: boolean) => void;
 }) {
-  const [count, setCount] = useState(0);
+  const [{ count, waiting }, setBadge] = useState<Badge>({ count: 0 });
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (
@@ -178,21 +194,21 @@ export function KuruChoLink({
     const refresh = () => {
       if (!document.hidden)
         api
-          .get<{ count: number }>(root + "/badge")
+          .get<Badge>(root + "/badge")
           .then((r) => {
-            if (watching) setCount(r.count);
+            if (watching) setBadge(r);
           })
           .catch(() => {});
     };
     refresh();
-    const timer = setInterval(refresh, 15000);
+    const timer = setInterval(refresh, waiting ? 2500 : 15000);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       watching = false;
       clearInterval(timer);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [active]);
+  }, [active, waiting]);
   return (
     <div className={"kc-launch" + (active ? " on" : "")}>
       <button
@@ -202,6 +218,9 @@ export function KuruChoLink({
       >
         <Mark />
         <span>KuruCho</span>
+        {!active && waiting && (
+          <span className="spinner" role="status" aria-label="Waiting for KuruCho" />
+        )}
         {!active && count > 0 && (
           <span className="kc-count" aria-label={count + " unread alerts"}>
             {count}
@@ -216,6 +235,22 @@ export function KuruChoLink({
       >
         <Mic />
       </button>
+    </div>
+  );
+}
+
+function Waiting({ at }: { at: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const seconds = Math.max(0, Math.floor(now / 1000) - at);
+  return (
+    <div className="kc-by small muted">
+      <span className="spinner" aria-hidden />
+      <span role="status">Waiting for KuruCho’s reply…</span>
+      <time aria-hidden>{seconds} s</time>
     </div>
   );
 }
@@ -255,7 +290,9 @@ export function KuruCho({
   const [page, setPage] = useState<Page>("Crew");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [pending, setPending] = useState("");
+  const [submitted, setSubmitted] = useState<Pending>();
+  const pending = data?.pending ?? submitted;
+  const sending = busy || !!pending;
   const [recording, setRecording] = useState("");
   const [speaking, setSpeaking] = useState(false);
   const [draft, setDraft] = useState<Draft>();
@@ -267,6 +304,7 @@ export function KuruCho({
     const n = ++serial.current;
     const snapshot = await api.get<Desk>(root);
     if (n === serial.current) setData(snapshot);
+    return snapshot;
   }, []);
   const run = async (action: () => Promise<void>) => {
     if (busyRef.current) return;
@@ -275,13 +313,13 @@ export function KuruCho({
     busyRef.current = true;
     try {
       await action();
-      await refresh();
+      if (main.current) await refresh();
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setBusy(false);
       busyRef.current = false;
-      setPending("");
+      setSubmitted(undefined);
     }
   };
   useEffect(() => {
@@ -303,15 +341,41 @@ export function KuruCho({
       0,
     );
     const timer = setInterval(update, 6500);
+    document.addEventListener("visibilitychange", update);
+    window.addEventListener("focus", update);
+    window.addEventListener("pageshow", update);
     return () => {
       active = false;
       serial.current++;
+      document.removeEventListener("visibilitychange", update);
+      window.removeEventListener("focus", update);
+      window.removeEventListener("pageshow", update);
       clearTimeout(start);
       clearInterval(timer);
       mic.current?.cancel();
       window.speechSynthesis?.cancel();
     };
   }, [refresh]);
+  // A different tab, or a view that has since unmounted, owns the POST.
+  // Poll just the status until it finishes, then refresh the thread once.
+  useEffect(() => {
+    if (!data?.pending) return;
+    let checking = false;
+    const timer = setInterval(async () => {
+      if (checking || document.hidden || busyRef.current) return;
+      checking = true;
+      try {
+        const state = await api.get<Badge>(root + "/badge");
+        if (main.current && (!state.waiting || state.generation !== data.generation))
+          await refresh();
+      } catch {
+        // The normal refresh handles reconnects and reports persistent errors.
+      } finally {
+        checking = false;
+      }
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [!!data?.pending, data?.generation, refresh]);
   const speak = (text: string) => {
     if (!main.current) return;
     const speech = window.speechSynthesis;
@@ -334,25 +398,33 @@ export function KuruCho({
     speech.speak(line);
   };
   const ask = (text: string, briefing = false) => {
-    if (!text.trim() || busyRef.current) return;
+    if (!data || !text.trim() || pending || busyRef.current) return;
     follow.current = true;
-    setPending(text);
+    serial.current++;
+    setSubmitted({ question: text, at: Math.floor(Date.now() / 1000) });
     if (!briefing) setQuestion("");
     void run(async () => {
       try {
         const r = await api.post<{ answer: string }>(root + "/chat", {
           text,
           briefing,
+          generation: data.generation,
         });
         if (data?.settings.speak) speak(r.answer);
       } catch (e) {
-        if (!briefing) setQuestion((draft) => draft || text);
+        if (!main.current) return;
+        const snapshot = await refresh().catch(() => undefined);
+        const received = snapshot?.pending?.question === text.trim() ||
+          (snapshot?.generation !== data.generation &&
+            snapshot?.chat.at(-1)?.question === text.trim());
+        if (received) return;
+        if (!briefing && main.current) setQuestion((draft) => draft || text);
         throw e;
       }
     });
   };
   const begin = () => {
-    if (!data || busyRef.current) return;
+    if (!data || pending || busyRef.current) return;
     if (!data.settings.stt) {
       settings(true);
       return;
@@ -388,7 +460,7 @@ export function KuruCho({
   useLayoutEffect(() => {
     if (log.current && follow.current && (data?.chat.length || pending))
       log.current.scrollTop = log.current.scrollHeight;
-  }, [data?.chat.length, data?.chat.at(-1)?.at, pending, busy, question]);
+  }, [data?.generation, pending?.at, busy, question]);
   useEffect(() => {
     if (!narrow && !panelOpen && data) input.current?.focus();
   }, [!!data, narrow, panelOpen]);
@@ -587,9 +659,9 @@ export function KuruCho({
                 {pending && (
                   <div className="kc-turn">
                     <div className="row user">
-                      <div className="bubble">{pending}</div>
+                      <div className="bubble">{pending.question}</div>
                     </div>
-                    <span className="muted">Checking with KuruCho…</span>
+                    <Waiting at={pending.at} />
                   </div>
                 )}
               </div>
@@ -622,7 +694,7 @@ export function KuruCho({
                   <button
                     className={"icon-btn" + (recording ? " on" : "")}
                     disabled={
-                      busy || (!!recording && recording !== "Listening…")
+                      sending || (!!recording && recording !== "Listening…")
                     }
                     title={recording ? "Finish recording" : "Talk to KuruCho"}
                     aria-label={
@@ -635,7 +707,7 @@ export function KuruCho({
                   <button
                     className="send"
                     aria-label="Send to KuruCho"
-                    disabled={!question.trim() || busy || !!recording}
+                    disabled={!question.trim() || sending || !!recording}
                     onClick={() => ask(question)}
                   >
                     <Send size={18} />
@@ -1090,28 +1162,87 @@ export function KuruChoSettings({ speech }: { speech?: boolean }) {
   return <Preferences data={data} speech={speech} />;
 }
 
+function SourceReader({ sources }: { sources: UpdateSource[] }) {
+  const [selected, setSelected] = useState("");
+  const [item, setItem] = useState<{ at: number; text: string }>();
+  const [error, setError] = useState("");
+  const panel = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!selected) return;
+    const controller = new AbortController();
+    api.get<{ at: number; text: string }>(
+      root + "/sources/" + selected,
+      controller.signal,
+    ).then((r) => {
+      if (!controller.signal.aborted) setItem(r);
+    }).catch((e) => {
+      if (!controller.signal.aborted) setError((e as Error).message);
+    });
+    return () => controller.abort();
+  }, [selected]);
+  useLayoutEffect(() => {
+    if (selected) panel.current?.scrollIntoView({ block: "nearest" });
+  }, [selected, item, error]);
+  return (
+    <span className="kc-reader" ref={panel}>
+      <select
+        aria-label="Read a source"
+        value={selected}
+        onChange={(e) => {
+          setSelected(e.target.value);
+          setItem(undefined);
+          setError("");
+        }}
+      >
+        <option value="">Read a source…</option>
+        {sources.map((s) => s.inspection?.references.map((r) => (
+          <option key={s.id + "/" + r.seq} value={encodeURIComponent(s.id) + "/" + r.seq}>
+            {s.name} #{r.seq} · {r.kind}
+          </option>
+        )))}
+      </select>
+      {selected && (
+        <span aria-live="polite" className="kc-record" tabIndex={0}>
+          {error || (item ? <><time>{stamp(item.at)}</time>{item.text}</> : "Loading source…")}
+        </span>
+      )}
+    </span>
+  );
+}
+
 function UpdateSources({ sources }: { sources: UpdateSource[] }) {
   const summary =
     sources.length === 1 ? sources[0].name : `${sources.length} chats`;
-  const available = sources.some((s) => s.messages || s.checklist);
-  const counts = sources.map(({ name, messages, checklist }) =>
-    messages || checklist
-      ? `${name} · ${messages} message excerpt${messages === 1 ? "" : "s"} · ${checklist} checklist item${checklist === 1 ? "" : "s"}`
-      : `${name} · No recent public messages or checklist items`,
-  );
+  const available = sources.some((s) => s.messages || s.checklist || s.inspection?.searched);
+  const deep = sources.some((s) => s.inspection);
+  const counts = sources.map(({ name, messages, checklist, inspection }) => {
+    const recent = messages || checklist
+      ? `${messages} message excerpt${messages === 1 ? "" : "s"} · ${checklist} checklist item${checklist === 1 ? "" : "s"}`
+      : "No recent public messages or checklist items";
+    if (!inspection) return `${name} · ${recent}`;
+    const { searched, references, files } = inspection;
+    const records = `${searched.toLocaleString()} record${searched === 1 ? "" : "s"} searched`;
+    const fileCount = `${files} file excerpt${files === 1 ? "" : "s"}`;
+    const excerpts = `${references.length} source${references.length === 1 ? "" : "s"}`;
+    return `${name} · ${records}\n${excerpts} · ${fileCount}`;
+  });
   return (
     <div className="kc-option kc-sources small muted">
       <div>
-        {available ? "Updates from" : "No updates from"} {summary}
+        {deep ? "Deep inspection ·" : available ? "Updates from" : "No updates from"} {summary}
       </div>
       <Help label={`updates from ${summary}`}>
-        {`What the model received for this reply\n${counts.join("\n")}\nEach chat still checks its own work.`}
+        {counts.join("\n")}
+        {sources.some((s) => s.inspection?.references.length) && (
+          <SourceReader sources={sources} />
+        )}
+        {"\nEach chat still checks its own work."}
       </Help>
     </div>
   );
 }
 
-function Help({ label, children }: { label: string; children: string }) {
+function Help({ label, children }: { label: string; children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const id = useId();
@@ -1165,7 +1296,7 @@ function Help({ label, children }: { label: string; children: string }) {
         </svg>
       </button>
       <span id={id} hidden={!open} className="small muted kc-help-text">
-        {children}
+        {open && children}
       </span>
     </>
   );
@@ -1175,7 +1306,7 @@ function Preferences({ data, speech }: { data: Desk; speech?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState("");
   const [error, setError] = useState("");
-  const [history, setHistory] = useState(!!data.chat.length);
+  const [history, setHistory] = useState(!!data.chat.length || !!data.pending);
   const save = async (clear: boolean) => {
     if (busy) return;
     if (
@@ -1245,7 +1376,12 @@ function Preferences({ data, speech }: { data: Desk; speech?: boolean }) {
           id="kc-model"
           value={p.engine}
           onChange={(e) =>
-            patch({ engine: e.target.value, project_updates: false })
+            patch({
+              engine: e.target.value,
+              project_updates: false,
+              project_history: false,
+              delivered_files: false,
+            })
           }
         >
           <option value="">Local commands · no model</option>
@@ -1266,27 +1402,78 @@ function Preferences({ data, speech }: { data: Desk; speech?: boolean }) {
         </span>
       </div>
       {p.engine && (
-        <div className="kc-option">
-          <label className="kc-check">
-            <input
-              type="checkbox"
-              checked={p.project_updates}
-              onChange={(e) => patch({ project_updates: e.target.checked })}
-            />
-            Read project updates
-          </label>
-          <Help label="project updates">
-            KuruCho refreshes the same chat on direct follow-ups. It can read
-            up to four public message excerpts and six checklist items per chat,
-            from up to six chats per question. It cannot open files, use the
-            terminal or approve work. Changing the model turns this off.
-          </Help>
-          <span className="small muted">
-            KuruCho sends updates from each workspace or agent you name to
-            this model, even if it is hosted online. The model can also request
-            updates from other users’ projects.
-          </span>
-        </div>
+        <section className="kc-access" aria-label="Project access">
+          <div className="kc-option">
+            <label className="kc-check">
+              <input
+                type="checkbox"
+                checked={p.project_updates}
+                onChange={(e) =>
+                  patch({
+                    project_updates: e.target.checked,
+                    project_history: false,
+                    delivered_files: false,
+                  })
+                }
+              />
+              Read project updates
+            </label>
+            <Help label="project updates">
+              Name a chat to get its latest updates. KuruCho refreshes it on
+              direct follow-ups. A quick check includes up to four public
+              messages and six checklist items per chat, from up to six chats.
+              Changing the model turns off all three permissions.
+            </Help>
+            <span className="small muted">
+              The selected model receives updates, including from other users’
+              projects. This also applies to hosted models.
+            </span>
+          </div>
+          {p.project_updates && (
+            <div className="kc-option">
+              <label className="kc-check">
+                <input
+                  type="checkbox"
+                  checked={p.project_history}
+                  onChange={(e) =>
+                    patch({ project_history: e.target.checked, delivered_files: false })
+                  }
+                />
+                Deep inspection
+              </label>
+              <Help label="deep inspection">
+                Ask what a project delivered or missed. KuruCho searches the
+                public chat, requirements, checklists and recorded checks.
+                It sends selected excerpts with source numbers. Simple status
+                checks stay brief. Each chat still checks its own work.
+              </Help>
+              <span className="small muted">
+                Let KuruCho search older work and send relevant excerpts to this model.
+              </span>
+            </div>
+          )}
+          {p.project_history && (
+            <div className="kc-option">
+              <label className="kc-check">
+                <input
+                  type="checkbox"
+                  checked={p.delivered_files}
+                  onChange={(e) => patch({ delivered_files: e.target.checked })}
+                />
+                Read delivered files
+              </label>
+              <Help label="delivered files">
+                During deep inspection, KuruCho can read up to two text
+                files attached to a chat you name or follow up on. It reads
+                current contents. It cannot browse folders, run tests or change files.
+              </Help>
+              <span className="small muted">
+                Allow this model to receive excerpts from delivered files.
+                Files can contain private information.
+              </span>
+            </div>
+          )}
+        </section>
       )}
       <label>
         Speech input
@@ -1436,6 +1623,11 @@ function Preferences({ data, speech }: { data: Desk; speech?: boolean }) {
         </div>
       )}
       <div className="kc-save kc-actions">
+        {data.pending && !saved && (
+          <span className="small muted">
+            Saving changes interrupts a pending reply. Your question stays in chat.
+          </span>
+        )}
         <button className="btn primary" disabled={busy} type="submit">
           Save settings
         </button>
