@@ -508,6 +508,33 @@ If the server reports an overflow, KodoKuru can try a trim and then a summary be
 
 **Approvals.** Some tools can need approval, as the workspace policy sets (`command_policy`, `paid_engine_policy`, `skill_policy`, `env_policy`; host environments always ask). The run waits, and the UI shows an approval card. You can add an optional note to the agent. You can edit VM proposals and plans on the card before you approve them.
 
+While you press an approval button, the chat pauses automatic scrolling.
+New events still arrive. A click, tap or keyboard action sends the decision.
+If you release the mouse outside the button, the chat sends no decision.
+A successful request keeps both buttons disabled until the chat removes them.
+A failed request lets you retry. A resolution event takes effect even if the workspace details still show a pending request.
+
+To test this, use a test workspace with a long chat and a pending request.
+Scroll to the latest message. Replace `<workspace-id>` with the ID of the test workspace.
+Run this in the browser console. Press and hold **Approve** before the checkpoint arrives.
+
+```js
+const button = document.querySelector(".approval-actions button");
+const topBefore = button.getBoundingClientRect().top;
+setTimeout(async () => {
+  const response = await fetch("/api/workspaces/<workspace-id>/checkpoints", {
+    method: "POST", headers: { "Content-Type": "application/json", "X-KodoKuru": "1" },
+    body: JSON.stringify({ label: "Test approval during an update" }),
+  });
+  console.assert(response.ok, "The checkpoint failed");
+  setTimeout(() => console.assert(button.getBoundingClientRect().top === topBefore, "The button moved"), 500);
+}, 3000);
+```
+
+Wait for the checkpoint and the position check. Release the button.
+Check for one approval request in the network log. Check that the pending card closes.
+Repeat with **Deny** and a touch screen. Also test a cancelled press, a failed request and a decision from a second tab.
+
 **Plan first** (`approval_mode = "plan_first"`). For each new request, the agent can only examine:
 - read, search, recall and look up information;
 - run commands, limited to read-only as for reviewers;

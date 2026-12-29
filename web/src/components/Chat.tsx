@@ -578,10 +578,10 @@ function ApprovalCard({
         body.arguments = { ...proposal, environments: draft };
       if (approved && isPlan && planDraft !== planText)
         body.arguments = { plan: planDraft };
+      // Keep both actions disabled until the resolution reaches the chat.
       await api.post(`/workspaces/${wsId}/approvals/${ev.approval_id}`, body);
     } catch (e: any) {
       setErr(e.message);
-    } finally {
       setBusy(false);
     }
   };
@@ -1172,7 +1172,9 @@ function Timeline({
       continue;
     }
     if (gone(e.seq)) continue;
-    const pending = e.type === "approval_requested" && pendingApprovals.has(e.approval_id);
+    // The live decision can arrive before the workspace refresh.
+    const pending = e.type === "approval_requested" &&
+      pendingApprovals.has(e.approval_id) && !resolutions.has(e.approval_id);
     // A helper's transcript can be folded inside a tool group. Show each
     // pending approval once in the main chat, even when the group is open.
     if (pending) {
@@ -1327,7 +1329,7 @@ function Timeline({
             resolved={resolved}
           />
         );
-        if (pending || !resolved) show(card);
+        if (!resolved) show(card);
         else activity(e.seq, card);
         break;
       }
@@ -2185,13 +2187,63 @@ function atLatest(el: HTMLDivElement) {
   return el.scrollHeight - el.scrollTop - el.clientHeight <= 8;
 }
 
+type ApprovalPress = { pointerId: number; top: number; button: HTMLButtonElement };
+
+// New rows and resizes must not move the button out from under the pointer.
+// Use the normal click so that releasing outside still cancels the action.
+function useApprovalPress(
+  scroller: React.RefObject<HTMLDivElement>,
+  follow: React.MutableRefObject<boolean>,
+) {
+  const press = useRef<ApprovalPress | null>(null);
+  useEffect(() => {
+    let frame = 0;
+    const release = (event: Event) => {
+      const held = press.current;
+      if (!held || ("pointerId" in event && event.pointerId !== held.pointerId)) return;
+      // Allow the browser to dispatch the click before scrolling again.
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (press.current !== held) return;
+        press.current = null;
+        const el = scroller.current;
+        // A submitted decision will scroll with its resolution event.
+        if (el && !held.button.disabled && follow.current && el.scrollTop === held.top) {
+          el.scrollTop = el.scrollHeight;
+        }
+      });
+    };
+    window.addEventListener("pointerup", release, true);
+    window.addEventListener("pointercancel", release, true);
+    window.addEventListener("blur", release);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("pointerup", release, true);
+      window.removeEventListener("pointercancel", release, true);
+      window.removeEventListener("blur", release);
+    };
+  }, [scroller, follow]);
+
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!e.isPrimary || e.button !== 0 || !follow.current) return;
+    if (!(e.target instanceof Element)) return;
+    const button = e.target.closest(".approval-actions button");
+    if (button instanceof HTMLButtonElement && !button.disabled) {
+      press.current = { pointerId: e.pointerId, top: e.currentTarget.scrollTop, button };
+    }
+  };
+  return { press, onPointerDown };
+}
+
 /** Keep scroll updates local to the button, even in a long conversation. */
 export function JumpToLatest({
   scroller,
   follow,
+  press,
 }: {
   scroller: React.RefObject<HTMLDivElement>;
   follow: React.MutableRefObject<boolean>;
+  press?: React.RefObject<ApprovalPress>;
 }) {
   const [visible, setVisible] = useState(false);
   useLayoutEffect(() => {
@@ -2200,6 +2252,7 @@ export function JumpToLatest({
     let width = el.clientWidth;
     let height = el.clientHeight;
     const measure = () => {
+      if (press?.current && press.current.top === el.scrollTop) return;
       // Reflow can cause a scroll event before ResizeObserver fires. Check
       // both paths before interpreting a layout change as scrolling up.
       if (width !== el.clientWidth || height !== el.clientHeight) {
@@ -2218,7 +2271,7 @@ export function JumpToLatest({
       resize.disconnect();
       el.removeEventListener("scroll", measure);
     };
-  }, [scroller, follow]);
+  }, [scroller, follow, press]);
 
   if (!visible) return null;
   return (
@@ -2269,6 +2322,7 @@ export function Chat({
   const [err, setErr] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const { press, onPointerDown } = useApprovalPress(scroller, stick);
   const previousTop = useRef(0);
   const extraPages = useRef(2);
   const ctx: Ctx = { ws, events, streams, showInternal };
@@ -2311,7 +2365,7 @@ export function Chat({
   };
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && stick.current && !empty) {
+    if (el && stick.current && press.current === null && !empty) {
       el.scrollTop = el.scrollHeight;
       recordPosition(el);
     }
@@ -2421,6 +2475,7 @@ export function Chat({
       )}
       <div
         className="chat-scroll" ref={scroller} onScroll={onScroll}
+        onPointerDownCapture={onPointerDown}
         onWheel={(e) => {
           // A page made up of collapsed tools might not fill a tall screen.
           const el = e.currentTarget;
@@ -2472,7 +2527,7 @@ export function Chat({
           )}
         </HistoryRows>
       </div>
-      {history.ready && !empty && <JumpToLatest scroller={scroller} follow={stick} />}
+      {history.ready && !empty && <JumpToLatest scroller={scroller} follow={stick} press={press} />}
       <div className="composer-wrap">
         {history.ready && history.syncError && (
           <div className="chat-history-control" role="alert">
