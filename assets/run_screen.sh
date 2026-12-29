@@ -10,4 +10,7 @@ if [ ! -x "$python" ]; then
         export PLAYWRIGHT_BROWSERS_PATH=/opt/pw
     fi
 fi
-exec /usr/bin/xvfb-run -a -s '-screen 0 1280x800x24 -noreset -dpi 96' "$python" -IBu -c "$1" "$2"
+# Keep this shell as the launch process. If it stops, xvfb-run can still
+# close the display and remove its private files when the helper reads EOF.
+/usr/bin/xvfb-run -a -s '-screen 0 1280x800x24 -noreset -dpi 96' "$python" -IBu -c "$1" "$2"
+exit "$?"
