@@ -1,16 +1,16 @@
 ---
 name: auto-push-git-updates
-description: Use when you complete any update in a Git repository, including code, documentation, configuration and follow-up fixes.
+description: Use when you complete a Git update to commit the verified changes and push directly to main, including follow-up fixes.
 ---
 
-# Push each completed Git update
+# Push completed Git updates directly to main
 
-1. Include the push in the work checklist. Apply the user's standing push instruction to each completed update. Do not wait for a separate push request. Respect an instruction to pause or keep changes local. This skill grants no access or authority for another user.
-2. Check the repository, working branch, upstream and push destination with `git status -sb` and `git branch -vv`. Use the established project workflow. Check whether a push triggers a release or deployment. Use a working branch for changes outside the approved release scope.
-3. Review the changes. Run the relevant tests and build. Fix failures in the update before publication. Stage only the intended files with `git add -- <paths>`. Check `git diff --cached --check` and `git diff --cached --name-only`. Exclude secrets, private test data, local packages and unrelated edits.
-4. Commit the verified update as the user. Reuse an existing commit when it already contains the update. Check all outgoing commits. Skip the push if the remote already has them.
-5. Push immediately to the intended branch. Use `git push --no-follow-tags <remote> HEAD:refs/heads/<branch>`. Set the upstream for a new working branch. Never force a push. If the remote has advanced, fetch and inspect it. Preserve other changes and repeat affected checks before retrying.
-6. If the VM lacks Git credentials, use an authorized repository connection when available. Preserve the tested contents and parent history. Verify the resulting Git tree before publishing the branch. Respect access controls and required approvals.
-7. Verify the published tip with `git ls-remote <remote> refs/heads/<branch>` or the repository API. Report the branch, commit link and test result. If the commit ID changed, compare both trees and report both IDs. Report any unresolved push failure clearly.
+1. Include the push and verification in the checklist. Identify the user, repository and remote. Check `git status -sb` and `git branch -vv`. Check which workflows a push to `main` starts.
+2. Check the user's instructions and `ledger_search` for the direct push decision for this user and repository. Use existing approval. If there is no decision, ask once whether to push every verified update directly to `main`. Save the answer with `ledger_record`, including the repository and scope. Never store credentials. Do not ask again. Respect a refusal, revocation, pause or explicit exception. A one-time instruction covers only that update.
+3. With standing approval, push every completed update to `main` automatically, even from a working branch. Fetch the latest `main`. Review all outgoing commits and changes. Preserve unrelated work. Exclude secrets, private test data, local packages and unrelated commits. Run the relevant tests and build. Fix failures before publishing.
+4. Stage only intended files with `git add -- <paths>`. Check `git diff --cached --check` and `git diff --cached --name-only`. Commit as the user. Reuse an existing verified commit when possible.
+5. Push directly with `git push --no-follow-tags <remote> HEAD:refs/heads/main`. Use a fast-forward only. Never force a push. If `main` advances, fetch it, preserve its changes and repeat affected tests before retrying. Skip updates already on `main`.
+6. If Git credentials are unavailable, use an authorized connection that supports direct pushes. Verify the tested tree, parent history and expected remote tip before updating `main`. Respect branch protections and required checks. Report any blocker. A working branch or pull request alone does not complete the push.
+7. Verify the commit on `main` with `git ls-remote <remote> refs/heads/main` or the repository API. Report the commit link and tests. If commit IDs differ, compare the trees and report both IDs.
 
-A push instruction alone does not authorize a merge, tag, release or deployment.
+This skill grants no access. Keep each decision private to its user and repository. Obtain separate authorization for manual tags, releases and deployments.

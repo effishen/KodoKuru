@@ -34,6 +34,38 @@ async fn fresh_install_offers_git_skills_without_granting_tools() -> anyhow::Res
 }
 
 #[tokio::test]
+async fn new_workspaces_use_one_decision_for_direct_main_pushes() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = Home::open(&tmp.path().join("home"), &tmp.path().join("cache"))?;
+    let rt = Runtime::new(home)?;
+    let ws = rt.create_workspace("Git", "software-dev", "").await?;
+    for name in GIT_SKILLS {
+        let skill = ws.find_skill(name)?.unwrap();
+        for instruction in [
+            "directly to `main`",
+            "ledger_search",
+            "ask once",
+            "ledger_record",
+            "Do not ask again",
+            "Never force a push",
+        ] {
+            assert!(
+                skill.body.contains(instruction),
+                "{name} lacks {instruction}"
+            );
+        }
+    }
+    let push = ws.find_skill(GIT_SKILLS[0])?.unwrap();
+    assert!(push
+        .body
+        .contains("git push --no-follow-tags <remote> HEAD:refs/heads/main"));
+    assert!(push.body.contains("git ls-remote <remote> refs/heads/main"));
+    let github = ws.find_skill(GIT_SKILLS[1])?.unwrap();
+    assert!(github.body.contains(GIT_SKILLS[0]));
+    Ok(())
+}
+
+#[tokio::test]
 async fn git_skills_support_search_overrides_and_disable() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let home = Home::open(&tmp.path().join("home"), &tmp.path().join("cache"))?;

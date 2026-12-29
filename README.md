@@ -373,13 +373,17 @@ Choose **Edit access** to change a repository's assignments. **Remove all access
 KodoKuru includes two Git skills in the app. A new installation needs no library import.
 New **General** and **Software development** workspaces list both skills. Other eligible workspaces can use `search_skills` with the query `git`.
 
-- `auto-push-git-updates` tells the agent to test each update, push the working branch and verify the remote commit.
-  Give the agent a standing instruction such as “Push each verified update to the working branch.”
-  You can ask it to keep a specific change local.
-- `github-project-workflow` covers private test files, release notes, tags and deployment checks.
+- `auto-push-git-updates` tells the agent to test, commit and push verified updates directly to `main`.
+  The agent checks the remote commit after each push.
+- `github-project-workflow` uses the same push decision. It also covers private test files, release notes, tags and deployment checks.
 
-These instructions load on demand. They do not grant repository access, remove required approvals or authorize a merge.
-Existing library overrides and workspace copies keep their own instructions.
+Say “Push every verified update directly to main.” If you have not given a decision, the agent asks once.
+It records your choice for that repository in the workspace ledger. Later conversations use the same choice.
+You can pause automatic pushes, keep one change local or revoke your approval.
+
+These skills load on demand. A direct push needs Git credentials or a connection that permits updates to `main`.
+The GitHub tools described above still require separate approvals and use pull requests.
+Repository rules still apply. Existing library overrides and workspace copies keep their own instructions.
 
 ## Share skills across workspaces
 

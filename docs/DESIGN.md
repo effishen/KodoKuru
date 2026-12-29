@@ -534,9 +534,16 @@ This avoids a network dependency at setup. Copying defaults into the home librar
 The General and Software development templates list both skills for use on demand.
 Other eligible workspaces can find them with `search_skills`. Keep the usual local copies, library overrides and activation settings.
 The skills grant no tools or permissions. A standing push instruction applies only to the user who gave it.
+For direct pushes to `main`, check the user's instructions and the workspace ledger for the same user and repository.
+Ask once if no decision exists. Record the answer in the ledger. Keep it out of the shared skill.
+Reuse the answer across conversations. Respect later instructions to pause or revoke access.
+Push tested commits with a fast-forward to `refs/heads/main` and verify the remote result.
+A working branch can hold local work. It does not count as delivery to `main`.
+Use a connection that permits direct pushes. Keep the GitHub tools' existing limits and all branch protection rules.
 
 Build the binary in the Linux development VM with Rust and Node.js 22.
 Check the catalog and templates first. Test discovery and loading with a clean data home.
+Check both skills for the one-time decision and direct push instructions.
 Then check disabled skills, custom instructions and the return to built-in defaults.
 
 **Tool groups.** An ordinary workspace agent has `fs`, `shell`, `checklist`, `tasks` (a simple task list), `core` (`use_skill`, `list_engines`…) and `delegate`. Helpers get `fs`, `shell`, `checklist` and `core`. Skills enable `env`, `state` (structured records), `media` and `skills` (`save_skill`).
