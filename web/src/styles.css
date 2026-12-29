@@ -204,7 +204,7 @@ code {
   font-size: calc(13 * var(--ui-unit));
   gap: 6px;
 }
-.host-label {
+.host-label, .ws-name-row {
   display: inline-flex;
   align-items: center;
   min-width: 0;
@@ -214,7 +214,7 @@ code {
   letter-spacing: normal;
   color: var(--muted);
 }
-.host-label bdi, .workspace-heading b {
+.host-label bdi, .ws-name-row bdi, .workspace-heading b {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1529,18 +1529,25 @@ label.check {
   padding: 20px 28px 16px;
   border-bottom: 1px solid var(--border);
 }
-.settings-head h1 {
+.settings-head > button { flex: none; }
+.settings-title {
   display: flex;
+  flex: 1;
   align-items: center;
   min-width: 0;
   gap: 10px;
+  font-size: calc(28 * var(--ui-unit));
+}
+.settings-title h1 {
+  flex: none;
+  margin: 0;
+  font-size: inherit;
   font-weight: 600;
   letter-spacing: -0.025em;
-  margin: 0;
 }
 .settings-layout {
   display: grid;
-  grid-template-columns: 206px minmax(0, 1fr);
+  grid-template-columns: max(206px, calc(206 * var(--ui-unit))) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   flex: 1;
   min-height: 0;
@@ -1552,12 +1559,20 @@ label.check {
 }
 .settings-nav div + div { margin-top: 22px; }
 .settings-nav h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   margin: 0 0 6px 10px;
-  font-size: calc(11 * var(--ui-unit));
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: .055em;
-  color: var(--muted);
+  font-size: calc(16 * var(--ui-unit));
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: -.015em;
+  color: var(--text);
+}
+.settings-nav h2::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--border-strong);
 }
 .settings-nav button {
   display: block;
@@ -1565,8 +1580,13 @@ label.check {
   border: 0;
   border-radius: 7px;
   text-align: left;
-  padding: 7px 10px;
+  padding: 7px 8px 7px 18px;
   width: 100%;
+}
+@media (max-height: 900px) {
+  .settings-nav { padding-block: 16px; }
+  .settings-nav div + div { margin-top: 16px; }
+  .settings-nav button { padding-block: 5px; }
 }
 .settings-nav button:hover { background: var(--side); }
 .settings-nav button[aria-current] {
@@ -1589,17 +1609,31 @@ label.check {
   }
   .settings-nav { display: none; }
   .settings-head { padding: 12px 16px; }
-  .settings-head h1 { font-size: calc(23 * var(--ui-unit)); }
+  .settings-title { font-size: calc(23 * var(--ui-unit)); }
   .settings-picker {
     display: flex;
     align-items: center;
     gap: 12px;
     padding: 12px 16px;
     border-bottom: 1px solid var(--border);
-    color: var(--muted);
+    font-weight: 650;
   }
-  .settings-picker select { min-width: 0; flex: 1; color: var(--text); }
+  .settings-picker select { min-width: 0; flex: 1; font-weight: 400; }
   .settings-body { padding: 16px 16px 36px; }
+}
+@container (max-width: 640px) {
+  .settings-head { gap: 6px; padding-inline: 12px; }
+  .settings-head .menu-btn { margin: 0; }
+  .settings-head .btn { padding-inline: 8px; }
+  .settings-title {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    font-size: min(calc(23 * var(--ui-unit)), 6.25cqw);
+  }
+  .settings-title h1 { max-width: 100%; line-height: 1.2; overflow-wrap: anywhere; }
+  .settings-title :is(.ws-name-row, .host-label) { max-width: 100%; min-height: 28px; }
+  .settings-title :is(.ws-name-row, .host-label) > span { display: none; }
 }
 textarea.code {
   width: 100%;
@@ -3361,48 +3395,21 @@ a.icon-btn {
     opacity: 0.6;
   }
 }
-.ws-settings {
-  display: flex;
-  flex-direction: column;
-  width: min(100%, 960px);
-  height: 100%;
-  min-height: 0;
-  margin: 0 auto;
-  padding: 0 clamp(14px, 3vw, 36px);
-}
-.ws-settings-head,
-.ws-name-row,
-.ws-identity form {
+.ws-rename {
   display: flex;
   align-items: center;
-  gap: 8px;
-}
-.ws-settings-head {
-  padding: 20px 0 14px;
-  border-bottom: 1px solid var(--border);
-}
-.ws-identity {
-  flex: 1;
-  min-width: 0;
-}
-.ws-identity h2 {
-  font-size: calc(22 * var(--ui-unit));
-  margin: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.ws-identity form {
   flex-wrap: wrap;
-  margin-top: 6px;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: calc(14 * var(--ui-unit));
 }
-.ws-identity form input {
+.ws-rename input {
   flex: 1 1 220px;
   min-width: 0;
+  max-width: 100%;
 }
-.ws-identity form span {
-  flex-basis: 100%;
-}
+.ws-rename span { flex-basis: 100%; }
 .explorer-about {
   margin: 0 2px 8px;
   line-height: 1.4;
@@ -4005,40 +4012,24 @@ a.btn {
   letter-spacing: 0;
 }
 
-/* Workspace settings: tabs and explained fields */
-.ws-settings-body,
+/* Keep the section heading and save action visible as workspace fields scroll. */
+.ws-settings-body {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 0;
+}
 .ws-section:not([hidden]) {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
 }
-.ws-tabs {
-  display: flex;
-  flex: none;
-  gap: 4px;
-  padding: 10px 0;
-  overflow-x: auto;
-}
-.ws-tabs button {
-  flex: none;
-  background: transparent;
-  color: var(--muted);
-  border: 0;
-  border-radius: 7px;
-  font: inherit;
-  font-size: calc(14 * var(--ui-unit));
-  padding: 9px 12px;
-  cursor: pointer;
-}
-.ws-tabs button:hover { background: var(--side); }
-.ws-tabs button.on { color: var(--accent-hover); background: var(--accent-soft); }
-.ws-tabs button:focus-visible { outline-offset: -2px; }
 .ws-section .ws-fields {
   flex: 1;
   min-height: 0;
   margin: 0;
-  padding: 12px 10px 20px 2px;
+  padding: 3px 6px 20px 3px;
+  margin-inline: -3px;
   overflow-y: auto;
   overflow-wrap: anywhere;
   scrollbar-gutter: stable;
@@ -4072,14 +4063,6 @@ a.btn {
 }
 .ws-save .btn { flex: none; }
 .ws-save span { max-height: 40px; overflow: auto; overflow-wrap: anywhere; }
-@media (max-width: 560px) {
-  .ws-settings-head { flex-wrap: wrap; padding: 12px 0; }
-  .ws-settings-head:has(form) .ws-identity { order: 1; flex-basis: 100%; }
-  .ws-settings-head > .btn { margin-left: auto; }
-  .ws-identity form input { flex-basis: 100%; }
-  .ws-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .ws-tabs button { font-size: calc(12.5 * var(--ui-unit)); padding: 6px 2px; }
-}
 .dialog-confirm {
   margin-top: 12px;
 }

@@ -1217,6 +1217,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
             app={app}
             health={health}
             updater={updater}
+            openNav={() => setNav(true)}
             initial={settingsAt}
             onClose={() => (setSettings(false), setSettingsAt(undefined))}
           />

@@ -836,10 +836,13 @@ A workspace owner or administrator can rename a workspace from its menu or the s
 The ID, folder, reference aliases, grants and VM recipes stay the same. Notify other tabs through `WorkspacesChanged`.
 Standing agents keep their own editor. Reject blank names, control characters and names over 120 characters.
 
-Use the main area for Workspace settings. Keep the sidebar available.
-The header, tab strip and save row stay in place. Only the fields scroll.
-Keep the drafts for general settings and workspace access while the user changes tabs.
-Check the layout on wide and narrow screens. Test permissions, concurrent edits, reload, references and the return to chat.
+Use one SettingsPage for Settings and Workspace settings. Separate layouts let the pages drift apart.
+Show bold group headings with a divider in the left column. Keep the active section highlighted.
+At 870 pixels or less in the main area, use a grouped section picker on both pages.
+Keep the header, navigation and workspace save row in place. Let the fields scroll.
+Keep workspace drafts and access selections when the user changes sections. Use the existing APIs.
+Build the web app in the development VM with Node.js 22. Check both themes and both layouts in a browser.
+Test long names, large fonts, permissions, references, saving and the return to chat.
 
 ### Browser and Desktop
 
@@ -884,7 +887,7 @@ UI conventions (all screens follow them):
 - **Destructive actions in a list** use a red outlined button (`.btn.ghost.danger`), not a solid red button. The solid red button is for the final confirmation in a dialog.
 - **Each setting tells what it does.** An ⓘ next to the name of each setting shows the explanation at once on hover or keyboard focus. A click or a tap keeps the text open under the setting (phones have no hover). A setting that depends on another shows only when it applies (for example, the reviewer engine shows only with the independent reviewer).
 
-**Workspace settings** (right-click a workspace in the sidebar, or its ⋯ menu) have six tabs:
+**Workspace settings** has six sections. Open it from the workspace menu in the sidebar.
 - *Agent*: the way of working, the working style, the writing style, the time-taken summary and extra instructions.
 - *Engines*: the agent engine, the thinking level, the helper engine, the number of helpers at the same time, and the time to wait for an offline engine.
 - *Checks*: the checklist rule and its reminders, and the check before a reply counts as done (with its settings).

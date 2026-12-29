@@ -292,11 +292,11 @@ Open **⋯** beside the workspace name. Select **Rename workspace**.
 Enter the new name and select **Rename**. The folder, files, chat, VMs and existing links stay in place.
 An owner can rename their workspace. An administrator can rename any workspace.
 
-Select **⋯ → Workspace settings** to open the settings in the main area.
-Use the pencil beside the name to rename the workspace there.
-Switch tabs to review your changes. Select **Save** for the workspace settings.
-**Workspace access** has its own **Save references** button.
-Select **Back to chat** when you finish.
+Select **⋯ → Workspace settings**. Use the pencil beside the name to rename the workspace.
+Both Settings and Workspace settings list sections in the left column.
+On narrow screens, use the **Section** menu at the top.
+Select **Save** for the workspace settings. **Workspace access** has its own **Save references** button.
+Select **Done** to return to chat.
 
 ## Share a VM browser or desktop with the agent
 

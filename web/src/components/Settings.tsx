@@ -1,6 +1,6 @@
 import interLicense from "@fontsource-variable/inter/LICENSE?raw";
 import { effortLabel, effortLevels } from "./ModelPicker";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, live } from "../api";
 import { HostLabel } from "./Auth";
 import { KuruChoSettings } from "./KuruCho";
@@ -57,11 +57,73 @@ type Tab =
   | "updates"
   | "about";
 
+type SettingsGroup<T extends string> = [string, T[]];
+
+function SettingsPage<T extends string>({
+  title, identity, openNav, onClose, groups, labels, tab, setTab, readyTab, children,
+}: {
+  title: string;
+  identity: React.ReactNode;
+  openNav: () => void;
+  onClose: () => void;
+  groups: SettingsGroup<T>[];
+  labels: Record<T, string>;
+  tab: T;
+  setTab: (tab: T) => void;
+  readyTab?: T;
+  children: React.ReactNode;
+}) {
+  const activeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    activeButton.current?.scrollIntoView({ block: "nearest" });
+  }, [tab]);
+  return (
+    <section className="settings" aria-label={title}>
+      <header className="settings-head">
+        <button className="icon-btn menu-btn" aria-label="Workspaces" onClick={openNav}><Menu /></button>
+        <div className="settings-title">
+          <h1>{title}</h1>
+          {identity}
+        </div>
+        <button className="btn ghost" onClick={onClose}>Done</button>
+      </header>
+      <div className="settings-layout">
+        <nav className="settings-nav" aria-label={title + " sections"}>
+          {groups.map(([heading, items]) => (
+            <div key={heading}>
+              <h2>{heading}</h2>
+              {items.map(t => (
+                <button key={t} ref={tab === t ? activeButton : undefined}
+                  aria-current={tab === t ? "page" : undefined} onClick={() => setTab(t)}>
+                  {labels[t]}
+                  {t === readyTab && <span className="update-pill">Ready</span>}
+                </button>
+              ))}
+            </div>
+          ))}
+        </nav>
+        <label className="settings-picker">
+          Section
+          <select value={tab} onChange={e => setTab(e.target.value as T)}>
+            {groups.map(([heading, items]) => (
+              <optgroup key={heading} label={heading}>
+                {items.map(t => <option value={t} key={t}>{labels[t]}{t === readyTab ? " · Ready" : ""}</option>)}
+              </optgroup>
+            ))}
+          </select>
+        </label>
+        {children}
+      </div>
+    </section>
+  );
+}
+
 /** KodoKuru-wide settings (the cogwheel). A workspace's own settings open
  *  from the sidebar instead: see WorkspaceSettingsPage. */
 export function Settings({
   app,
   health,
+  openNav,
   onClose,
   initial,
   updater,
@@ -75,6 +137,7 @@ export function Settings({
   updater: Updater;
   app: AppState;
   health: EngineHealth[];
+  openNav: () => void;
   onClose: () => void;
   /** Open on this tab (e.g. "export"), optionally for one workspace. */
   initial?: { tab?: string; ws?: string; speech?: boolean };
@@ -82,7 +145,7 @@ export function Settings({
   const isAdmin = app.user?.role === "admin";
   const ready = isAdmin && updater.status?.phase === "ready";
   // Members manage only their own workspaces and password.
-  const groups: [string, Tab[]][] = isAdmin
+  const groups: SettingsGroup<Tab>[] = isAdmin
     ? [
         ["Personal", ["appearance", "notifications"]],
         ["Connections", ["engines", "monitoring", "github", "remote", "terminal"]],
@@ -101,89 +164,56 @@ export function Settings({
   useEffect(() => {
     if (initial?.tab && tabs.includes(initial.tab as Tab)) setTab(initial.tab as Tab);
   }, [initial]);
-  useEffect(() => {
-    document.querySelector(".settings-nav [aria-current]")?.scrollIntoView({ block: "nearest" });
-  }, [tab]);
   return (
-    <div className="settings">
-      <div className="settings-head">
-        <h1>Settings<HostLabel /></h1>
-        <button className="btn ghost" onClick={onClose}>
-          Done
-        </button>
-      </div>
-      <div className="settings-layout">
-        <nav className="settings-nav" aria-label="Settings sections">
-          {groups.map(([title, items]) => (
-            <div key={title}>
-              <h2>{title}</h2>
-              {items.map(t => (
-                <button key={t} aria-current={tab === t ? "page" : undefined} onClick={() => setTab(t)}>
-                  {TAB_LABELS[t]}
-                  {t === "updates" && ready && <span className="update-pill">Ready</span>}
-                </button>
-              ))}
-            </div>
-          ))}
-        </nav>
-        <label className="settings-picker">
-          Section
-          <select value={tab} onChange={e => setTab(e.target.value as Tab)}>
-            {groups.map(([title, items]) => (
-              <optgroup key={title} label={title}>
-                {items.map(t => <option value={t} key={t}>{TAB_LABELS[t]}{t === "updates" && ready ? " · Ready" : ""}</option>)}
-              </optgroup>
-            ))}
-          </select>
-        </label>
-        <div className="settings-body" key={tab}>
-          {ready && tab !== "updates" && (
-            <button className={tab === "about" ? "update-shortcut" : "update-shortcut compact"}
-              onClick={() => setTab("updates")}>Update ready · Open Updates →</button>
-          )}
-          {tab === "notifications" && <ReplySettings enabled={notify} change={onNotify} />}
-          {tab === "appearance" && <Appearance fonts={fonts} onFonts={onFonts} />}
-          {tab === "engines" && <Engines health={health} />}
-          {isAdmin && tab === "monitoring" && <MonitoringSettings onRemote={() => setTab("remote")} />}
-          {isAdmin && tab === "github" && <GitHub />}
-          {isAdmin && tab === "remote" && <RemoteMachines enabled={!!app.terminal} />}
-          {isAdmin && tab === "kurucho" && <KuruChoSettings speech={initial?.speech} />}
-          {isAdmin && tab === "terminal" && (
-            <section className="term-settings">
-              <h2>Host terminal</h2>
-              <div className="term-host-card">
-                <div className="term-host-title">
-                  <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                    <rect x="2" y="4" width="20" height="16" rx="3" />
-                    <path d="m6 9 3 3-3 3m6 0h5" />
-                  </svg>
-                  <div><strong>{app.machine}</strong><div className="small muted">KodoKuru server · Admin only</div></div>
-                </div>
-                <p>Commands run as the Linux user that runs KodoKuru. They can change the server and any workspace this user can access.</p>
-                {app.terminal
-                  ? <TerminalButton target={{ kind: "host", machine: app.machine }} />
-                  : <p role="alert" className="error">Use HTTPS and run KodoKuru as a regular Linux user to open a terminal.</p>}
-                <p className="small muted">Enter your KodoKuru admin password each time. The shell closes after 15 minutes without input. Terminal input and output stay out of chat and diagnostics.</p>
+    <SettingsPage title="Settings" identity={<HostLabel />} openNav={openNav} onClose={onClose}
+      groups={groups} labels={TAB_LABELS} tab={tab} setTab={setTab} readyTab={ready ? "updates" : undefined}>
+      <div className="settings-body" key={tab}>
+        {ready && tab !== "updates" && (
+          <button className={tab === "about" ? "update-shortcut" : "update-shortcut compact"}
+            onClick={() => setTab("updates")}>Update ready · Open Updates →</button>
+        )}
+        {tab === "notifications" && <ReplySettings enabled={notify} change={onNotify} />}
+        {tab === "appearance" && <Appearance fonts={fonts} onFonts={onFonts} />}
+        {tab === "engines" && <Engines health={health} />}
+        {isAdmin && tab === "monitoring" && <MonitoringSettings onRemote={() => setTab("remote")} />}
+        {isAdmin && tab === "github" && <GitHub />}
+        {isAdmin && tab === "remote" && <RemoteMachines enabled={!!app.terminal} />}
+        {isAdmin && tab === "kurucho" && <KuruChoSettings speech={initial?.speech} />}
+        {isAdmin && tab === "terminal" && (
+          <section className="term-settings">
+            <h2>Host terminal</h2>
+            <div className="term-host-card">
+              <div className="term-host-title">
+                <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                  <rect x="2" y="4" width="20" height="16" rx="3" />
+                  <path d="m6 9 3 3-3 3m6 0h5" />
+                </svg>
+                <div><strong>{app.machine}</strong><div className="small muted">KodoKuru server · Admin only</div></div>
               </div>
-              <p className="term-hint">To update KodoKuru, open <button className="link" onClick={() => setTab("updates")}>Updates</button>. Restarting here closes this shell and can leave KodoKuru offline.</p>
-              <p className="term-hint">To work inside a VM, open the workspace and select <b>VMs → Terminal</b>.</p>
-            </section>
-          )}
-          {tab === "secrets" && <Secrets />}
-          {tab === "prompts" && <Prompts />}
-          {tab === "skills" && <Skills />}
-          {tab === "evals" && <Evals />}
-          {tab === "users" && <Users app={app} />}
-          {tab === "security" && <Security app={app} />}
-          {tab === "export" && <Export isAdmin={isAdmin} only={initial?.ws} />}
-          {isAdmin && tab === "updates" && <>
-            <h2>Updates</h2>
-            <SoftwareUpdate app={app} updater={updater} />
-          </>}
-          {tab === "about" && <About app={app} />}
-        </div>
+              <p>Commands run as the Linux user that runs KodoKuru. They can change the server and any workspace this user can access.</p>
+              {app.terminal
+                ? <TerminalButton target={{ kind: "host", machine: app.machine }} />
+                : <p role="alert" className="error">Use HTTPS and run KodoKuru as a regular Linux user to open a terminal.</p>}
+              <p className="small muted">Enter your KodoKuru admin password each time. The shell closes after 15 minutes without input. Terminal input and output stay out of chat and diagnostics.</p>
+            </div>
+            <p className="term-hint">To update KodoKuru, open <button className="link" onClick={() => setTab("updates")}>Updates</button>. Restarting here closes this shell and can leave KodoKuru offline.</p>
+            <p className="term-hint">To work inside a VM, open the workspace and select <b>VMs → Terminal</b>.</p>
+          </section>
+        )}
+        {tab === "secrets" && <Secrets />}
+        {tab === "prompts" && <Prompts />}
+        {tab === "skills" && <Skills />}
+        {tab === "evals" && <Evals />}
+        {tab === "users" && <Users app={app} />}
+        {tab === "security" && <Security app={app} />}
+        {tab === "export" && <Export isAdmin={isAdmin} only={initial?.ws} />}
+        {isAdmin && tab === "updates" && <>
+          <h2>Updates</h2>
+          <SoftwareUpdate app={app} updater={updater} />
+        </>}
+        {tab === "about" && <About app={app} />}
       </div>
-    </div>
+    </SettingsPage>
   );
 }
 
@@ -1891,6 +1921,7 @@ export function WorkspaceSettingsPage({
   onClose: () => void;
   onChanged: () => void;
 }) {
+  const [tab, setTab] = useState<WsTab>(initialRefs ? "refs" : "agent");
   const [edit, setEdit] = useState(rename ? { previous: name, value: name } : null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -1909,36 +1940,34 @@ export function WorkspaceSettingsPage({
       setBusy(false);
     }
   };
+  const identity = edit ? (
+    <form className="ws-rename" onSubmit={saveName}>
+      <input aria-label="Workspace name" value={edit.value} maxLength={120} autoFocus
+        onFocus={e => e.target.select()} disabled={busy}
+        onChange={e => { setEdit({ ...edit, value: e.target.value }); setError(""); }}
+        onKeyDown={e => { if (e.key === "Escape") cancel(); }} />
+      <button className="btn small primary" disabled={busy || !edit.value.trim()}>Rename</button>
+      <button className="btn small ghost" type="button" disabled={busy} onClick={cancel}>Cancel</button>
+      <span className={error ? "error small" : "muted small"} role="status">
+        {error || "The workspace folder keeps its name."}
+      </span>
+    </form>
+  ) : (
+    <div className="ws-name-row">
+      <span aria-hidden="true">|</span>
+      <bdi title={name}>{name}</bdi>
+      <button className="icon-btn" aria-label="Rename workspace"
+        onClick={() => setEdit({ previous: name, value: name })}><Pencil /></button>
+    </div>
+  );
   return (
-    <section className="ws-settings" aria-label="Workspace settings">
-      <header className="ws-settings-head">
-        <button className="icon-btn menu-btn" aria-label="Workspaces" onClick={openNav}><Menu /></button>
-        <div className="ws-identity">
-          <div className="muted small">Workspace settings</div>
-          {edit ? (
-            <form onSubmit={saveName}>
-              <input aria-label="Workspace name" value={edit.value} maxLength={120} autoFocus
-                onFocus={e => e.target.select()} disabled={busy}
-                onChange={e => { setEdit({ ...edit, value: e.target.value }); setError(""); }}
-                onKeyDown={e => { if (e.key === "Escape") cancel(); }} />
-              <button className="btn small primary" disabled={busy || !edit.value.trim()}>Rename</button>
-              <button className="btn small ghost" type="button" disabled={busy} onClick={cancel}>Cancel</button>
-              <span className={error ? "error small" : "muted small"} role="status">
-                {error || "The workspace folder keeps its name."}
-              </span>
-            </form>
-          ) : (
-            <div className="ws-name-row">
-              <h2 title={name}>{name}</h2>
-              <button className="icon-btn" aria-label="Rename workspace"
-                onClick={() => setEdit({ previous: name, value: name })}><Pencil /></button>
-            </div>
-          )}
-        </div>
-        <button className="btn small" onClick={onClose}>Back to chat</button>
-      </header>
-      <WorkspaceSettingsView wsId={wsId} initialRefs={initialRefs} {...props} />
-    </section>
+    <SettingsPage title="Workspace settings" identity={identity} openNav={openNav} onClose={onClose}
+      groups={WS_GROUPS} labels={WS_LABELS} tab={tab} setTab={setTab}>
+      <div className="settings-body ws-settings-body">
+        <h2>{WS_LABELS[tab]}</h2>
+        <WorkspaceSettingsView wsId={wsId} tab={tab} {...props} />
+      </div>
+    </SettingsPage>
   );
 }
 
@@ -1949,14 +1978,18 @@ type WsTab =
   | "permissions"
   | "refs"
   | "advanced";
-const WS_TABS: [WsTab, string][] = [
-  ["agent", "Agent"],
-  ["engines", "Engines"],
-  ["checks", "Checks"],
-  ["permissions", "Permissions"],
-  ["refs", "Workspace access"],
-  ["advanced", "Advanced"],
+const WS_GROUPS: SettingsGroup<WsTab>[] = [
+  ["Workflow", ["agent", "engines", "checks"]],
+  ["Workspace", ["permissions", "refs", "advanced"]],
 ];
+const WS_LABELS: Record<WsTab, string> = {
+  agent: "Agent",
+  engines: "Engines",
+  checks: "Checks",
+  permissions: "Permissions",
+  refs: "Workspace access",
+  advanced: "Advanced",
+};
 
 function EnginesAllowed({
   engines,
@@ -2021,7 +2054,7 @@ function EnginesAllowed({
 
 function WorkspaceSettingsView({
   wsId,
-  initialRefs,
+  tab,
   isAdmin,
   workspaces,
   onChanged,
@@ -2030,9 +2063,8 @@ function WorkspaceSettingsView({
   isAdmin: boolean;
   workspaces: WorkspaceSummary[];
   onChanged?: () => void;
-  initialRefs?: boolean;
+  tab: WsTab;
 }) {
-  const [tab, setTab] = useState<WsTab>(initialRefs ? "refs" : "agent");
   const [s, setS] = useState<WorkspaceSettings | null>(null);
   const [saved, setSaved] = useState("");
   const [root, setRoot] = useState("");
@@ -2090,9 +2122,9 @@ function WorkspaceSettingsView({
   const problem = !engines
     ? catalogError ?? ""
     : s.allowed_engines.length && !chat.length
-      ? "Allow a chat engine on the Permissions tab."
+      ? "Allow a chat engine in Permissions."
       : s.default_engine && !current
-        ? "Choose an allowed agent engine on the Engines tab."
+        ? "Choose an allowed agent engine in Engines."
         : "";
   const dirty = JSON.stringify(next) !== saved;
   const set = (k: keyof WorkspaceSettings, v: any) => (
@@ -2124,21 +2156,7 @@ function WorkspaceSettingsView({
     );
 
   return (
-    <div className="ws-settings-body">
-      <div className="ws-tabs" role="tablist" aria-label="Workspace settings">
-        {WS_TABS.map(([k, label]) => (
-          <button
-            key={k}
-            role="tab"
-            aria-selected={tab === k}
-            className={tab === k ? "on" : ""}
-            onClick={() => setTab(k)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
+    <>
       <div className="ws-section" hidden={tab !== "refs"}>
         <WorkspaceReferences
           wsId={wsId}
@@ -2650,7 +2668,7 @@ function WorkspaceSettingsView({
           {msg && <span className="muted small" role="status">{msg}</span>}
         </div>
       </div>
-    </div>
+    </>
   );
 }
 
