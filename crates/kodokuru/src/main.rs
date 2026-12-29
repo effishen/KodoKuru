@@ -235,6 +235,7 @@ enum ReleaseCmd {
 }
 
 fn main() -> Result<()> {
+    kk_agent::remote::run_askpass();
     // Post-quantum-preferring TLS for everything this process does.
     kk_core::crypto::install();
     let cli = Cli::parse();

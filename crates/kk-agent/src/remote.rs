@@ -16,6 +16,10 @@ use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroize;
 
+#[path = "ssh_askpass.rs"]
+mod askpass;
+pub use askpass::run_askpass;
+
 const CHANGED: &str = "SSH access changed. Check Settings → Remote machines.";
 const DIAGNOSTICS: [&str; 4] = ["uptime", "df -h /", "free -h", "uname -sr"];
 
@@ -31,11 +35,53 @@ pub struct Connection {
     jump: Option<String>,
     #[serde(default)]
     private_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    password: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    passphrase: String,
+}
+
+impl Connection {
+    fn auth(&self) -> &'static str {
+        if self.password.is_some() {
+            "password"
+        } else if self.passphrase.is_empty() {
+            "key"
+        } else {
+            "protected_key"
+        }
+    }
+
+    fn validate_login(&self) -> Result<()> {
+        if self.password.is_some() {
+            ensure!(
+                self.private_key.is_empty() && self.passphrase.is_empty(),
+                "Choose either a password or an OpenSSH key."
+            );
+        }
+        ensure!(
+            self.passphrase.is_empty() || !self.private_key.trim().is_empty(),
+            "Supply the private key for this passphrase."
+        );
+        if let Some(secret) = self
+            .password
+            .as_deref()
+            .or_else(|| (!self.passphrase.is_empty()).then_some(self.passphrase.as_str()))
+        {
+            ensure!(
+                !secret.is_empty() && secret.len() <= 511 && !secret.contains(['\r', '\n', '\0']),
+                "Use a single line of 1 to 511 bytes for the password or passphrase."
+            );
+        }
+        Ok(())
+    }
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
         self.private_key.zeroize();
+        self.password.zeroize();
+        self.passphrase.zeroize();
     }
 }
 
@@ -88,6 +134,8 @@ struct Machine {
     connection: Connection,
     public_key: String,
     fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    monitor_id: Option<String>,
     access: Access,
     history: Vec<Value>,
 }
@@ -141,7 +189,7 @@ impl Machine {
         let c = &self.connection;
         json!({"id":self.id,"revision":self.revision,"name":c.name,"host":c.host,
             "port":c.port,"user":c.user,"jump":c.jump,"fingerprint":self.fingerprint,
-            "public_key":self.public_key,"access":self.access,"history":self.history})
+            "monitor_id":self.monitor_id,"auth":c.auth(),"public_key":self.public_key,"access":self.access,"history":self.history})
     }
 }
 
@@ -153,7 +201,16 @@ pub(crate) fn secrets(v: &UnlockedVault) -> Vec<(String, String)> {
     load(v)
         .unwrap_or_default()
         .into_iter()
-        .map(|mut m| ("SSH".into(), std::mem::take(&mut m.connection.private_key)))
+        .flat_map(|mut m| {
+            let c = &mut m.connection;
+            [
+                std::mem::take(&mut c.private_key),
+                c.password.take().unwrap_or_default(),
+                std::mem::take(&mut c.passphrase),
+            ]
+        })
+        .filter(|s| !s.is_empty())
+        .map(|s| ("SSH".into(), s))
         .collect()
 }
 
@@ -237,6 +294,11 @@ fn scratch() -> Result<TempDir> {
 }
 
 async fn identity(c: &mut Connection) -> Result<String> {
+    c.validate_login()?;
+    if c.password.is_some() {
+        return Ok(String::new());
+    }
+    let mut prompt = None;
     let dir = scratch()?;
     let key = dir.path().join("identity");
     let mut gen = Command::new("/usr/bin/ssh-keygen");
@@ -258,13 +320,24 @@ async fn identity(c: &mut Connection) -> Result<String> {
             c.private_key.push('\n');
         }
         private_file(&key, &c.private_key)?;
-        gen.args(["-y", "-P", ""]);
+        gen.arg("-y");
+        if c.passphrase.is_empty() {
+            gen.args(["-P", ""]);
+        } else {
+            let socket = dir.path().join("import.sock");
+            askpass::configure(&mut gen, &socket)?;
+            prompt = Some(askpass::Prompt::new(&socket, &c.passphrase, false)?);
+        }
     }
     let output =
         tokio::time::timeout(Duration::from_secs(10), gen.arg("-f").arg(&key).output()).await??;
     ensure!(
         output.status.success(),
-        "Check the OpenSSH key. A service key must work without a passphrase."
+        "Check the OpenSSH private key and its passphrase."
+    );
+    ensure!(
+        prompt.as_ref().is_none_or(askpass::Prompt::used),
+        "This key does not need a passphrase. Leave the passphrase empty."
     );
     if generate {
         c.private_key = fs::read_to_string(&key)?;
@@ -327,6 +400,7 @@ pub async fn add(rt: &Runtime, admin: &str, mut c: Connection) -> Result<()> {
             connection: c,
             public_key,
             fingerprint,
+            monitor_id: None,
             access: Access::default(),
             history: vec![],
         };
@@ -370,6 +444,47 @@ pub async fn update(rt: &Runtime, admin: &str, revision: &str, access: Access) -
         m.access = access;
         m.revision = nonce();
         m.record("Updated access", None);
+        Ok(true)
+    })
+    .await
+}
+
+// A link only changes the settings display. Keep the access revision intact.
+pub async fn link_monitor(
+    rt: &Runtime,
+    admin: &str,
+    revision: &str,
+    id: &str,
+    linked: bool,
+) -> Result<()> {
+    ensure!(
+        id.len() == 64
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+        "Check the sender certificate fingerprint."
+    );
+    change(rt, |all| {
+        if linked {
+            ensure!(
+                !all.iter()
+                    .any(|m| m.owned(rt, admin) && m.monitor_id.as_deref() == Some(id)),
+                "This sender already has an SSH link."
+            );
+        }
+        let m = all
+            .iter_mut()
+            .find(|m| m.revision == revision && m.owned(rt, admin))
+            .context(CHANGED)?;
+        if linked {
+            ensure!(m.monitor_id.is_none(), "Unlink the current sender first.");
+            m.monitor_id = Some(id.into());
+            m.record("Linked monitoring sender", None);
+        } else {
+            ensure!(m.monitor_id.as_deref() == Some(id), CHANGED);
+            m.monitor_id = None;
+            m.record("Unlinked monitoring sender", None);
+        }
         Ok(true)
     })
     .await
@@ -424,6 +539,7 @@ async fn record(rt: &Runtime, revision: &str, event: &str, workspace: Option<&st
 /// Each SSH process sees only these keys, pins and options. Drop the private
 /// directory when the process stops. ProxyJump uses the same config file.
 pub struct Session {
+    prompts: Vec<askpass::Prompt>,
     dir: TempDir,
     revision: String,
 }
@@ -434,13 +550,29 @@ impl Session {
         let path = dir.path();
         let mut config = String::new();
         let mut known = String::new();
+        let mut prompts = Vec::new();
         let mut add = |alias: &str, c: &Connection| -> Result<()> {
-            let key = path.join(alias);
-            private_file(&key, &c.private_key)?;
+            c.validate_login()?;
             known.push_str(&format!("{alias} {}\n", c.host_key));
             config.push_str(&format!(
-                "Host {alias}\nHostName {}\nPort {}\nUser {}\nIdentityFile {}\nHostKeyAlias {alias}\n",
-                c.host, c.port, c.user, key.display()));
+                "Host {alias}\nHostName {}\nPort {}\nUser {}\nHostKeyAlias {alias}\n",
+                c.host, c.port, c.user
+            ));
+            let socket = path.join(format!("{alias}.sock"));
+            if let Some(password) = &c.password {
+                config.push_str("PreferredAuthentications password\nPasswordAuthentication yes\nPubkeyAuthentication no\nBatchMode no\nIdentityFile none\n");
+                prompts.push(askpass::Prompt::new(&socket, password, true)?);
+            } else {
+                let key = path.join(alias);
+                private_file(&key, &c.private_key)?;
+                config.push_str(&format!("PreferredAuthentications publickey\nPasswordAuthentication no\nIdentityFile {}\n",key.display()));
+                if c.passphrase.is_empty() {
+                    config.push_str("BatchMode yes\n");
+                } else {
+                    config.push_str("BatchMode no\n");
+                    prompts.push(askpass::Prompt::new(&socket, &c.passphrase, false)?);
+                }
+            }
             Ok(())
         };
         if let Some(id) = &m.connection.jump {
@@ -457,7 +589,11 @@ impl Session {
         }
         add("kk-target", &m.connection)?;
         if m.connection.jump.is_some() {
-            config.push_str("ProxyJump kk-relay\n");
+            // Give the relay a separate prompt, even for identical user names.
+            // Only generated paths and fixed aliases go into the shell command.
+            config.push_str(&format!(
+                "ProxyCommand /usr/bin/env {}={}/kk-relay.sock /usr/bin/ssh -F {}/config -W '[%h]:%p' -- kk-relay\n",
+                askpass::SOCKET, path.display(), path.display()));
         }
         config.push_str(&format!(
             "Host *\nUserKnownHostsFile {}/known\n",
@@ -470,11 +606,11 @@ UpdateHostKeys no
 CheckHostIP no
 IdentityAgent none
 IdentitiesOnly yes
-BatchMode yes
+KbdInteractiveAuthentication no
+NumberOfPasswordPrompts 1
 ForwardAgent no
 ForwardX11 no
 PermitLocalCommand no
-PreferredAuthentications publickey
 ConnectionAttempts 1
 ConnectTimeout 10
 ServerAliveInterval 15
@@ -485,16 +621,18 @@ LogLevel ERROR
         private_file(&path.join("known"), &known)?;
         private_file(&path.join("config"), &config)?;
         Ok(Self {
+            prompts,
             dir,
             revision: m.revision.clone(),
         })
     }
 
-    fn command(&self, command: Option<&str>) -> Command {
+    fn command(&self, command: Option<&str>) -> Result<Command> {
         let mut cmd = Command::new("/usr/bin/ssh");
         cmd.env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("TERM", "xterm-256color")
+            .env("SHELL", "/bin/sh")
             .arg("-F")
             .arg(self.dir.path().join("config"))
             .args([
@@ -507,7 +645,10 @@ LogLevel ERROR
         if let Some(command) = command {
             cmd.arg(command);
         }
-        cmd
+        if !self.prompts.is_empty() {
+            askpass::configure(&mut cmd, &self.dir.path().join("kk-target.sock"))?;
+        }
+        Ok(cmd)
     }
 
     pub async fn authorized(&self, rt: &Runtime, admin: &str) -> bool {
@@ -526,7 +667,7 @@ pub async fn terminal(rt: &Runtime, admin: &str, revision: &str) -> Result<(Comm
         .context(CHANGED)?;
     let session = Session::prepare(&list, m)?;
     record(rt, revision, "Requested a terminal", None).await?;
-    Ok((session.command(None), session))
+    Ok((session.command(None)?, session))
 }
 
 pub async fn test(rt: &Runtime, admin: &str, revision: &str) -> Result<()> {
@@ -537,7 +678,7 @@ pub async fn test(rt: &Runtime, admin: &str, revision: &str) -> Result<()> {
         .context(CHANGED)?;
     let session = Session::prepare(&list, m)?;
     let result = kk_env::host::run_process(
-        session.command(Some("true")),
+        session.command(Some("true"))?,
         Duration::from_secs(25),
         &CancellationToken::new(),
     )
@@ -565,7 +706,7 @@ pub async fn test(rt: &Runtime, admin: &str, revision: &str) -> Result<()> {
                 "The host key does not match. Check it from a trusted console."
             }
             Ok(out) if out.stderr.contains("Permission denied") => {
-                "SSH login failed. Check the user and the public key in authorized_keys."
+                "SSH login failed. Check the user, the password or the authorized key on each machine."
             }
             _ => "SSH test failed. Check the host key, network, port and remote account.",
         };
@@ -666,7 +807,7 @@ pub(super) async fn execute(ctx: &crate::tools::ToolCtx, id: &str, cmd: &str) ->
     // Cancel the whole local process group on revocation, timeout or stop.
     let cancel = ctx.cancel.child_token();
     let run = kk_env::host::run_process(
-        session.command(Some(cmd)),
+        session.command(Some(cmd))?,
         Duration::from_secs(120),
         &cancel,
     );
@@ -701,6 +842,30 @@ pub(super) async fn execute(ctx: &crate::tools::ToolCtx, id: &str, cmd: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_methods_are_exclusive() {
+        let mut c: Connection = serde_json::from_value(json!({"name":"test","host":"example.org",
+            "port":22,"user":"me","host_key":"test"}))
+        .unwrap();
+        assert_eq!(c.auth(), "key");
+        assert!(c.validate_login().is_ok());
+        for bad in ["", "first\nsecond", "x\ry", "x\0", &"a".repeat(512)] {
+            c.password = Some(bad.into());
+            assert!(c.validate_login().is_err());
+        }
+        c.password = Some(" with spaces ".into());
+        assert!(c.validate_login().is_ok());
+        assert_eq!(c.auth(), "password");
+        c.private_key = "test".into();
+        assert!(c.validate_login().is_err());
+        c.password = None;
+        c.passphrase = "phrase".into();
+        assert!(c.validate_login().is_ok());
+        assert_eq!(c.auth(), "protected_key");
+        c.private_key.clear();
+        assert!(c.validate_login().is_err());
+    }
 
     #[test]
     fn fixed_commands_and_pins() {

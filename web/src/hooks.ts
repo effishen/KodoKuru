@@ -273,10 +273,16 @@ export function useGlobalLive(onLocked: () => void, onWorkspaces: () => void) {
       if (m.live === "vm_check" && m.result) setVmChecked(m.result.ok);
       else if (m.live === "hello") setHealth(m.health ?? []);
       else if (m.live === "engine_health") setHealth(m.health);
+      else if (m.live === "engine_activity") {
+        setHealth(list => list.map(h => h.id === m.id ? { ...h, busy: m.busy } : h));
+      }
       else if (m.live === "lock" && m.locked) onLocked();
       else if (m.live === "workspaces_changed") onWorkspaces();
       else if (m.live === "connected") setConnected(true);
-      else if (m.live === "disconnected") setConnected(false);
+      else if (m.live === "disconnected") {
+        setConnected(false);
+        setHealth(list => list.map(h => ({ ...h, busy: 0 })));
+      }
     });
   }, [onLocked, onWorkspaces]);
   return { health, setHealth, connected, vmChecked };

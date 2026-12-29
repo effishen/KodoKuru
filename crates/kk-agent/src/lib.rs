@@ -244,6 +244,10 @@ pub enum Live {
         name: String,
         line: String,
     },
+    EngineActivity {
+        id: String,
+        busy: u32,
+    },
     EngineHealth {
         health: Vec<EngineHealth>,
     },

@@ -88,6 +88,7 @@ impl Tool for TextToSpeech {
             .unwrap_or_else(|| "alloy".into());
         let format = opt_s(&a, "format").unwrap_or("mp3");
         let key = ctx.ws.rt.resolve_key(&e.api_key).await?;
+        let _activity = ctx.ws.rt.engine_activity(&e.id);
         let bytes = ctx
             .ws
             .rt
@@ -131,6 +132,7 @@ impl Tool for GenerateImage {
     async fn run(&self, ctx: &ToolCtx, a: Value) -> Result<String> {
         let e = pick(ctx, EngineKind::Image, opt_s(&a, "engine")).await?;
         let key = ctx.ws.rt.resolve_key(&e.api_key).await?;
+        let _activity = ctx.ws.rt.engine_activity(&e.id);
         let bytes = ctx
             .ws
             .rt

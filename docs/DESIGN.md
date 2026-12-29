@@ -46,6 +46,54 @@ Build on Linux with stable Rust, Node.js 22 and OpenSSH. Use an isolated server 
 4. Test SSH pins, access checks, direct and jump connections, revocation and terminal sessions.
 5. Run the full test suite and check the delivery files.
 
+### SSH credentials and remote monitoring
+
+An admin can choose a generated key, an existing OpenSSH key or a remote account password.
+The key can have a passphrase. Keep the original key and its passphrase together in the encrypted vault for unattended use.
+Existing entries have no password or passphrase and continue to use their saved keys.
+The admin password for opening a terminal remains separate.
+
+- Validate the key with `ssh-keygen` before saving it. Restrict each SSH connection to its selected login method.
+- Use OpenSSH askpass for a single prompt. Give each hop a separate, short-lived socket in the private session directory.
+  Keep passwords and passphrases out of command arguments, environment values, SSH configuration, logs and API responses.
+  A second login method could send a credential to the wrong prompt. Disable fallback and keyboard-interactive authentication.
+- Use the same connections for a test, a terminal and an approved agent command.
+  Keep host key checks and access checks in place for each use.
+
+Show SSH connections and monitoring senders in **Remote machines**. Share the installation switch with **Monitoring**.
+An admin can link a remote sender by its certificate fingerprint. Names can change or repeat.
+Store only the association with the SSH machine in the vault. Leave reports and service settings in the monitoring database.
+A link grants no permission. Disabling monitoring keeps SSH available. Removing SSH preserves monitoring and history.
+
+### Sidebar activity
+
+Label the sidebar **Engines**. Notify the browser when requests start and finish, including early exits.
+Use the live count to animate busy engines only. Keep the count visible with reduced motion.
+Preserve the existing access filter for shared engines and the usage dialog.
+
+Build and check these changes in the Linux environment above.
+
+1. Check vault compatibility, key import, invalid input and secret handling.
+2. Test direct and jump connections with temporary credentials. Check approval and terminal access separately.
+3. Check that only registered remote senders can link. Test unlinking and the monitoring switch.
+4. Check the screens on desktop and mobile. Test busy, idle and reduced motion states.
+5. Run the workspace tests and compare the delivery with the tested files.
+
+### Approval watches for the current task
+
+A task starts when the main agent processes a request. It includes steering and helpers until the run returns its answer.
+Each task gets a new ID, even if the same worker starts another request immediately.
+The workspace copies this ID to approval cards. It clears the active ID before it publishes the final reply.
+
+KuruCho captures the active task in the proposal. The admin must confirm it before the proposal expires.
+A completion watch cannot start on an idle workspace or transfer to a different task.
+At approval time, check the active ID and the card together under the workspace locks.
+Stop on completion, pause, cancellation or failure. Keep the existing restart and owner checks.
+Timed watches still cover later tasks during their selected duration.
+
+Test a pending request, a second request in the same task, cancellation and an immediate new task.
+Reject a stale proposal. Keep manual approval available for every request outside the watch.
+
 ## Hierarchy
 
 ```

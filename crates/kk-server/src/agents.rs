@@ -217,17 +217,30 @@ async fn check(
     store.request(&r.target, r.baseline, r.observed_at)?;
     Ok(Json(json!({"queued":true})))
 }
-async fn switches(State(st): State<AppState>, _: Admin, Json(s): Json<Switches>) -> R {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SwitchUpdate {
+    host: Option<bool>,
+    remote: Option<bool>,
+}
+
+async fn switches(State(st): State<AppState>, _: Admin, Json(update): Json<SwitchUpdate>) -> R {
     let _g = st.rt.agent_guard.lock().await;
-    let enabled = s.host;
-    let was_enabled = if let Some(mut store) = monitor::db(&st.rt, s.host || s.remote)? {
-        let old = store.switches()?.host;
+    // Both screens can set a single switch. Preserve the other setting under the same lock.
+    let create = update.host == Some(true) || update.remote == Some(true);
+    let disable_host = if let Some(mut store) = monitor::db(&st.rt, create)? {
+        let old = store.switches()?;
+        let s = Switches {
+            host: update.host.unwrap_or(old.host),
+            remote: update.remote.unwrap_or(old.remote),
+        };
+        let disable = old.host && !s.host;
         store.configure(s, &st.rt.home.machine.hostname)?;
-        old
+        disable
     } else {
         false
     };
-    if was_enabled && !enabled {
+    if disable_host {
         let _ = crate::host_link::exchange(kk_core::host::Request::Disable {}).await;
     }
     Ok(Json(json!({"ok":true})))

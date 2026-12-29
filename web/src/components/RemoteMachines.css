@@ -24,6 +24,11 @@
 .ssh-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr)); }
 .ssh-buttons { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .ssh-card button { justify-self: start; }
+.ssh-card .ssh-buttons + .ssh-buttons,
+.ssh-monitor .btn, .ssh-card select + label { display: flex; margin-top: 10px; }
+.ssh-card select + label { flex-direction: column; }
+.ssh-monitor code { overflow-wrap: anywhere; }
+.ssh-card .ag-row { flex-wrap: wrap; }
 .ssh-card summary { cursor: pointer; font-weight: 600; padding: 10px 0; }
 .ssh-card details { border-top: 1px solid var(--border); min-width: 0; }
 .ssh-card ol { padding-left: 1.5em; }

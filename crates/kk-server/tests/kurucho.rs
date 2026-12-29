@@ -21,6 +21,23 @@ async fn login(api: &Api) -> Who {
 }
 
 #[tokio::test]
+async fn activity_counts_concurrent_requests_and_cancellation() {
+    let (_dir, _api, rt) = start().await;
+    let mut events = rt.live.subscribe();
+    let first = rt.engine_activity("one");
+    let second = rt.engine_activity("one");
+    drop(first);
+    drop(second);
+    let counts = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|event| match event.body {
+            kk_agent::Live::EngineActivity { id, busy } if id == "one" => Some(busy),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(counts, [1, 2, 1, 0]);
+}
+
+#[tokio::test]
 async fn wait_for_a_busy_model_and_send_the_question_once() {
     let (_dir, api, rt) = start().await;
     let root = login(&api).await;
@@ -56,6 +73,7 @@ async fn wait_for_a_busy_model_and_send_the_question_once() {
             json!({"text":"notify me when its done"}),
         )
     };
+    let mut activity = rt.live.subscribe();
     let request = send();
     tokio::pin!(request);
     let early = tokio::time::timeout(Duration::from_millis(350), &mut request).await;
@@ -70,6 +88,8 @@ async fn wait_for_a_busy_model_and_send_the_question_once() {
     );
     assert_eq!(send().await.0, reqwest::StatusCode::CONFLICT);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(!std::iter::from_fn(|| activity.try_recv().ok())
+        .any(|event| matches!(event.body, kk_agent::Live::EngineActivity { .. })));
     let mut events = rt.live.subscribe();
     drop(slot);
     let (_, body, _) = tokio::time::timeout(Duration::from_secs(8), &mut request)
@@ -78,6 +98,13 @@ async fn wait_for_a_busy_model_and_send_the_question_once() {
     assert_eq!(body["answer"], "Ready now.", "{body}");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
+    let counts: Vec<_> = std::iter::from_fn(|| activity.try_recv().ok())
+        .filter_map(|event| match event.body {
+            kk_agent::Live::EngineActivity { id, busy } if id == "shared" => Some(busy),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(counts, [1, 0]);
     let replies: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
         .filter(|event| matches!(event.body, kk_agent::Live::Reply { admin: Some(_), .. }))
         .collect();
@@ -201,6 +228,142 @@ async fn only_a_confirmed_watch_approves_the_named_workspace() {
         .is_success());
     assert_eq!(api.get(&root, "/kurucho").await.1["watches"], json!([]));
     other.abort();
+}
+
+#[tokio::test]
+async fn completion_watch_cannot_transfer_to_the_next_task() {
+    async fn wait_for(check: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while !check() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mock = Router::new().route("/v1/chat/completions", post(move || async move {
+        let n = calls.fetch_add(1, Ordering::SeqCst);
+        if n == 2 {
+            return Json(json!({"choices":[{"message":{"content":"Complete."},"finish_reason":"stop"}]}));
+        }
+        let call = json!({"id":format!("plan-{n}"),"type":"function","function":{
+            "name":"submit_plan","arguments":json!({"plan":format!("Review {n}")}).to_string()
+        }});
+        Json(json!({"choices":[{"message":{"content":"","tool_calls":[call]},"finish_reason":"tool_calls"}]}))
+    }));
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let (s, v, _) = api
+        .post(
+            Some(&root),
+            "/engines/entry",
+            json!({"engine":{
+                "id":"planner","base_url":url,"model":"m","max_concurrent":1,"stream":false
+            }}),
+        )
+        .await;
+    assert!(s.is_success(), "{v}");
+    let (_, v, _) = api
+        .post(
+            Some(&root),
+            "/workspaces",
+            json!({"name":"Processing","template":"general","engine":"planner"}),
+        )
+        .await;
+    let w = rt.workspace(v["id"].as_str().unwrap()).await.unwrap();
+    w.update_manifest(|m| {
+        m.settings.require_checklist = false;
+        m.settings.approval_mode = kk_core::ApprovalMode::PlanFirst;
+        m.settings.verification = kk_core::Verification::Off;
+    })
+    .unwrap();
+    let main = w.main_agent().unwrap().id;
+    let ask = || {
+        api.post(
+            Some(&root),
+            "/kurucho/chat",
+            json!({"text":"Approve everything in Processing until completion only"}),
+        )
+    };
+    let check = || api.post(Some(&root), "/kurucho", json!({}));
+    ask().await;
+    assert!(api.get(&root, "/kurucho").await.1["proposal"].is_null());
+    w.send_user_message("Review the first task").unwrap();
+    wait_for(|| !w.pending_approvals().is_empty()).await;
+    let first = w.current_task().unwrap();
+    api.post(
+        Some(&root),
+        "/kurucho/chat",
+        json!({"text":"Approve everything in Processing until completion, only reads"}),
+    )
+    .await;
+    assert!(api.get(&root, "/kurucho").await.1["proposal"].is_null());
+    ask().await;
+    let proposal = &api.get(&root, "/kurucho").await.1["proposal"];
+    assert_eq!(proposal["until_completion"], true, "{proposal}");
+    let id = &proposal["id"];
+    assert!(!api
+        .post(
+            Some(&root),
+            "/kurucho/watches",
+            json!({"id":id,"minutes":15})
+        )
+        .await
+        .0
+        .is_success());
+    let (s, v, _) = api
+        .post(
+            Some(&root),
+            "/kurucho/watches",
+            json!({"id":id,"until_completion":true}),
+        )
+        .await;
+    assert!(s.is_success(), "{v}");
+    wait_for(|| !w.pending_approvals().is_empty()).await;
+    assert_eq!(w.current_task(), Some(first));
+    check().await;
+    wait_for(|| !w.is_running(&main)).await;
+    assert!(w.current_task().is_none());
+    // Start the next task before KuruCho can poll for an idle workspace.
+    w.send_user_message("Review the second task").unwrap();
+    wait_for(|| !w.pending_approvals().is_empty()).await;
+    assert_ne!(w.current_task(), Some(first));
+    let card = w.pending_approvals()[0]["approval_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(w.approve_for_task(&card, first, "").is_err());
+    check().await;
+    assert_eq!(api.get(&root, "/kurucho").await.1["watches"], json!([]));
+    assert_eq!(w.pending_approvals()[0]["approval_id"], card);
+    api.post(
+        Some(&root),
+        "/kurucho/chat",
+        json!({"text":"Approve everything in Processing"}),
+    )
+    .await;
+    let proposal = &api.get(&root, "/kurucho").await.1["proposal"];
+    assert_eq!(proposal["can_finish"], true);
+    w.stop(&main);
+    wait_for(|| !w.is_running(&main)).await;
+    w.send_user_message("Review the third task").unwrap();
+    wait_for(|| !w.pending_approvals().is_empty()).await;
+    assert!(!api
+        .post(
+            Some(&root),
+            "/kurucho/watches",
+            json!({"id":proposal["id"],"until_completion":true})
+        )
+        .await
+        .0
+        .is_success());
+    assert_eq!(w.pending_approvals().len(), 1);
+    w.stop(&main);
 }
 
 #[tokio::test]

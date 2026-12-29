@@ -583,7 +583,7 @@ export function EngineUsage({
         : null;
   return (
     <>
-      <div className="side-label usage-label" id="usage-label">Engine usage</div>
+      <div className="side-label usage-label" id="usage-label">ENGINES</div>
       <div className="engines-mini" role="group" aria-labelledby="usage-label">
         {health.map((h) => {
           const remaining = h.allowance === "chatgpt" && h.status === "online"
@@ -602,7 +602,7 @@ export function EngineUsage({
             <button
               key={h.id}
               type="button"
-              className={"engine-chip" + (warning ? " low" : "")}
+              className={"engine-chip" + (warning ? " low" : "") + (slots ? " busy" : "")}
               aria-haspopup="dialog"
               aria-label={"View usage for " + description}
               title={description + (h.detail ? " · " + h.detail : "")}

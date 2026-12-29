@@ -188,7 +188,10 @@ async fn run_inner(ws: &Arc<Workspace>, agent_id: &str, ctl: &RunCtl) -> Result<
         if let Some(text) = crate::refs::notice(ws).await {
             harness(ws, agent_id, &text)?;
         }
-        let answer = run_turns(ws, &agent, ctl, Mode::Main { inputs_after }).await?;
+        let task = ws.begin_task(agent_id, ctl);
+        let answer = run_turns(ws, &agent, &task, Mode::Main { inputs_after }).await;
+        ws.finish_task(agent_id, &task);
+        let answer = answer?;
         if agent.is_main() && ws.eval_mode.is_none() && !answer.trim().is_empty() {
             ws.rt.publish(Some(ws.id()), Live::Reply {
                 nonce: format!("{:032x}", rand::random::<u128>()),
@@ -1368,6 +1371,7 @@ async fn call_llm(
             );
         };
         let started = std::time::Instant::now();
+        let activity = rt.engine_activity(&engine.id);
         // Abort only this obsolete generation. The run, its files and
         // the separate Stop button's cancellation token remain intact.
         let r = tokio::select! {
@@ -1375,6 +1379,7 @@ async fn call_llm(
             _ = ctl.corrected(), if purpose != "compaction" => Err(LlmError::Cancelled),
             response = rt.client.chat(engine, key, req, &mut on_event, &ctl.cancel) => response,
         };
+        drop(activity);
         drop(permit);
         record_call(ws, agent_id, engine, req, purpose, &r, started);
         match r {

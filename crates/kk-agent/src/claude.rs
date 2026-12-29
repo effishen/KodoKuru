@@ -1075,6 +1075,7 @@ async fn invoke(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     let started = std::time::Instant::now();
+    let _activity = rt.engine_activity(&engine.id);
     let mut child = cmd
         .spawn()
         .map_err(|e| Abort::Fail(anyhow!("starting Claude Code: {e}")))?;

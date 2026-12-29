@@ -271,6 +271,11 @@ async fn visible(
         }
         None => match &m.body {
             kk_agent::Live::Eval { .. } | kk_agent::Live::EvalFailed => None,
+            kk_agent::Live::EngineActivity { id, .. } => {
+                st.rt.engines().await.engines.iter()
+                    .any(|e| e.shared && &e.id == id)
+                    .then_some(v)
+            }
             kk_agent::Live::EngineHealth { health } => {
                 let shared: Vec<String> = st
                     .rt

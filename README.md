@@ -199,7 +199,8 @@ Open **Settings → Engines → Codex (ChatGPT)** to manage Codex. **Install Cod
 
 KodoKuru checks the package checksum and starts both programs to verify them before switching versions. It keeps `codex` and `codex-code-mode-host` together in `~/KodoKuruData/tools/codex/<version>/` or the same location in your configured home. The repair control applies only to copies managed by KodoKuru.
 
-Select an engine pill at the bottom of the sidebar to see its calls and tokens. On a phone, open the menu first. Use the **Engine** list in the dialog to switch engines or choose **All engines** for combined totals.
+The **ENGINES** section at the bottom of the sidebar shows active requests. A ring pulses around each busy engine.
+With reduced motion, the ring stays still. Select an engine to see its calls and tokens. On a phone, open the menu first. Use the **Engine** list in the dialog to switch engines or choose **All engines** for combined totals.
 
 - **ChatGPT allowance** is visible to administrators. Sign in with ChatGPT in **Settings → Engines**. Each online ChatGPT pill shows the lowest percentage left in the main Codex limits and warns you below 20%. ChatGPT engines share one account allowance. Each engine has its own call and token counts. Local and API-key engines show no ChatGPT percentage. Open the panel for reset times, model limits and credits when Codex reports them. Other apps can use the same allowance. Select **Refresh** to check again.
 - **Workspace usage** counts the calls and tokens that KodoKuru recorded. Choose the last 24 hours, the last 7 days or all time. Select a workspace to see each agent and engine. A Codex or Claude Code run can include multiple calls. A rewind keeps previous usage in the totals. Missing counts are marked. Members see only their own workspaces.
@@ -255,12 +256,13 @@ Use an admin account over HTTPS. Run KodoKuru on Linux as a regular user with Op
 Your server must be able to reach the machine directly or through one SSH jump host.
 Use a dedicated remote account with the minimum permissions for the work.
 
-1. Open **Settings → Remote machines → Add machine**.
+1. Open **Settings → Remote machines → Add SSH machine**.
 2. Enter a name, host, SSH user and port. For a private network, add the jump host first.
 3. Use a trusted console on the remote machine. Run `cat /etc/ssh/ssh_host_ed25519_key.pub`.
 4. Paste the complete public key into **Host public key**. KodoKuru checks this key on each connection.
-5. Select **Save machine** to generate a client key. Alternatively, supply a dedicated OpenSSH key without a passphrase.
-6. Check the host fingerprint. Add the **Client public key** to `~/.ssh/authorized_keys` for the remote user.
+5. Choose **SSH login**. Generate a key pair, paste an OpenSSH private key or enter the remote account password.
+   For a protected key, supply its passphrase. Select **Save machine**.
+6. Check the host fingerprint. For key login, add the **Client public key** to `~/.ssh/authorized_keys` for the remote user.
 7. Select **Test connection**. The test runs `true`. Check **Recent activity** for the result.
 8. Open **Access**. Select the workspaces or general agents that can request commands. Select **Save access**.
 
@@ -274,13 +276,15 @@ Use a dedicated remote account with the minimum permissions for the work.
 
 The main agent uses `ssh_list` and `ssh_exec`. Each command needs approval.
 An active KuruCho watch can give that approval. The workspace can store command text and results in its history.
-Keep secrets out of commands. The vault holds the private key. Helpers cannot use it.
+Keep secrets out of commands. The encrypted vault holds passwords, keys and passphrases for unattended use.
+Each hop uses its own login method. Password login requires SSH password authentication on the remote server.
+KodoKuru does not answer keyboard-interactive or one-time code prompts.
 
 For manual access, enable **Allow my manual SSH terminal**. Save access and select **Open SSH terminal**.
 Enter your KodoKuru admin password. The terminal has the remote user's full permissions.
 Changing access closes active sessions. A remote program can continue after disconnection.
-**Remove machine** deletes the local connection, key and activity history. It leaves the remote machine running.
-Remove its client public key from the remote account when you finish.
+**Remove machine** deletes the SSH connection, its credentials and SSH history. It preserves the monitoring sender and its history.
+For key login, remove the client public key from the remote account when you finish.
 
 ## Open a terminal
 
@@ -470,11 +474,17 @@ The server checks the queue and alerts every 10 seconds while running and unlock
 ### Approve requests in one workspace
 
 As an admin, tell KuruCho “In Processing workspace, approve everything.” Use the exact workspace name.
-Check the name and ID on the proposal. Select **15 minutes**, **1 hour** or **4 hours**.
+Check the name and ID on the proposal. Choose a duration.
+
+- **Until this task finishes** is the default during an active task. The watch ends on completion, cancellation, pause or failure.
+  It includes helpers and follow-up instructions during the same task. A later task needs a new watch.
+  You can also say “Approve everything in Processing until completion only.” If the task already ended, ask again during the next task.
+- **15 minutes**, **1 hour** and **4 hours** also cover later tasks in this workspace.
+
 Select **Confirm and start watch**. The proposal expires after 10 minutes.
 
-**This approves all current and new approval cards in that workspace.** It includes paid calls, remote commands and VM deletion.
-The watch also applies to later tasks until it stops. It continues when you close the tab.
+**The watch approves all current and new requests in its scope.** This includes paid calls, remote commands and VM deletion.
+It continues when you close the tab.
 Check **Alerts** and the workspace history for decisions. Select **Stop watch** to prevent further approvals.
 This does not undo earlier decisions. Expiry, a server restart or a change of workspace identity ends the watch.
 Task delivery and verification keep their usual checks.
@@ -499,7 +509,7 @@ As an administrator, select **+** beside **Agents**. Give the agent a name, choo
 
 Both options in **Settings → Monitoring** start off. Turn on only the checks you want. You then choose which agents can read those machines. Routine checks run about once a minute without a model. A report is overdue after three minutes.
 
-**Services on each machine.** After the first check, review the service list in **Settings → Monitoring**. KodoKuru selects common services that it finds, such as SSH, Tailscale, Nginx, Docker and PostgreSQL. Open **Other system services** to find more. Select or clear a service to change alerts and agent reports for that machine. This does not start or stop the service.
+**Services on each machine.** After the first check, review local services in **Settings → Monitoring**. Review remote services in **Settings → Remote machines**. KodoKuru selects common services that it finds, such as SSH, Tailscale, Nginx, Docker and PostgreSQL. Open **Other system services** to find more. Select or clear a service to change alerts and agent reports for that machine. This does not start or stop the service.
 
 A failed service, an unexpected stop or a confirmed removal can cause an alert. A disabled service shows **Disabled**. If the scan is incomplete, a service that it could not find shows **Unknown**. Clear a removed service to stop its alerts. KodoKuru keeps your choice if you install it again.
 
@@ -527,10 +537,15 @@ The same service commands are available as `./kodokuru.sh host` followed by `set
 
 ### Remote machines
 
+To show reports on an SSH machine, open its **Monitoring** section. Select a registered sender.
+Check the full certificate fingerprint. Select **Link monitoring**. You can also use a sender without SSH.
+Linking gives no additional access. **Unlink monitoring** keeps both entries. Turning monitoring off preserves SSH access and the link.
+
 Use a private network. The remote machine connects to a separate receiver. You do not need an SSH login or an open web UI on the remote machine. Enabling remote monitoring alone opens no port.
 
 1. Prepare a trusted CA certificate and a separate certificate and private key for each endpoint. Use PEM files. The receiver needs a server certificate with its private IP in the subject alternative name. Each sender needs a client certificate. Keep each private key on its own machine.
-2. Enable remote monitoring and add the machine name and the SHA-256 fingerprint of its client certificate. On the sender, use `openssl x509 -in sender.pem -noout -fingerprint -sha256` and copy the value after `=`.
+2. Open **Settings → Remote machines**. Enable **Allow remote monitoring**. This switch also appears in **Settings → Monitoring**.
+   Select **Add a monitoring sender**. Enter the sender name and the SHA-256 fingerprint of its client certificate. On the sender, use `openssl x509 -in sender.pem -noout -fingerprint -sha256` and copy the value after `=`.
 3. On the KodoKuru machine, use the same data home as the server. Substitute your private IP and file paths. Allow only the senders through your firewall.
 
    ```sh

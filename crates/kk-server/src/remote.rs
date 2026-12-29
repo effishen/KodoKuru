@@ -18,6 +18,7 @@ pub fn routes() -> Router<AppState> {
         .route("/remote", get(settings).post(add))
         .route("/remote/{revision}", put(update).delete(remove))
         .route("/remote/{revision}/test", post(test))
+        .route("/remote/{revision}/monitor", put(link_monitor))
         .layer(DefaultBodyLimit::max(192 * 1024))
 }
 
@@ -54,6 +55,39 @@ async fn update(
 ) -> R {
     check(&st)?;
     remote::update(&st.rt, &a.user.id, &revision, access).await?;
+    Ok(Json(json!({"ok":true})))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Link {
+    monitor_id: String,
+    linked: bool,
+}
+
+async fn link_monitor(
+    State(st): State<AppState>,
+    Admin(a): Admin,
+    Path(revision): Path<String>,
+    Json(link): Json<Link>,
+) -> R {
+    check(&st)?;
+    if link.linked {
+        let registered = crate::monitor::db(&st.rt, false)?
+            .map(|db| db.machines())
+            .transpose()?
+            .unwrap_or_default();
+        if !registered
+            .iter()
+            .any(|m| !m.local && m.id == link.monitor_id)
+        {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "Select a registered remote sender.",
+            ));
+        }
+    }
+    remote::link_monitor(&st.rt, &a.user.id, &revision, &link.monitor_id, link.linked).await?;
     Ok(Json(json!({"ok":true})))
 }
 

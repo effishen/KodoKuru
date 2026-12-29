@@ -27,6 +27,8 @@ pub enum StopReason {
 #[derive(Clone)]
 pub struct RunCtl {
     pub cancel: CancellationToken,
+    // Helpers and prompt snapshots keep the main task's identity.
+    task_id: Option<u64>,
     pub reason: Arc<Mutex<StopReason>>,
     /// Monotone message sequence. Each prompt holds its own snapshot, so
     /// a correction also reaches tools and helpers from the previous prompt.
@@ -40,6 +42,7 @@ impl RunCtl {
     fn new() -> Self {
         Self {
             cancel: CancellationToken::new(),
+            task_id: None,
             reason: Arc::new(Mutex::new(StopReason::None)),
             again: Arc::new(AtomicBool::new(false)),
             follow_up: tokio::sync::watch::channel(0).0,
@@ -70,6 +73,7 @@ impl RunCtl {
 }
 
 pub struct PendingApproval {
+    task_id: Option<u64>,
     pub agent_id: String,
     pub tool: String,
     pub summary: String,
@@ -767,6 +771,34 @@ impl Workspace {
         self.runs.lock().unwrap().contains_key(agent_id)
     }
 
+    pub(crate) fn begin_task(&self, agent_id: &str, ctl: &RunCtl) -> RunCtl {
+        let mut task = ctl.clone();
+        let mut runs = self.runs.lock().unwrap();
+        if let Some(run) = runs
+            .get_mut(agent_id)
+            .filter(|r| Arc::ptr_eq(&r.again, &ctl.again))
+        {
+            run.task_id = Some(rand::random());
+            task.task_id = run.task_id;
+        }
+        task
+    }
+
+    pub(crate) fn finish_task(&self, agent_id: &str, task: &RunCtl) {
+        if let Some(run) = self.runs.lock().unwrap().get_mut(agent_id) {
+            if run.task_id == task.task_id {
+                run.task_id = None;
+            }
+        }
+    }
+
+    pub fn current_task(&self) -> Option<u64> {
+        let main = self.main_agent().ok()?;
+        let runs = self.runs.lock().unwrap();
+        let run = runs.get(&main.id)?;
+        run.task_id.filter(|_| !run.cancel.is_cancelled())
+    }
+
     /// Start a run for the agent, or flag the active run to pick up new input.
     pub fn wake(self: &Arc<Self>, agent_id: &str) {
         self.wake_with_input(agent_id, 0);
@@ -923,6 +955,7 @@ impl Workspace {
         self.approvals.lock().unwrap().insert(
             id.clone(),
             PendingApproval {
+                task_id: ctl.task_id,
                 agent_id: agent_id.into(),
                 tool: call.name.clone(),
                 summary: summary.clone(),
@@ -957,6 +990,25 @@ impl Workspace {
         Ok(res)
     }
 
+    /// Claim the card while the task is still active. A later task can use
+    /// the same agent ID, but it cannot claim the earlier task's watch.
+    pub fn approve_for_task(&self, id: &str, task_id: u64, note: &str) -> Result<()> {
+        let p = {
+            let runs = self.runs.lock().unwrap();
+            anyhow::ensure!(
+                runs.values().any(|run| run.task_id == Some(task_id) && !run.cancel.is_cancelled()),
+                "The task ended."
+            );
+            let mut cards = self.approvals.lock().unwrap();
+            anyhow::ensure!(
+                cards.get(id).is_some_and(|p| p.task_id == Some(task_id)),
+                "This request belongs to a different task."
+            );
+            cards.remove(id).context("This approval already ended.")?
+        };
+        self.answer_card(id, p, true, note, None)
+    }
+
     /// Answer an approval card. `edited` replaces the call's arguments and
     /// is only accepted for tools that allow editing.
     pub fn resolve_approval(
@@ -987,6 +1039,17 @@ impl Workspace {
             .unwrap()
             .remove(id)
             .context("no such pending approval (already resolved?)")?;
+        self.answer_card(id, p, approved, note, edited)
+    }
+
+    fn answer_card(
+        &self,
+        id: &str,
+        p: PendingApproval,
+        approved: bool,
+        note: &str,
+        edited: Option<serde_json::Value>,
+    ) -> Result<()> {
         let edited = if approved { edited } else { None };
         self.emit(
             Some(&p.agent_id),

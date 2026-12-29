@@ -99,6 +99,7 @@ pub struct Runtime {
     vault: RwLock<Option<UnlockedVault>>,
     slots: std::sync::Mutex<HashMap<String, (u32, Arc<Semaphore>)>>,
     health: RwLock<Vec<EngineHealth>>,
+    active: std::sync::Mutex<HashMap<String, u32>>,
     workspaces: RwLock<HashMap<String, Arc<Workspace>>>,
     pub live: broadcast::Sender<LiveMsg>,
     vm_check: std::sync::Mutex<Option<tokio_util::sync::CancellationToken>>,
@@ -116,6 +117,19 @@ pub struct Runtime {
     pub usage: crate::usage::Meter,
     /// User accounts (names and roles; no secrets), for ownership checks.
     users: std::sync::RwLock<Vec<UserInfo>>,
+}
+
+/// A request holds this guard during inference. Errors and cancellation also release it.
+#[must_use]
+pub struct EngineActivity<'a> {
+    rt: &'a Runtime,
+    id: &'a str,
+}
+
+impl Drop for EngineActivity<'_> {
+    fn drop(&mut self) {
+        self.rt.change_activity(self.id, false);
+    }
 }
 
 impl Runtime {
@@ -146,6 +160,7 @@ impl Runtime {
             engines: RwLock::new(engines),
             vault: RwLock::new(None),
             slots: Default::default(),
+            active: Default::default(),
             health: RwLock::new(Vec::new()),
             workspaces: RwLock::new(HashMap::new()),
             live,
@@ -528,14 +543,38 @@ impl Runtime {
         }
     }
 
+    pub fn engine_activity<'a>(&'a self, id: &'a str) -> EngineActivity<'a> {
+        self.change_activity(id, true);
+        EngineActivity { rt: self, id }
+    }
+
+    fn change_activity(&self, id: &str, start: bool) {
+        // Publish under the lock so concurrent requests cannot reorder counts.
+        let mut active = self.active.lock().unwrap();
+        let count = active.entry(id.to_owned()).or_default();
+        if start {
+            *count += 1;
+        } else {
+            *count -= 1;
+        }
+        let busy = *count;
+        if busy == 0 {
+            active.remove(id);
+        }
+        self.publish(
+            None,
+            Live::EngineActivity {
+                id: id.into(),
+                busy,
+            },
+        );
+    }
+
     pub async fn health(&self) -> Vec<EngineHealth> {
         let mut h = self.health.read().await.clone();
-        let slots = self.slots.lock().unwrap();
+        let active = self.active.lock().unwrap();
         for e in &mut h {
-            if let Some((n, s)) = slots.get(&e.id) {
-                e.capacity = *n;
-                e.busy = n.saturating_sub(s.available_permits() as u32);
-            }
+            e.busy = active.get(&e.id).copied().unwrap_or_default();
         }
         h
     }

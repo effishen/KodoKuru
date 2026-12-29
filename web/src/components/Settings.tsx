@@ -144,7 +144,7 @@ export function Settings({
           {tab === "notifications" && <ReplySettings enabled={notify} change={onNotify} />}
           {tab === "appearance" && <Appearance fonts={fonts} onFonts={onFonts} />}
           {tab === "engines" && <Engines health={health} />}
-          {isAdmin && tab === "monitoring" && <MonitoringSettings />}
+          {isAdmin && tab === "monitoring" && <MonitoringSettings onRemote={() => setTab("remote")} />}
           {isAdmin && tab === "github" && <GitHub />}
           {isAdmin && tab === "remote" && <RemoteMachines enabled={!!app.terminal} />}
           {isAdmin && tab === "kurucho" && <KuruChoSettings speech={initial?.speech} />}

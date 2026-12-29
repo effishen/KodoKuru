@@ -24,6 +24,74 @@ fn ctx(ws: Arc<Workspace>) -> ToolCtx {
 }
 
 #[tokio::test]
+async fn password_stays_in_the_vault() {
+    let (_dir, api, rt) = start().await;
+    api.post(
+        None,
+        "/setup",
+        json!({"code":"123456","name":"Root","password":"root-password"}),
+    )
+    .await;
+    let admin = rt.users()[0].id.clone();
+    let secret = " test password ";
+    let connection = json!({"name":"Login","user":"user","host":"example.invalid","port":22,
+        "host_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "password":secret});
+    remote::add(&rt, &admin, serde_json::from_value(connection).unwrap())
+        .await
+        .unwrap();
+    let inventory = remote::settings(&rt, &admin).await.unwrap();
+    let m = &inventory["machines"][0];
+    let rev = m["revision"].as_str().unwrap();
+    let id = "ab".repeat(32);
+    assert!(remote::link_monitor(&rt, "other", rev, &id, true)
+        .await
+        .is_err());
+    assert!(remote::link_monitor(&rt, &admin, rev, "host-local", true)
+        .await
+        .is_err());
+    remote::link_monitor(&rt, &admin, rev, &id, true)
+        .await
+        .unwrap();
+    let linked = &remote::settings(&rt, &admin).await.unwrap()["machines"][0];
+    assert_eq!(linked["monitor_id"], id);
+    assert_eq!(linked["revision"], m["revision"]);
+    assert_eq!(linked["access"], m["access"]);
+    assert!(remote::link_monitor(&rt, &admin, rev, &id, true)
+        .await
+        .is_err());
+    assert!(
+        remote::link_monitor(&rt, &admin, rev, &"ff".repeat(32), false)
+            .await
+            .is_err()
+    );
+    remote::link_monitor(&rt, &admin, rev, &id, false)
+        .await
+        .unwrap();
+    assert!(remote::settings(&rt, &admin).await.unwrap()["machines"][0]["monitor_id"].is_null());
+    assert_eq!(m["auth"], "password");
+    assert_eq!(m["public_key"], "");
+    assert!(!inventory.to_string().contains(secret));
+    assert!(rt.secret_values().await.iter().any(|(_, s)| s == secret));
+    rt.with_vault(|v| {
+        assert!(v.names().is_empty());
+        assert!(v.get("@ssh/machines-v1").is_none());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let access = json!({"terminal":false,"grants":[],"commands":[format!("echo {secret}")]});
+    assert!(remote::update(
+        &rt,
+        &admin,
+        m["revision"].as_str().unwrap(),
+        serde_json::from_value(access).unwrap()
+    )
+    .await
+    .is_err());
+}
+
+#[tokio::test]
 async fn ssh_rechecks_access_after_approval() {
     let (_dir, api, rt) = start().await;
     let root = api

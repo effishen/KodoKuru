@@ -75,7 +75,7 @@ type Options = {
 };
 type Pending = { question: string; at: number; queued?: boolean };
 type Badge = { count: number; queued?: boolean; waiting?: boolean; generation?: number };
-type ApprovalWatch = { id: string; name: string; target: string; until: number; approved: number };
+type ApprovalWatch = { id: string; name: string; target: string; until: number | null; can_finish: boolean; until_completion: boolean; approved: number };
 type Desk = {
   proposal?: ApprovalWatch | null;
   watches?: ApprovalWatch[];
@@ -561,14 +561,17 @@ export function KuruCho({
       setPage("Tasks");
     });
   const unread = data?.alerts.filter((a) => !a.read).length || 0;
-  const [minutes, setMinutes] = useState(15);
+  const [duration, chooseDuration] = useState<{ id: string; value: string }>();
+  const scope = duration && duration.id === data?.proposal?.id
+    ? duration.value : data?.proposal?.can_finish ? "task" : "15";
   const [watchBusy, setWatchBusy] = useState(false);
   const changeWatch = async (id: string, start = false) => {
     if (watchBusy) return;
     setWatchBusy(true);
     setError("");
     try {
-      if (start) await api.post(root + "/watches", { id, minutes });
+      if (start) await api.post(root + "/watches", scope === "task"
+        ? { id, until_completion: true } : { id, minutes: Number(scope) });
       else await api.del(root + "/watches/" + id);
       await refresh();
     } catch (e) {
@@ -655,7 +658,7 @@ export function KuruCho({
             {!!data.watches?.length && (
               <section className="kc-watches" aria-label="Active approval watches">
                 {data.watches.map(w => <div className="kc-between" key={w.id}>
-                  <span><b>{w.name}</b> · Approving all requests until {stamp(w.until)} · {w.approved} approved</span>
+                  <span><b>{w.name}</b> · {w.until_completion ? "Until this task finishes" : "Approving all requests until " + stamp(w.until!)} · {w.approved} approved</span>
                   <button className="btn small" disabled={watchBusy} onClick={() => changeWatch(w.id)}>Stop watch</button>
                 </div>)}
               </section>
@@ -701,17 +704,23 @@ export function KuruCho({
                       <section className="kc-card kc-watch">
                         <strong>Approve everything in {data.proposal.name}?</strong>
                         <div className="small muted">{data.proposal.target}</div>
-                        <p>KuruCho will approve all pending and new requests in this workspace, including plans, paid calls, remote commands and VM deletion.</p>
+                        <p>KuruCho will approve all pending and new requests {scope === "task" ? "for this task" : "in this workspace"}, including plans, paid calls, remote commands and VM deletion.</p>
+                        {scope === "task"
+                          ? <p>The watch ends when this task finishes, stops, pauses or fails. Later tasks need a new watch.</p>
+                          : <p>This timed watch also covers later tasks in the workspace.</p>}
                         <p>The watch continues if you close this tab. You can stop it here. Check Alerts for each decision.</p>
                         <div className="kc-actions">
                           <label>Duration{" "}
-                            <select value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
-                              <option value={15}>15 minutes</option>
-                              <option value={60}>1 hour</option>
-                              <option value={240}>4 hours</option>
+                            <select value={scope} onChange={e => chooseDuration({ id: data.proposal!.id, value: e.target.value })}>
+                              <option value="task" disabled={!data.proposal.can_finish}>Until this task finishes{!data.proposal.can_finish && " (no active task)"}</option>
+                              {!data.proposal.until_completion && <>
+                                <option value="15">15 minutes</option>
+                                <option value="60">1 hour</option>
+                                <option value="240">4 hours</option>
+                              </>}
                             </select>
                           </label>
-                          <Help label="Approval watches">A watch also covers later tasks in this workspace. Stopping a watch leaves earlier approvals in effect. A server restart ends all watches.</Help>
+                          <Help label="Approval watches">Choose a task to stop at completion or a time to cover later tasks too. Earlier approvals stay in effect. A server restart ends all watches.</Help>
                           <button className="btn" disabled={watchBusy} onClick={() => changeWatch(data.proposal!.id)}>Dismiss</button>
                           <button className="btn primary" disabled={watchBusy || busy} onClick={() => changeWatch(data.proposal!.id, true)}>Confirm and start watch</button>
                         </div>

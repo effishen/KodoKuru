@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { HostManagement } from "./HostManagement";
 import { api } from "../api";
 import type { WorkspaceSettings, WorkspaceSummary } from "../types";
-import { Field } from "./Field";
+import { Field, Help } from "./Field";
 import { engineList, type EnginesInfo } from "./Engines";
 import { Activity, Brain, Close, Gear } from "./Icons";
 import { confirmDialog } from "./Dialog";
@@ -41,7 +41,7 @@ type Plan = {
   refresh: string[];
 };
 export type Standing = { plan: Plan; approved_on: string; next_run: number };
-type Device = { id: string; name: string; enabled: boolean; local: boolean };
+export type Device = { id: string; name: string; enabled: boolean; local: boolean };
 type Capacity = [number, number] | null;
 type Report = {
   discovery: "complete" | "partial" | "legacy" | "waiting";
@@ -340,12 +340,10 @@ function ServiceList({
   );
 }
 
-export function MonitoringSettings() {
+export function useMonitorControls() {
   const { data, reload, error } = useMonitoring(true, 5000);
   const [err, fail] = useState(""),
     [busy, wait] = useState(false);
-  const [name, label] = useState(""),
-    [fp, fingerprint] = useState("");
   async function action(f: () => Promise<unknown>) {
     wait(true);
     fail("");
@@ -359,25 +357,67 @@ export function MonitoringSettings() {
       wait(false);
     }
   }
-  const choices = (s: Report) => (
-    <ServiceList
-      key={s.machine.id}
-      report={s}
-      busy={busy}
-      change={(service, watch) =>
-        action(() =>
-          api.put("/monitoring/services", {
-            machine: s.machine.id,
-            service,
-            watch,
-          }),
-        )
-      }
-    />
+  return { data, busy, error: err || error, action };
+}
+export type MonitorControls = ReturnType<typeof useMonitorControls>;
+
+export function MonitorSwitch({ controls, setting }: {
+  controls: MonitorControls; setting: "host" | "remote";
+}) {
+  const { data, busy, action } = controls;
+  if (!data) return null;
+  const enabled = data.switches[setting];
+  return (
+    <div className="ag-row">
+      <label className="check">
+        <input type="checkbox" checked={enabled} disabled={busy}
+          onChange={() => action(() => api.put("/monitoring", { [setting]: !enabled }))} />
+        {setting === "host" ? "Allow monitoring of this host" : "Allow remote monitoring"}
+      </label>
+      {setting === "remote" && (
+        <Help label="remote monitoring">This switch applies to all remote senders on this installation. It preserves SSH access, links and report history.</Help>
+      )}
+    </div>
   );
-  function enrol(name: string, fingerprint: string, enabled: boolean) {
-    return api.post("/monitoring/enrol", { name, fingerprint, enabled });
-  }
+}
+
+export function MonitorServices({ controls, report }: {
+  controls: MonitorControls; report: Report;
+}) {
+  return (
+    <ServiceList report={report} busy={controls.busy}
+      change={(service, watch) => controls.action(() => api.put("/monitoring/services", {
+        machine: report.machine.id, service, watch,
+      }))} />
+  );
+}
+
+export function Sender({ controls, device }: { controls: MonitorControls; device: Device }) {
+  const { data, busy, action } = controls;
+  const report = data?.states.find(s => s.machine.id === device.id);
+  return (
+    <div>
+      <div className="ag-row">
+        <b>{device.name} · {device.enabled && report ? titles[report.state] : "Disabled"}</b>
+        {data?.switches.remote && (
+          <button className="btn small" disabled={busy}
+            onClick={() => action(() => api.post("/monitoring/enrol", {
+              name: device.name, fingerprint: device.id, enabled: !device.enabled,
+            }))}>
+            {device.enabled ? "Disable sender" : "Allow sender"}
+          </button>
+        )}
+      </div>
+      <p className="muted small">Sender certificate <code>{device.id}</code></p>
+      {report?.last && <p className="muted small">Last report · {time(report.last)}</p>}
+      {device.enabled && report && <MonitorServices controls={controls} report={report} />}
+    </div>
+  );
+}
+
+export function MonitoringSettings({ onRemote }: { onRemote: () => void }) {
+  const controls = useMonitorControls();
+  const { data, error } = controls;
   return (
     <div className="ag-settings">
       <h3>Monitoring</h3>
@@ -386,33 +426,10 @@ export function MonitoringSettings() {
         agent can see in Agent settings. Enabling checks does not start an AI
         conversation.
       </p>
-      {(err || error) && (
-        <p role="alert" className="error">
-          {err || error}
-        </p>
-      )}
+      {error && <p role="alert" className="error">{error}</p>}
       {data && (
         <>
-          {(["host", "remote"] as const).map((k) => (
-            <label key={k} className="check">
-              <input
-                type="checkbox"
-                checked={data.switches[k]}
-                disabled={busy}
-                onChange={() =>
-                  action(() =>
-                    api.put("/monitoring", {
-                      ...data.switches,
-                      [k]: !data.switches[k],
-                    }),
-                  )
-                }
-              />
-              {k === "host"
-                ? "Allow monitoring of this host"
-                : "Allow remote monitoring"}
-            </label>
-          ))}
+          <MonitorSwitch controls={controls} setting="host" />
           {data.switches.host && (
             <p className="note small">
               Linux checks run about once a minute. They read system status and
@@ -423,81 +440,17 @@ export function MonitoringSettings() {
             .filter((s) => s.machine.local && s.machine.enabled)
             .map((s) => (
               <div key={s.machine.id} className="ag-box">
-                {choices(s)}
+                <MonitorServices controls={controls} report={s} />
               </div>
             ))}
           {data.switches.host && <HostManagement />}
-          {data.switches.remote && (
-            <>
-              <h3>Remote machines</h3>
-              <p className="muted small">
-                Start the private receiver and sender with the monitor command.
-                Register the sender’s certificate fingerprint here. No SSH
-                credentials are needed.
-              </p>
-              {data.machines
-                .filter((m) => !m.local)
-                .map((m) => (
-                  <div className="ag-box" key={m.id}>
-                    <div className="ag-row">
-                      <div className="ag-clip">
-                        <b>{m.name}</b>
-                        <small title={m.id}>
-                          {m.id.slice(0, 16)}… ·{" "}
-                          {m.enabled ? "Allowed" : "Disabled"}
-                        </small>
-                      </div>
-                      <button
-                        disabled={busy}
-                        className="btn small"
-                        onClick={() =>
-                          action(() => enrol(m.name, m.id, !m.enabled))
-                        }
-                      >
-                        {m.enabled ? "Disable" : "Allow"}
-                      </button>
-                    </div>
-                    {m.enabled &&
-                      data.states
-                        .filter((s) => s.machine.id === m.id)
-                        .map(choices)}
-                  </div>
-                ))}
-              <form
-                className="form"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  action(async () => {
-                    await enrol(name, fp, true);
-                    label("");
-                    fingerprint("");
-                  });
-                }}
-              >
-                <label>
-                  Machine name
-                  <input
-                    required
-                    value={name}
-                    placeholder="FNC Web"
-                    onChange={(e) => label(e.target.value)}
-                  />
-                </label>
-                <label>
-                  SHA-256 certificate fingerprint
-                  <input
-                    required
-                    value={fp}
-                    autoComplete="off"
-                    onChange={(e) => fingerprint(e.target.value)}
-                  />
-                </label>
-                <button className="btn" disabled={busy}>
-                  Add machine
-                </button>
-              </form>
-            </>
-          )}
+          <h3>Remote machines</h3>
+          <MonitorSwitch controls={controls} setting="remote" />
+          <p className="muted small">
+            Registered senders · {data.machines.filter(m => !m.local).length}.
+            Manage senders, services and SSH connections in Remote machines.
+          </p>
+          <button className="btn" onClick={onRemote}>Manage remote machines</button>
           <p className="small muted">
             History stays in the KodoKuru data home. Disabling checks preserves
             the previous readings.

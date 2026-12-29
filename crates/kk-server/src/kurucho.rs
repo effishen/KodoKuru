@@ -1905,6 +1905,7 @@ async fn model_turn(
         Ok(format!("{instructions}\nKodoKuru handles the operations below from your text reply. They do not have to appear in the program's native tools. For an operation only, emit <tool_call> followed by one JSON object with name and arguments, then </tool_call>. Repeat for multiple tasks. Available operations follow.\n{}", serde_json::to_string(&tools)?))
     };
     if e.backend.is_agent_program() {
+        let _activity = rt.engine_activity(&e.id);
         let (text, usage) = kk_agent::coordinator_turn(
             &rt.home.root,
             e,
@@ -1931,6 +1932,7 @@ async fn model_turn(
             max_tokens: Some(e.max_output_tokens.min(4096)),
             ..Default::default()
         };
+        let _activity = rt.engine_activity(&e.id);
         let result = rt
             .client
             .chat(e, key, &req, &mut |_| {}, &CancellationToken::new())
@@ -2367,6 +2369,7 @@ async fn transcribe(
         .slot(&e)
         .try_acquire_owned()
         .context("The speech engine is busy.")?;
+    let _activity = st.rt.engine_activity(&e.id);
     let boundary = hex::encode(rand::random::<[u8; 24]>());
     let mut body=format!("--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\nContent-Type: audio/wav\r\n\r\n",e.model).into_bytes();
     body.extend_from_slice(&bytes);

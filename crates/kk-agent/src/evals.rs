@@ -866,6 +866,7 @@ async fn judge(
         _ = cancel.cancelled() => anyhow::bail!("Grading cancelled."),
         permit = slot.acquire() => permit?,
     };
+    let _activity = rt.engine_activity(&engine.id);
     let resp = rt
         .client
         .chat(engine, key.as_deref(), &req, &mut |_| {}, cancel)

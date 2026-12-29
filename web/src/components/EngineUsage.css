@@ -25,6 +25,25 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.engine-chip.busy .dot-s {
+  position: relative;
+}
+.engine-chip.busy .dot-s::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border: 1.5px solid var(--accent);
+  border-radius: inherit;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .engine-chip.busy .dot-s::after {
+    animation: engine-pulse 1.2s ease-out infinite;
+  }
+}
+@keyframes engine-pulse {
+  from { opacity: 1; transform: scale(.72); }
+  to { opacity: 0; transform: scale(1.4); }
+}
 .engine-chip-name {
   min-width: 0;
   overflow: hidden;
