@@ -45,6 +45,16 @@ type UpdateSource = {
   name: string;
   messages: number;
   checklist: number;
+  pages?: {
+    operation: string;
+    path: string;
+    offset: number;
+    count: number;
+    next: number | null;
+    next_through: number | null;
+    error: string | null;
+    records: { seq: number; kind: string }[];
+  }[];
   inspection?: {
     searched: number;
     references: { seq: number; kind: string }[];
@@ -63,6 +73,8 @@ type Options = {
   engine: string;
   thinking: string | null;
   plan_first: boolean;
+  private_projects: boolean;
+  mute_voice: boolean;
   project_updates: boolean;
   project_history: boolean;
   delivered_files: boolean;
@@ -77,7 +89,6 @@ type Pending = { question: string; at: number; queued?: boolean };
 type Badge = { count: number; queued?: boolean; waiting?: boolean; generation?: number };
 type ApprovalWatch = { id: string; name: string; target: string; until: number | null; can_finish: boolean; until_completion: boolean; approved: number };
 type Desk = {
-  proposal?: ApprovalWatch | null;
   watches?: ApprovalWatch[];
   generation: number;
   pending: Pending | null;
@@ -112,10 +123,6 @@ const stamp = (at: number) =>
     hour: "2-digit",
     minute: "2-digit",
   });
-const taskID = () =>
-  Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
-    n.toString(16).padStart(2, "0"),
-  ).join("");
 const find = (data: Desk, id: string) => data.signals.find((s) => s.id === id);
 const label = (data: Desk, id: string) => find(data, id)?.name || "Unavailable";
 const promptFor = (data: Desk, p: Plan) =>
@@ -310,7 +317,6 @@ export function KuruCho({
   const sending = busy || !!pending;
   const [recording, setRecording] = useState("");
   const [speaking, setSpeaking] = useState(false);
-  const [draft, setDraft] = useState<Draft>();
   const serial = useRef(0);
   const mic = useRef<ReturnType<typeof listen>>();
   const handled = useRef(false);
@@ -400,24 +406,6 @@ export function KuruCho({
     const { engine, thinking, plan_first, project_updates, project_history, delivered_files } =
       { ...data.settings, ...change };
     const selected = data.engines.find(e => e.kind === "chat" && e.id === engine);
-    const grant = permissions.find(p => change[p.key] && !data.settings[p.key]);
-    if (grant && selected && !await confirmDialog({
-      title: grant.label + "?",
-      message: <><p><b>{engineName(selected)}</b> will receive {grant.shares}.
-        This can include other users’ projects and private information.</p>
-        <p>Access stays on until you turn it off or change models.</p></>,
-      ok: "Allow access",
-    })) return;
-    if (change.engine !== undefined && engine !== data.settings.engine &&
-        (selected || data.settings.project_updates) && !await confirmDialog({
-      title: selected ? "Use this model for KuruCho?" : "Use local commands?",
-      message: <>
-        {selected && <p><b>{engineName(selected)}</b> will receive your questions, recent chat,
-          notes, instructions, crew names and status.</p>}
-        {data.settings.project_updates && <p>Changing models turns off all three project permissions.</p>}
-      </>,
-      ok: "Switch",
-    })) return;
     serial.current++;
     void run(async () => {
       try {
@@ -452,20 +440,21 @@ export function KuruCho({
     setSpeaking(true);
     speech.speak(line);
   };
-  const ask = (text: string, briefing = false) => {
+  const ask = (text: string, briefing = false, spoken = false) => {
     if (!data || !text.trim() || pending || busyRef.current) return;
     follow.current = true;
     serial.current++;
     setSubmitted({ question: text, at: Math.floor(Date.now() / 1000) });
-    if (!briefing) setQuestion("");
+    if (!briefing && !spoken) setQuestion("");
     void run(async () => {
       try {
         const r = await api.post<{ answer: string }>(root + "/chat", {
           text,
           briefing,
           generation: data.generation,
+          review_model: data.settings.private_projects || briefing ? undefined : model?.destination,
         });
-        if (data?.settings.speak) speak(r.answer);
+        if (data.settings.speak || (spoken && !data.settings.mute_voice)) speak(r.answer);
       } catch (e) {
         if (!main.current) return;
         const snapshot = await refresh().catch(() => undefined);
@@ -480,19 +469,17 @@ export function KuruCho({
   };
   const begin = () => {
     if (!data || pending || busyRef.current) return;
-    if (!data.settings.stt) {
-      settings(true);
+    const speechInput = data.settings.stt || (recognition ? "@browser" : "");
+    if (!speechInput || (speechInput === "@browser" && !recognition)) {
+      setError("This browser has no speech input. Select a speech engine in Settings → KuruCho or type a message.");
       return;
     }
     setError("");
     window.speechSynthesis?.cancel();
     mic.current = listen(
-      data.settings.stt,
+      speechInput,
       setRecording,
-      (text) => {
-        if (question.trim()) setQuestion((old) => old + " " + text);
-        else ask(text);
-      },
+      (text) => ask(text, false, true),
       setError,
     );
   };
@@ -538,41 +525,20 @@ export function KuruCho({
     setPanelOpen(true);
   };
   const newTask = (target: string) => {
-    if (!data) return;
-    const after =
-      data.settings.links.find((l) => l.project === target)?.needs || "";
-    setDraft({
-      id: taskID(),
-      target_request: find(data, target)?.request ?? 0,
-      request: find(data, after)?.request ?? 0,
-      plan: {
-        target,
-        after,
-        condition: after ? "verified" : "now",
-        message: "",
-      },
-    });
-    go("Tasks");
+    if (!data || pending || recording) return;
+    const name = label(data, target);
+    setQuestion(old => old.trim() ? old : "Tell " + name + " to ");
+    setPanelOpen(false);
+    requestAnimationFrame(() => input.current?.focus());
   };
-  const confirm = (task: Draft) =>
-    void run(async () => {
-      await api.post(root + "/jobs", task);
-      setDraft(undefined);
-      setPage("Tasks");
-    });
   const unread = data?.alerts.filter((a) => !a.read).length || 0;
-  const [duration, chooseDuration] = useState<{ id: string; value: string }>();
-  const scope = duration && duration.id === data?.proposal?.id
-    ? duration.value : data?.proposal?.can_finish ? "task" : "15";
   const [watchBusy, setWatchBusy] = useState(false);
-  const changeWatch = async (id: string, start = false) => {
+  const changeWatch = async (id: string) => {
     if (watchBusy) return;
     setWatchBusy(true);
     setError("");
     try {
-      if (start) await api.post(root + "/watches", scope === "task"
-        ? { id, until_completion: true } : { id, minutes: Number(scope) });
-      else await api.del(root + "/watches/" + id);
+      await api.del(root + "/watches/" + id);
       await refresh();
     } catch (e) {
       setError((e as Error).message);
@@ -668,27 +634,17 @@ export function KuruCho({
                 {!data.chat.length && !pending && (
                   <div className="welcome">
                     <Mark size={40} />
-                    <h2>What’s happening across the crew?</h2>
+                    <h2>Talk to KuruCho</h2>
                     <p className="muted">
-                      Ask about a workspace or agent. You can review a task
-                      before you send it.
+                      Type or speak. Ask me to review a project, assign work or handle approvals.
                     </p>
-                    <div className="kc-actions">
-                      <button
-                        className="btn"
-                        onClick={() => ask("Give me a crew briefing", true)}
-                      >
-                        Get a briefing
-                      </button>
-                      {!!data.signals.length && (
-                        <button
-                          className="btn"
-                          onClick={() => newTask(data.signals[0].id)}
-                        >
-                          Assign a task
-                        </button>
-                      )}
+                    <div className="kc-examples">
+                      <span>“Check everything {data.signals[0]?.name || "Processing"} did.”</span>
+                      <span>“Approve that for me.”</span>
                     </div>
+                    <button className="btn" onClick={() => ask("Give me a crew briefing", true)}>
+                      Get a briefing
+                    </button>
                   </div>
                 )}
                 {data.chat.map((t, i) => (
@@ -700,57 +656,15 @@ export function KuruCho({
                     {!!t.sources?.length && (
                       <UpdateSources sources={t.sources} />
                     )}
-                    {data.proposal && i === data.chat.length - 1 && !pending && (
-                      <section className="kc-card kc-watch">
-                        <strong>Approve everything in {data.proposal.name}?</strong>
-                        <div className="small muted">{data.proposal.target}</div>
-                        <p>KuruCho will approve all pending and new requests {scope === "task" ? "for this task" : "in this workspace"}, including plans, paid calls, remote commands and VM deletion.</p>
-                        {scope === "task"
-                          ? <p>The watch ends when this task finishes, stops, pauses or fails. Later tasks need a new watch.</p>
-                          : <p>This timed watch also covers later tasks in the workspace.</p>}
-                        <p>The watch continues if you close this tab. You can stop it here. Check Alerts for each decision.</p>
-                        <div className="kc-actions">
-                          <label>Duration{" "}
-                            <select value={scope} onChange={e => chooseDuration({ id: data.proposal!.id, value: e.target.value })}>
-                              <option value="task" disabled={!data.proposal.can_finish}>Until this task finishes{!data.proposal.can_finish && " (no active task)"}</option>
-                              {!data.proposal.until_completion && <>
-                                <option value="15">15 minutes</option>
-                                <option value="60">1 hour</option>
-                                <option value="240">4 hours</option>
-                              </>}
-                            </select>
-                          </label>
-                          <Help label="Approval watches">Choose a task to stop at completion or a time to cover later tasks too. Earlier approvals stay in effect. A server restart ends all watches.</Help>
-                          <button className="btn" disabled={watchBusy} onClick={() => changeWatch(data.proposal!.id)}>Dismiss</button>
-                          <button className="btn primary" disabled={watchBusy || busy} onClick={() => changeWatch(data.proposal!.id, true)}>Confirm and start watch</button>
-                        </div>
-                      </section>
-                    )}
-                    {t.drafts.map((d) => {
-                      const job = data.jobs.find((j) => j.draft.id === d.id);
-                      return (
-                        <div className="kc-card" key={d.id}>
-                          <strong>{label(data, d.plan.target)}</strong>
-                          <div className="small muted">
-                            {promptFor(data, d.plan)}
-                          </div>
-                          <p className="kc-answer">{d.plan.message}</p>
-                          {job ? (
-                            <span>{job.detail}</span>
-                          ) : (
-                            <button
-                              className="btn small"
-                              onClick={() => {
-                                setDraft(d);
-                                go("Tasks");
-                              }}
-                            >
-                              Review task
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
+                    {t.drafts.map(d => (
+                      <div className="kc-card" key={d.id}>
+                        <strong>{label(data, d.plan.target)}</strong>
+                        <p className="kc-answer">{d.plan.message}</p>
+                        <span className="small muted">
+                          {data.jobs.find(j => j.draft.id === d.id)?.detail || promptFor(data, d.plan)}
+                        </span>
+                      </div>
+                    ))}
                   </div>
                 ))}
                 {pending && (
@@ -776,7 +690,8 @@ export function KuruCho({
                   disabled={
                     sending || (!!recording && recording !== "Listening…")
                   }
-                  title={recording ? "Finish recording" : "Talk to KuruCho"}
+                  title={recording ? "Finish recording" : data.settings.stt && data.settings.stt !== "@browser"
+                    ? "Talk to KuruCho" : "Talk to KuruCho · Your browser can send audio to its speech provider"}
                   aria-label={
                     recording ? "Finish recording" : "Start voice input"
                   }
@@ -796,12 +711,6 @@ export function KuruCho({
               ) : (
                 <>
                   <div className="composer-bar">
-                    {!!data.signals.length && (
-                      <button className="bar-btn icon" title="Prepare a task" aria-label="Prepare a task"
-                        onClick={() => newTask(data.signals[0].id)}>
-                        <Plus size={17} /><span className="kc-task-label">Task</span>
-                      </button>
-                    )}
                     <ChatMenus chat={models} engine={model} crew disabled={sending}
                       empty={data.settings.engine ? data.settings.engine + " · unavailable" : "Local commands"}
                       thinkingLevel={data.settings.thinking} plan={data.settings.plan_first}
@@ -817,8 +726,22 @@ export function KuruCho({
                       }}
                     />
                   </div>
-                  <ProjectAccess options={data.settings} patch={updateChat} compact
-                    disabled={sending} modelAvailable={!!model} />
+                  <div className="kc-option kc-chat-info small muted">
+                    <span className="kc-mode">
+                      {model
+                        ? data.settings.private_projects ? "Project sharing off" : "Project reviews on request"
+                        : "Select a model for project reviews"}
+                    </span>
+                    <Help label="chat and voice">
+                      {model && !data.settings.private_projects &&
+                        <>The selected model receives the project excerpts that you request. You can turn this off in KuruCho settings. </>}
+                      In Auto, I can assign work and approve requests when you ask.
+                      A watch can approve paid calls, remote commands and VM deletion.
+                      Use the microphone or Alt + Shift + K to send one spoken message.
+                      {(!data.settings.stt || data.settings.stt === "@browser") &&
+                        " Your browser can send speech to its provider."}
+                    </Help>
+                  </div>
                 </>
               )}
             </div>
@@ -862,36 +785,14 @@ export function KuruCho({
             </div>
             {overlay && problem}
             {data && (
-              <div className="panel-body" key={page + (draft?.id || "")}>
+              <div className="panel-body" key={page}>
                 {page === "Crew" && crew}
                 {page === "Tasks" && (
                   <div className="kc-page">
-                    {draft ? (
-                      <Editor
-                        data={data}
-                        draft={draft}
-                        change={setDraft}
-                        confirm={confirm}
-                        busy={busy}
-                      />
-                    ) : (
-                      <>
-                        <div className="kc-between">
-                          <h2>Tasks</h2>
-                          <button
-                            className="btn"
-                            disabled={!data.signals.length}
-                            onClick={() => newTask(data.signals[0].id)}
-                          >
-                            New task
-                          </button>
-                        </div>
-                        {!data.jobs.length && (
-                          <p className="muted">
-                            No tasks yet. Choose a workspace or agent and decide
-                            when to send your instruction.
-                          </p>
-                        )}
+                    <h2>Tasks</h2>
+                    {!data.jobs.length && (
+                      <p className="muted">Ask me to send a task in chat. You can track it here.</p>
+                    )}
                         {[...data.jobs].reverse().map((j) => {
                           const t = find(data, j.draft.plan.target);
                           return (
@@ -942,8 +843,6 @@ export function KuruCho({
                             </div>
                           );
                         })}
-                      </>
-                    )}
                   </div>
                 )}
                 {page === "Alerts" && (
@@ -1093,129 +992,6 @@ function choices(data: Desk) {
     </option>
   ));
 }
-function Editor({
-  data,
-  draft,
-  change,
-  confirm,
-  busy,
-}: {
-  data: Desk;
-  draft: Draft;
-  change: (d?: Draft) => void;
-  confirm: (d: Draft) => void;
-  busy: boolean;
-}) {
-  const p = draft.plan;
-  const target = find(data, p.target);
-  const source = find(data, p.after);
-  const changed =
-    !target ||
-    target.request !== draft.target_request ||
-    (p.condition !== "now" && source?.request !== draft.request);
-  const noRequest = p.condition !== "now" && !draft.request;
-  const patch = (v: Partial<Plan>) => {
-    const plan = { ...p, ...v };
-    change({
-      ...draft,
-      plan,
-      target_request: find(data, plan.target)?.request ?? 0,
-      request: find(data, plan.after)?.request ?? 0,
-    });
-  };
-  return (
-    <div className="kc-form">
-      <h2>Review task</h2>
-      <label>
-        Send to
-        <select
-          value={p.target}
-          onChange={(e) => {
-            const target = e.target.value;
-            const after =
-              data.settings.links.find((l) => l.project === target)?.needs ||
-              "";
-            patch({ target, after, condition: after ? "verified" : "now" });
-          }}
-        >
-          {!target && <option value={p.target}>Unavailable</option>}
-          {choices(data)}
-        </select>
-      </label>
-      <label>
-        When
-        <select
-          value={p.condition}
-          onChange={(e) =>
-            patch({
-              condition: e.target.value as Plan["condition"],
-              after: e.target.value === "now" ? "" : p.after || p.target,
-            })
-          }
-        >
-          <option value="now">Now</option>
-          <option value="verified">After verification passes</option>
-          <option value="reply">After a reply, even if unverified</option>
-        </select>
-      </label>
-      {p.condition !== "now" && (
-        <label>
-          Wait for
-          <select
-            value={p.after}
-            onChange={(e) => patch({ after: e.target.value })}
-          >
-            {!source && <option value={p.after}>Unavailable</option>}
-            {choices(data)}
-          </select>
-          <span className="muted small">
-            {!source?.request
-              ? "Select a project with a current request."
-              : "Latest request · " +
-                statusText(source) +
-                ". A new request will block this task."}
-          </span>
-        </label>
-      )}
-      <label>
-        Instruction
-        <textarea
-          rows={5}
-          value={p.message}
-          onChange={(e) =>
-            change({ ...draft, plan: { ...p, message: e.target.value } })
-          }
-          placeholder="Describe the work for this agent…"
-        />
-      </label>
-      <div className="small muted">
-        This sends the text above as your message. The target’s usual
-        permissions and approvals apply.
-      </div>
-      {changed && (
-        <div className="error">
-          The request changed.{" "}
-          <button className="link" onClick={() => patch({})}>
-            Review current request
-          </button>
-        </div>
-      )}
-      <div className="kc-actions">
-        <button
-          className="btn primary"
-          disabled={busy || changed || noRequest || !p.message.trim()}
-          onClick={() => confirm(draft)}
-        >
-          {p.condition === "now" ? "Confirm and send" : "Confirm and queue"}
-        </button>
-        <button className="btn ghost" onClick={() => change(undefined)}>
-          Cancel
-        </button>
-      </div>
-    </div>
-  );
-}
-
 export function KuruChoSettings({ speech }: { speech?: boolean }) {
   const [data, setData] = useState<Desk>();
   const [error, setError] = useState("");
@@ -1241,6 +1017,14 @@ export function KuruChoSettings({ speech }: { speech?: boolean }) {
     );
   if (!data) return <p className="muted">Loading KuruCho settings…</p>;
   return <Preferences data={data} speech={speech} />;
+}
+
+function references(s: UpdateSource) {
+  const rows = [
+    ...(s.inspection?.references ?? []),
+    ...(s.pages ?? []).flatMap(p => p.records),
+  ];
+  return [...new Map(rows.map(r => [r.seq, r])).values()];
 }
 
 function SourceReader({ sources }: { sources: UpdateSource[] }) {
@@ -1276,7 +1060,7 @@ function SourceReader({ sources }: { sources: UpdateSource[] }) {
         }}
       >
         <option value="">Read a source…</option>
-        {sources.map((s) => s.inspection?.references.map((r) => (
+        {sources.map((s) => references(s).map((r) => (
           <option key={s.id + "/" + r.seq} value={encodeURIComponent(s.id) + "/" + r.seq}>
             {s.name} #{r.seq} · {r.kind}
           </option>
@@ -1294,30 +1078,36 @@ function SourceReader({ sources }: { sources: UpdateSource[] }) {
 function UpdateSources({ sources }: { sources: UpdateSource[] }) {
   const summary =
     sources.length === 1 ? sources[0].name : `${sources.length} chats`;
-  const available = sources.some((s) => s.messages || s.checklist || s.inspection?.searched);
-  const deep = sources.some((s) => s.inspection);
-  const counts = sources.map(({ name, messages, checklist, inspection }) => {
-    const recent = messages || checklist
-      ? `${messages} message excerpt${messages === 1 ? "" : "s"} · ${checklist} checklist item${checklist === 1 ? "" : "s"}`
-      : "No recent public messages or checklist items";
-    if (!inspection) return `${name} · ${recent}`;
-    const { searched, references, files } = inspection;
-    const records = `${searched.toLocaleString()} record${searched === 1 ? "" : "s"} searched`;
-    const fileCount = `${files} file excerpt${files === 1 ? "" : "s"}`;
-    const excerpts = `${references.length} source${references.length === 1 ? "" : "s"}`;
-    return `${name} · ${records}\n${excerpts} · ${fileCount}`;
+  const pages = sources.flatMap(s => s.pages ?? []);
+  const opened = pages.filter(p => !p.error && p.operation === "read_project_file").length;
+  const missed = pages.filter(p => p.error).length;
+  const records = sources.reduce((n, s) => n + references(s).length, 0);
+  const listing = sources.map(s => {
+    const heading = s.inspection
+      ? `${s.name} · ${s.inspection.searched} public records searched · ${s.inspection.files} attachment excerpts`
+      : `${s.name} · ${s.messages} message excerpts · ${s.checklist} checklist items`;
+    const rows = (s.pages ?? []).map(p => {
+      const name = p.path || "/";
+      if (p.error) return `${name} · ${p.error}`;
+      const more = p.next != null ? " · more available" : "";
+      if (p.operation === "list_project_files") return `${name} · listed ${p.count} entries from ${p.offset}${more}`;
+      if (p.operation === "read_project_history") return `History · ${p.count} records${more}`;
+      return `${name} · ${p.count} bytes from byte ${p.offset}${more}`;
+    });
+    return [heading, ...rows].join("\n");
   });
   return (
     <div className="kc-option kc-sources small muted">
       <div>
-        {deep ? "Deep inspection ·" : available ? "Updates from" : "No updates from"} {summary}
+        Sources · {summary}
+        {records > 0 && ` · ${records} record${records === 1 ? "" : "s"}`}
+        {opened > 0 && ` · ${opened} file page${opened === 1 ? "" : "s"}`}
+        {missed > 0 && ` · ${missed} unavailable`}
       </div>
-      <Help label={`updates from ${summary}`}>
-        {counts.join("\n")}
-        {sources.some((s) => s.inspection?.references.length) && (
-          <SourceReader sources={sources} />
-        )}
-        {"\nEach chat still checks its own work."}
+      <Help label={`sources for ${summary}`}>
+        {listing.join("\n\n")}
+        {records > 0 && <SourceReader sources={sources} />}
+        {"\nA folder listing shows names. File pages show current text. Each agent verifies its own work."}
       </Help>
     </div>
   );
@@ -1326,77 +1116,6 @@ function UpdateSources({ sources }: { sources: UpdateSource[] }) {
 const switchModel = (engine: string) => ({
   engine, thinking: null, project_updates: false, project_history: false, delivered_files: false,
 });
-
-const permissions = [
-  {
-    key: "project_updates",
-    label: "Read project updates",
-    short: "Updates",
-    shares: "recent public messages and checklist items",
-    hint: "Name a chat or follow up about it. A quick check includes up to four messages and six checklist items per chat, from up to six chats. Turning this off also turns off deep inspection and file access.",
-  },
-  {
-    key: "project_history",
-    label: "Deep inspection",
-    short: "Inspect",
-    shares: "relevant excerpts from older public messages and project records",
-    hint: "Ask what a project delivered or missed. KuruCho searches public chat, requirements, checklists and recorded checks. Each workspace still checks its own work. Turning this off also turns off file access.",
-  },
-  {
-    key: "delivered_files",
-    label: "Read delivered files",
-    short: "Files",
-    shares: "excerpts from delivered text files",
-    hint: "During deep inspection, KuruCho can read up to two text files attached to a chat you name or follow up on. It reads current contents. It cannot browse folders, run tests or change files.",
-  },
-] as const;
-
-function ProjectAccess({ options, patch, compact, disabled, modelAvailable }: {
-  options: Options;
-  patch: (change: Partial<Options>) => void;
-  compact?: boolean;
-  disabled?: boolean;
-  modelAvailable: boolean;
-}) {
-  return (
-    <section className={compact ? "kc-quick-access" : "kc-access"} aria-label="Project access">
-      {permissions.map(({ key, label, short, hint, shares }, i) => {
-        const previous = permissions[i - 1];
-        const reason = !modelAvailable ? "Select a chat model first." :
-          previous && !options[previous.key] ? "Enable “" + previous.label + "” first." :
-          disabled ? "Wait for the current request to finish." : "";
-        return (
-          <div className="kc-option" key={key}>
-            <label className="kc-check" title={reason || label}>
-              <input type="checkbox" checked={options[key]} disabled={!!reason}
-                aria-label={label}
-                onChange={e => {
-                  const checked = e.target.checked;
-                  patch(key === "project_updates"
-                    ? { project_updates: checked, project_history: false, delivered_files: false }
-                    : key === "project_history"
-                      ? { project_history: checked, delivered_files: false }
-                      : { delivered_files: checked });
-                }}
-              />
-              <span>{label}</span>
-              {compact && <span className="kc-short">{short}</span>}
-            </label>
-            <Help label={label}>
-              {reason && <strong>{reason} </strong>}
-              {compact && <><strong>{label}. </strong>The selected model receives {shares}. </>}{hint}
-            </Help>
-            {!compact && <span className="small muted">
-              The selected model receives {shares}.
-              {i === 0 && " This can include other users’ projects. Hosted models receive the excerpts too. Changing the model turns off all three permissions."}
-              {i === 2 && " Files can contain private information."}
-            </span>}
-          </div>
-        );
-      })}
-    </section>
-  );
-}
 
 function Preferences({ data, speech }: { data: Desk; speech?: boolean }) {
   const [busy, setBusy] = useState(false);
@@ -1465,7 +1184,7 @@ function Preferences({ data, speech }: { data: Desk; speech?: boolean }) {
       <h2>KuruCho</h2>
       {speech && !data.settings.stt && !saved && (
         <p className="kc-prompt" role="status">
-          Select a speech input and save it before you start talking.
+          Use browser speech or select a speech engine.
         </p>
       )}
       <div className="kc-option">
@@ -1498,13 +1217,24 @@ function Preferences({ data, speech }: { data: Desk; speech?: boolean }) {
         </span>
       </div>
       {p.engine && (
-        <ProjectAccess options={p} patch={patch}
-          modelAvailable={data.engines.some(e => e.kind === "chat" && e.id === p.engine)} />
+        <div className="kc-option">
+          <label className="kc-check">
+            <input type="checkbox" checked={!p.private_projects} onChange={e => patch({
+              private_projects: !e.target.checked,
+              project_updates: false, project_history: false, delivered_files: false,
+            })} />
+            Share project evidence when I ask for a review
+          </label>
+          <Help label="project evidence">
+            The selected model can receive project messages, activity and current file excerpts.
+            This can include other users’ projects. Reviews cannot change files or run commands.
+          </Help>
+        </div>
       )}
       <label>
         Speech input
         <select value={p.stt} onChange={(e) => patch({ stt: e.target.value })}>
-          <option value="">Off</option>
+          <option value="">Use the browser when available</option>
           <option disabled={!recognition} value="@browser">
             Browser speech recognition{!recognition ? " · unavailable" : ""}
           </option>
@@ -1518,22 +1248,22 @@ function Preferences({ data, speech }: { data: Desk; speech?: boolean }) {
           {engines("stt")}
         </select>
         <span className="small muted">
-          {p.stt === "@browser"
+          {p.stt === "@browser" || (!p.stt && !!recognition)
             ? "Your browser may send audio to its speech service."
             : p.stt
               ? "KodoKuru sends recordings to this engine for transcription and keeps no audio."
               : "For a local speech server, add an stt engine under Settings → Engines → Advanced."}
-          {p.stt &&
-            " Tap the mic or use Alt + Shift + K. Spoken questions go directly to chat. Review tasks before sending."}
+          {" Tap the microphone or press Alt + Shift + K. Spoken messages go directly to chat."}
         </span>
       </label>
-      <label className="kc-check">
-        <input
-          type="checkbox"
-          checked={p.speak}
-          onChange={(e) => patch({ speak: e.target.checked })}
-        />
-        Read replies aloud with a local device voice
+      <label>
+        Read replies aloud with a local voice
+        <select value={p.speak ? "all" : p.mute_voice ? "none" : "voice"}
+          onChange={e => patch({ speak: e.target.value === "all", mute_voice: e.target.value === "none" })}>
+          <option value="voice">After a spoken message</option>
+          <option value="all">After every message</option>
+          <option value="none">Never</option>
+        </select>
       </label>
       <label>
         Instructions for the chat model
@@ -1577,7 +1307,7 @@ function Preferences({ data, speech }: { data: Desk; speech?: boolean }) {
       <div>
         <strong>Project links</strong>
         <p className="small muted">
-          Set a default dependency for a task. Links give no access to files.
+          Tell KuruCho how your projects depend on each other. Links give no access to files.
         </p>
         {p.links.map((l, i) => {
           const update = (project: string, needs: string) =>

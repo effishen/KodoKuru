@@ -1,5 +1,5 @@
-//! Only an admin's direct instruction can produce a watch proposal.
-//! A separate confirmation enables it for one workspace on this server.
+//! Approval watches are scoped to one administrator and workspace.
+//! A direct instruction or a confirmed legacy proposal can start one.
 use super::*;
 
 #[derive(Serialize, Deserialize)]
@@ -45,133 +45,75 @@ impl Watch {
     }
 }
 
-pub(super) fn propose(
+pub(super) fn begin(
     d: &mut Desk,
     crew: &Crew,
-    list: &[Signal],
-    question: &str,
-) -> Option<String> {
-    d.proposal = None;
-    let words = question
-        .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let words = format!(" {words} ");
-    let asks = [
-        " approve everything ",
-        " approve all ",
-        " approve any ",
-        " approve every ",
-        " approve anything ",
-        " approve pending requests ",
-        " approve outstanding requests ",
-        " auto approve ",
-    ]
-    .iter()
-    .any(|phrase| words.contains(phrase));
-    if !asks {
-        return None;
-    }
-    // Preserve the guard against arbitrary qualifications such as "only reads".
-    let mut restricted = words.clone();
-    let mut until_completion = false;
-    for phrase in [
-        "until completion",
-        "until complete",
-        "until completino",
-        "until done",
-        "until finished",
-        "until it finishes",
-        "until it completes",
-        "until it s done",
-        "until it s complete",
-        "until it s finished",
-        "until it is done",
-        "until it is completed",
-        "until the task ends",
-        "until the task finishes",
-        "until this task finishes",
-        "until the current task finishes",
-        "until the task is complete",
-        "until the task is done",
-        "until this task is done",
-        "till completion",
-        "this task only",
-        "current task only",
-        "only this task",
-        "only the current task",
-        "for this task",
-        "for the current task",
-        "this run only",
-        "this job only",
-    ] {
-        let term = format!(" {phrase} ");
-        if restricted.contains(&term) {
-            until_completion = true;
-            let suffix = format!(" {phrase} only ");
-            if restricted.ends_with(&suffix) {
-                restricted.truncate(restricted.len() - suffix.len() + 1);
-            }
-            restricted = restricted.replace(&term, " ");
-        }
-    }
-    if [
-        " don t ",
-        " do not ",
-        " never ",
-        " stop ",
-        " cancel ",
-        " except ",
-        " only ",
-        " until ",
-        " till ",
-        " without ",
-        " not ",
-    ]
-    .iter()
-    .any(|phrase| restricted.contains(phrase))
-    {
-        return Some("I did not start a watch. Use Stop watch to end an active watch. A watch covers all approval requests in one workspace.".into());
-    }
-    let Ok(ids) = named_chats(list, question) else {
-        return Some("Please specify one workspace by its chat ID. No watch started.".into());
-    };
-    let [target] = ids.as_slice() else {
-        return Some("Name one workspace. For example, “Approve everything in Processing workspace”. No watch started.".into());
-    };
-    let w = crew.iter().find(|w| w.id() == target)?;
-    if w.is_standing() || !w.armed_here() || w.is_eval() {
-        return Some("Select a workspace for the approval watch.".into());
-    }
-    if d.watches
-        .iter()
-        .any(|a| a.target == *target && a.current(crew).is_some())
-    {
-        return Some(
-            "That workspace already has an approval watch. Use Stop watch to end it.".into(),
-        );
-    }
+    w: &Arc<Workspace>,
+    minutes: Option<i64>,
+    proposal: bool,
+) -> Result<String> {
+    ensure!(
+        w.armed_here() && !w.is_standing() && !w.is_eval(),
+        "Choose an active workspace for approvals."
+    );
+    ensure!(
+        !d.watches
+            .iter()
+            .any(|a| a.target == w.id() && a.current(crew).is_some()),
+        "This workspace already has an approval watch."
+    );
     let task = w.current_task();
-    if until_completion && task.is_none() {
-        return Some(
-            "There is no active task in that workspace. Ask again while a task is running.".into(),
-        );
-    }
-    d.proposal = Some(Watch {
+    let until_completion = minutes.is_none();
+    ensure!(
+        !until_completion || task.is_some(),
+        "There is no active task in that workspace."
+    );
+    let rule = Watch {
         id: hex::encode(rand::random::<[u8; 16]>()),
-        target: target.clone(),
+        target: w.id().to_string(),
         name: w.name(),
         owner: w.owner(),
         created: w.created_at(),
         instance: *INSTANCE,
-        until: Some(now() + 600),
-        task,
+        until: if proposal {
+            Some(now() + 600)
+        } else {
+            minutes.map(|m| now() + 60 * m)
+        },
+        task: if proposal || until_completion {
+            task
+        } else {
+            None
+        },
         until_completion,
         approved: 0,
-    });
-    Some("Review the approval watch below. It starts only after you confirm.".into())
+    };
+    if proposal {
+        d.proposal = Some(rule);
+        return Ok("I prepared a watch. No watch has started.".into());
+    }
+    let duration = minutes
+        .map(|m| format!("for {m} minutes, including later tasks"))
+        .unwrap_or_else(|| "until the current task ends".into());
+    let answer = format!(
+        "I will approve all requests in {} {duration}. Say “stop the watch” to end it early.",
+        rule.name
+    );
+    alert(d, w.id(), answer.clone());
+    d.watches.push(rule);
+    Ok(answer)
+}
+
+pub(super) fn stop_for(d: &mut Desk, target: &str) -> Result<String> {
+    let i = d
+        .watches
+        .iter()
+        .position(|r| r.target == target)
+        .context("No watch is active there.")?;
+    let rule = d.watches.remove(i);
+    let answer = format!("I stopped the approval watch for {}.", rule.name);
+    alert(d, target, answer.clone());
+    Ok(answer)
 }
 
 #[derive(Deserialize)]

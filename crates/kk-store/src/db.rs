@@ -361,6 +361,49 @@ impl Store {
         Ok(())
     }
 
+    /// Return the next public records for a read-only project review.
+    /// Keep the cursor stable while the workspace appends new events.
+    pub fn review_page(&self, through: i64) -> Result<Vec<Event>> {
+        let hidden = self.rewound_ranges()?;
+        let mut through = through;
+        let mut page = Vec::new();
+        let mut size = 0;
+        while through > 0 && page.is_empty() {
+            let conn = self.conn();
+            let mut st = conn.prepare_cached(
+                "SELECT seq, ts, agent_id, visibility,
+                      CASE type WHEN 'assistant' THEN json_remove(data,'$.reasoning') ELSE data END
+                 FROM events WHERE seq <= ?1 AND visibility='public' AND (
+                    type IN ('verification','attachment','checklist','ledger_entry','tool_result',
+                             'approval_requested','approval_resolved','plan_approved','checkpoint',
+                             'notice','skill_loaded','skill_saved','env_state','run_state','task_upsert')
+                    OR (type='message' AND json_extract(data,'$.from.kind') IN ('user','workspace')
+                        AND coalesce(json_extract(data,'$.kind.kind'),'chat')='chat')
+                    OR (type='assistant' AND json_extract(data,'$.cut_off') IS NULL))
+                 ORDER BY seq DESC LIMIT 32",
+            )?;
+            let mut rows = st.query([through])?;
+            let mut any = false;
+            while let Some(row) = rows.next()? {
+                any = true;
+                let raw = row_to_event(row)?;
+                through = raw.0 - 1;
+                if hidden.iter().any(|(a, b)| *a < raw.0 && raw.0 < *b) {
+                    continue;
+                }
+                size += raw.4.len();
+                page.push(decode(raw)?);
+                if size >= 128 * 1024 {
+                    break;
+                }
+            }
+            if !any {
+                break;
+            }
+        }
+        Ok(page)
+    }
+
     pub fn last_seq(&self) -> Result<i64> {
         Ok(self
             .conn()
@@ -497,7 +540,10 @@ impl Store {
                 EventKind::Rewind { .. }
                 | EventKind::Assistant { .. }
                 | EventKind::RunState {
-                    state: RunState::Idle | RunState::Stopped | RunState::Paused { .. }
+                    state:
+                        RunState::Idle
+                        | RunState::Stopped
+                        | RunState::Paused { .. }
                         | RunState::Error { .. },
                 } => break,
                 _ => {}

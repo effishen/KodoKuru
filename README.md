@@ -24,7 +24,7 @@ Each **workspace** is an isolated folder that you can move to a different machin
 - **It has a file explorer.** Each workspace has a file explorer. You can upload files and folders (also with drag and drop), download them (folders as .zip), and edit, rename, move and delete them. To give files to the agent, drop or paste them into the chat box.
 - **It has users and roles.** Admins see and manage all things, which include the workspaces and chats of all users. Members see only their own workspaces. They can use only the engines that an admin shares with them. Their workspaces run commands only in their own VMs. The password of an admin unlocks KodoKuru and decrypts your secrets, as in Proton. A recovery key is also available. The password of a member cannot decrypt anything.
 - **It uses post-quantum cryptography where possible.** The web UI and all outbound HTTPS use TLS 1.3 with the hybrid ML-KEM key exchange (X25519MLKEM768). The vault uses 256-bit symmetric keys. A release update must have an Ed25519 signature and an ML-DSA-65 signature. Settings → Security shows what your connection uses. KodoKuru does not encrypt the workspace data. Put the home folder on an encrypted disk (see [the assessment](docs/DESIGN.md#at-rest-protection-assessment)).
-- **KuruCho** is the Crew Chief. Check workspace and agent status in one place. Ask a question by voice or text and review a task before you send it.
+- **KuruCho** is the Crew Chief. Check workspace and agent status in one place. Speak or type to review a project, approve requests or assign work.
 - **Agents** keep their own instructions, model, schedule and conversation. Use System Monitoring to check this machine or remote Linux machines. You can leave monitoring off.
 - **You can move it.** Copy the [data home](#where-kodokuru-keeps-data) to take the workspaces, agents, monitoring history and VM disks with you.
 
@@ -465,48 +465,69 @@ Select **New case** or **Edit**. The editor uses TOML. A saved edit to a built-i
 
 ## KuruCho
 
-As an admin, select **KuruCho** above Workspaces to open the main chat. On a phone, open the sidebar first. Use **Side panel** to see **Crew**, **Tasks** and **Alerts**. In **Crew**, select a name to open its chat or **+** to prepare a task.
+Open **KuruCho** above Workspaces as an administrator. Type a message or use the microphone.
+Both methods use the same conversation. In **Auto**, KuruCho acts on a clear instruction.
+If it needs a workspace name, answer in chat. **Plan first** keeps new requests in discussion.
 
-- Select **Get a briefing** to read the current status without calling a model or waking any agent. **Verified** means the latest request passed the configured check and has no open checklist items. **Replied** means the agent answered without a pass. A stopped or idle agent gives no proof that the project is complete.
-- With **Local commands**, ask for the status of a named project or type “Tell Shop to review the checkout page”. Try “When Backend is complete, ask Shop to test checkout”.
-- For conversation, open the model menu below the message box. Select ChatGPT via Codex, Claude Code, or a local or hosted chat API. Add the engine in **Settings → Engines** first. KuruCho receives your question, recent KuruCho chat, instructions, notes, project links, crew names, status and task delivery states. The model coordinates the crew. Project work and completion checks stay in each workspace or agent. **Self-check passed** means the worker checked its own reply. **Reviewer passed** means a separate reviewer checked it.
-- Use the next menu to select the thinking level on supported models. **Auto** can prepare task drafts for review. **Plan first** lets KuruCho investigate and propose a plan. Switch to **Auto** and ask for a draft when you agree. In both modes you control delivery. Use **+** to prepare a task yourself.
-- New model replies show the same token, timing and speed information as workspace replies when the engine supplies enough data. If a lookup or retry needed more calls, expand **Earlier model calls** for their numbers. Local commands and briefings run without a model.
-- If the chosen model has no free slot, KuruCho queues your question. The model timeout starts when a slot becomes available. You do not need to send the question again.
-- You can leave KuruCho while it waits for a reply. Open another workspace, switch browser tabs or reload the page. When you return, the question and elapsed time stay visible until the reply arrives. You can type the next question while you wait. Send becomes available when the first request ends. If the server restarts, KuruCho marks the question as interrupted and waits for you to send it again.
-- Under the message box, select **Read project updates**. On small screens the three checkboxes read **Updates**, **Inspect** and **Files**. Select **ⓘ** beside a checkbox to see what it shares. Ask “What did Shop finish?” A quick status check uses up to four recent public message excerpts and six checklist items per chat. “What should it do next?” refreshes that chat. Each question can cover up to six chats, including other users’ projects.
-- For a closer review, also select **Deep inspection**. Ask “Check Shop against the original checkout requirements. What failed or is still missing?” KuruCho searches the public history of the main chat, checklists, requirements, decisions, issues, test plans and recorded checks. It sends selected excerpts to the model. A test plan alone does not confirm a test passed. Open **ⓘ** below the answer and choose **Read a source** to see a cited record locally. To follow up, include the chat name and source number.
-- To include file contents, select **Read delivered files**. On Linux, a deep inspection can send excerpts from up to two supported text files per named chat or direct follow-up. Each file must be attached in the public chat and at most 1 MiB. The model sees current contents, which can change after delivery. Folders, links and binary files are excluded. KuruCho cannot browse files, run tests, use a terminal or issue a verification pass.
-- Changes under the message box save immediately after confirmation. Wait for the current reply before you change the controls. The same permissions are in **Settings → KuruCho** under **Agent tools**. Use **Save settings** there. All three permissions start off. Changing the model turns them off. Hosted models receive the excerpts too. Keep file access off if a delivery might contain private information. Saving a change to KuruCho settings during a request interrupts that reply and keeps your question in the chat.
-- Under **Review task**, check the target, condition and exact instruction. Select **Confirm and send** or **Confirm and queue**. The message uses your normal permissions. Approvals stay in the target chat. **Sent** confirms delivery only.
-- For a dependency, select **After verification passes** and choose the source request. Use **After a reply** only if an unverified answer is enough. A new request or a change of owner blocks an old handoff. Cancel waiting work in **Tasks**. Use **Project links** in **Settings → KuruCho** to set a default dependency. A link gives no file access.
-- **Alerts** shows approvals, errors, replies and runs with no recent activity. By default, KuruCho alerts you if a running workspace or agent records no new activity for 30 minutes. Each new event resets that workspace’s timer. Idle workspaces and pending approvals are excluded. A long model call can trigger an alert even while work continues. To change the interval, go to **Settings → KuruCho** and select **Save settings** after you make your changes.
+- “Who needs me?” checks the crew. **Get a briefing** works without a model.
+- “Tell Shop to review the checkout page” sends a task to Shop.
+- “When Backend is complete, ask Shop to test checkout” waits for verification of the current Backend request.
+- “Do this for me” can send a proposed task or ask the agent to address findings from a project review.
 
-The server checks the queue and alerts every 10 seconds while running and unlocked. You can close the browser. After a server restart, sign in to unlock KodoKuru.
+The target agent does the work. Each workspace keeps its own permissions and verification.
+**Sent** means the task reached the agent. **Verified** means the latest request passed its check and has no open checklist items.
+A self-check is the worker’s assessment. A reviewer checks the work separately.
+Open the side panel for **Crew**, **Tasks** and **Alerts**. Cancel a waiting task in **Tasks**.
+The server checks waiting tasks and alerts every 10 seconds while it runs unlocked.
+A new request or a change of owner blocks an old handoff.
 
-### Approve requests in one workspace
+### Review a project
 
-As an admin, tell KuruCho “In Processing workspace, approve everything.” Use the exact workspace name.
-Check the name and ID on the proposal. Choose a duration.
+Select a chat model under the message box. **Local commands** supports status, simple assignments and approvals.
+Add models in **Settings → Engines**. If the model is busy, KuruCho waits for a slot.
+You can leave the chat and return. The question stays visible until the reply arrives.
 
-- **Until this task finishes** is the default during an active task. The watch ends on completion, cancellation, pause or failure.
-  It includes helpers and follow-up instructions during the same task. A later task needs a new watch.
-  You can also say “Approve everything in Processing until completion only.” If the task already ended, ask again during the next task.
-- **15 minutes**, **1 hour** and **4 hours** also cover later tasks in this workspace.
+Try “Check everything Processing did. Compare the files and test results with the original request.”
+KuruCho can search public history, read commands, results and approvals, list folders and read current project text.
+It can also read saved command logs under `/outputs`.
+A file does not need an attachment. Reviews cannot change files, run commands or issue a verification pass.
+KuruCho skips private reasoning, protected files, links and binary contents.
 
-Select **Confirm and start watch**. The proposal expires after 10 minutes.
+Open **ⓘ** next to **Sources** to check the selected records, file ranges and unavailable items.
+A history search selects excerpts. A folder listing shows names. Neither proves that KuruCho read every file.
+Large reviews use pages. Ask KuruCho to continue or name a path or record number.
+The server allows 16 rounds of reads per answer. It keeps the most recent pages in the model context.
 
-**The watch approves all current and new requests in its scope.** This includes paid calls, remote commands and VM deletion.
-It continues when you close the tab.
-Check **Alerts** and the workspace history for decisions. Select **Stop watch** to prevent further approvals.
-This does not undo earlier decisions. Expiry, a server restart or a change of workspace identity ends the watch.
-Task delivery and verification keep their usual checks.
+The selected model receives your questions, recent conversation, preferences, notes, crew names and status.
+Project questions can send excerpts to this model, including hosted services and material from other users’ workspaces.
+To stop sharing, clear **Share project evidence when I ask for a review** in **Settings → KuruCho**.
+Save the settings. A model change prevents replay of earlier review answers to a different destination.
+
+### Delegate approvals
+
+- “Approve that for me” resolves one pending request. If several workspaces need attention, name one in your next message.
+- “Approve all pending requests in Processing” covers the current requests once.
+- “Approve everything in Processing until completion” starts a watch for the current task, including helpers.
+  A plain “Approve everything in Processing” also follows the current task when one is active.
+  The watch ends on completion, cancellation, pause or failure.
+- “Approve everything in Processing for 15 minutes” covers later tasks during that period.
+  You can also specify one hour or four hours.
+
+**A watch can approve paid calls, remote commands and VM deletion.** It continues when you close the tab.
+Say “Stop the watch” or select **Stop watch** to prevent further approvals. Earlier decisions stay in effect.
+A restart, loss of admin access or a change of workspace identity ends the watch.
+Check **Alerts** and the target history for each decision.
 
 ### Talk to KuruCho
 
-Open **Settings → KuruCho**, choose **Speech input** and select **Save settings**. For a local speech server, add an engine with `kind = "stt"` in **Settings → Engines → Advanced**. Use a server that accepts WAV files at `/audio/transcriptions` under its API base URL. Browser speech recognition, where available, can send audio to your browser provider. Choose a local device voice for spoken replies if one is installed.
+On HTTPS, tap the microphone or press **Alt + Shift + K**. Allow microphone access when the browser asks.
+Browser speech recognition can send audio to your browser provider. KuruCho sends the transcript directly to chat.
+A spoken reply uses a local device voice when available. The microphone stays off between messages.
+Use **Settings → KuruCho** to change speech input or turn spoken replies off.
 
-On HTTPS, select the microphone or press **Alt + Shift + K**. Tap again to finish a recording. The speech server option records up to one minute. KuruCho sends the transcript to its chat. Review any task before you confirm it. The microphone stays off between requests.
+For a speech server, add an engine with `kind = "stt"` in **Settings → Engines → Advanced**.
+Use a server that accepts WAV files at `/audio/transcriptions` under its API base URL.
+Select it for speech input. Tap the microphone again to finish a recording. The server option records up to one minute.
 
 KodoKuru creates `kurucho.db` in your data home on first use. It keeps separate settings, notes, links, alerts, task records and the last 100 exchanges for each admin. Keep the file private like workspace history. KodoKuru does not store audio. **Clear chat history** keeps tasks and settings.
 

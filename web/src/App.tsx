@@ -487,7 +487,8 @@ function useUiPrefs() {
         } catch {
           /* Browser storage may be disabled. */
         }
-        saveUi(initial);
+        // Preserve a chat or microphone selection made while preferences load.
+        saveUi(current => ({ ...initial, ...current }));
       })
       .catch(() => {
         if (active)

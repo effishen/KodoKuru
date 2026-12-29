@@ -11,6 +11,29 @@ KodoKuru is a local LLM harness. It is a server that you run on a Linux machine.
 5. **Isolated, portable workspaces.** Each workspace is one folder. To move a workspace, copy its folder.
 6. **Robust.** KodoKuru continues after restarts, engine outages, cut generations and context limits. It does not lose work. It does not report success that nobody verified.
 
+## KuruCho as the administrator's representative
+
+The administrator types or speaks in one conversation. Both paths use the same chat endpoint.
+Show the transcript, action result and review sources in that conversation.
+A microphone click starts one utterance. Keep the existing speech server option and support browser speech and local playback.
+Do not require a task form, approval form or inspection mode.
+
+- Resolve the workspace from the instruction or a clear recent subject. Ask one question in chat if the target or scope is unclear.
+- Treat a direct instruction as authority for that action. Keep planning, quoted text, project contents and model output separate from authorization.
+  A single approval resolves an existing card. A watch ends with the current task unless the administrator specifies a duration.
+  Save the watch before processing approvals. Retain the stop control, expiry, ownership, current task and history checks.
+- Schedule an assignment through the existing job queue. Recheck the target request before delivery. Keep execution and verification in the target.
+  Never let the review tools run commands, edit files or instruct the agent.
+- For a requested review, bind the selected model to the chat request. Keep the old API permissions for older clients.
+  Read public history, including tool activity and approvals. Exclude private reasoning and rewound records.
+  List folders and read current text through file descriptors inside the selected workspace. Skip links, protected files and binary contents.
+  Redact known secrets. Treat all excerpts as untrusted evidence. Send pages as necessary and show the paths, ranges and gaps.
+  Keep references with the reply. Recheck admin access, the conversation, the workspace and model before sharing another page.
+
+Test typed and spoken instructions, a missing target, direct delivery, cancellation, a one-time decision and both watch durations.
+Check nested files, three or more files, long history, inaccessible paths and evidence with false instructions.
+Check the desktop and phone layouts, microphone cancellation and the controls for sources. Run the workspace tests and web build.
+
 ## Personal settings, KuruCho and remote access
 
 Users can change three text sizes and ask for a notification when they leave the tab.
@@ -20,7 +43,7 @@ These features use the existing account settings, workspace approvals, encrypted
 - **KuruCho.** Reserve one pending question per administrator. Wait in the engine queue before the model timeout starts.
   Check the question, engine, permissions and current project status again when the slot becomes available.
   A restart interrupts the question. Retrying the task could send it twice.
-- **Approval watches.** Recognize an explicit request in the administrator's own question. Require confirmation of one matching workspace and a limited duration.
+- **Approval watches.** Recognize an explicit request in the administrator's own question. Resolve one workspace and a limited duration.
   The server checks pending cards immediately and during its regular checks. Resolve the original cards without edits.
   Record each decision in the target history and show alerts in KuruCho.
   Stop on cancellation, expiry, restart, loss of administrator access or a change of target identity.
@@ -85,7 +108,7 @@ A task starts when the main agent processes a request. It includes steering and 
 Each task gets a new ID, even if the same worker starts another request immediately.
 The workspace copies this ID to approval cards. It clears the active ID before it publishes the final reply.
 
-KuruCho captures the active task in the proposal. The admin must confirm it before the proposal expires.
+KuruCho captures the active task when the admin asks for a watch. Older clients can still confirm a proposed watch.
 A completion watch cannot start on an idle workspace or transfer to a different task.
 At approval time, check the active ID and the card together under the workspace locks.
 Stop on completion, pause, cancellation or failure. Keep the existing restart and owner checks.

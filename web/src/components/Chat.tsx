@@ -2040,13 +2040,13 @@ export function ChatMenus({
         : [
             {
               label: "Auto",
-              hint: crew ? "Check progress and draft tasks. You confirm each task before it goes out." : "The agent does the work of each request on its own",
+              hint: crew ? "Review projects and act on your instructions, including approvals and assignments." : "The agent does the work of each request on its own",
               checked: !plan,
               onClick: () => save({ approval_mode: "autonomous" }),
             },
             {
               label: "Plan first",
-              hint: crew ? "Investigate and suggest a plan. Switch to Auto to prepare drafts." : "It only investigates, then waits until you approve its plan",
+              hint: crew ? "Investigate and discuss a plan. Leave tasks and approvals unchanged." : "It only investigates, then waits until you approve its plan",
               checked: plan,
               onClick: () => save({ approval_mode: "plan_first" }),
             },
