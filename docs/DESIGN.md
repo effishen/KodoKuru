@@ -814,6 +814,11 @@ The base image stays in the cache for the first real VM. KodoKuru stores the res
   `start`, `status` and `restart` read the file. Thus the command line can tell what a restart would stop, without a login. If the vault is locked, the report shows agents that are marked as running as waiting for login, because nothing runs until the login. KodoKuru finds a **newer build** through `/proc/<pid>/exe`: the replaced program shows as deleted, or the file is newer than the process.
 - `kodokuru restart` shows the work that it stops. It stops cleanly (SIGTERM: runs pause and VMs shut down, with SIGKILL after 4 minutes). Then it starts again with the same bind address, port and TLS setting (kept in `run/info.json`).
 - `kodokuru start` does the update check and then the prerequisite check (interactive questions need a terminal). Then it starts itself again as a detached process (`setsid`) and waits until the port answers. `--foreground` is for development and systemd.
+- **Updates from Settings.** Use the current admin session for **Build update**. The request contains the action and the update ticket.
+  Keep the HTTPS, session, role, unlocked vault and request header checks. Reject missing tickets and old password fields.
+  Check the selected revision before building. Review active work and confirm the restart separately.
+  After a restart, an admin signs in to unlock the vault.
+  Test a build with the current ticket. Check that a member, an expired session and a stale ticket cannot start it.
 - **Signed updates.** A release has a `release-manifest.json` that gives the version, size and SHA-256 of each archive. It also has a `release-manifest.sig.json` with an **Ed25519 signature and an ML-DSA-65 signature** (FIPS 204, through aws-lc-rs). KodoKuru installs an update only if these conditions are true:
   - **the two** signatures are valid for a key in the running binary (`assets/release-keys.json`), or for a key that an earlier signed manifest added;
   - the version is newer than the running version and newer than the newest version that KodoKuru ever accepted (rollback protection, kept in `home/update-state.json`);

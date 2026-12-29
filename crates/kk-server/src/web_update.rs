@@ -32,7 +32,7 @@ pub fn routes() -> Router<AppState> {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
     Check {},
-    Build { ticket: String, password: String },
+    Build { ticket: String },
     Apply { ticket: String, activity: String },
     Discard { ticket: String },
 }
@@ -157,22 +157,7 @@ async fn action(State(st): State<AppState>, Admin(admin): Admin, Json(request): 
     permitted(&st).await?;
     let (op, ticket) = match request {
         Action::Check {} => ("check", String::new()),
-        Action::Build { ticket, password } => {
-            tokio::time::sleep(st.sessions.backoff()).await;
-            let ok = st
-                .rt
-                .with_users(|v| v.login(&admin.user.name, &password))
-                .await?
-                .is_some_and(|u| u.id == admin.user.id && u.is_admin());
-            st.sessions.record(ok);
-            if !ok {
-                return Err(err(
-                    StatusCode::FORBIDDEN,
-                    "Check your KodoKuru admin password.",
-                ));
-            }
-            ("build", ticket)
-        }
+        Action::Build { ticket } => ("build", ticket),
         Action::Apply {
             ticket,
             activity: reviewed,

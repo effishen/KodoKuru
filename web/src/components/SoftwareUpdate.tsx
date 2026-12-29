@@ -130,7 +130,7 @@ export function useSoftwareUpdate(app: AppState, connected: boolean) {
     };
   }, [enabled, connected, request, revision]);
 
-  async function send(action: "check" | "build" | "apply" | "discard", password?: string) {
+  async function send(action: "check" | "build" | "apply" | "discard") {
     if (posting.current) return;
     if (action === "apply" && !await confirmDialog({
       title: "Restart KodoKuru?",
@@ -158,7 +158,6 @@ export function useSoftwareUpdate(app: AppState, connected: boolean) {
     const body = {
       action,
       ticket: action === "check" ? undefined : status?.ticket,
-      password: action === "build" ? password : undefined,
       activity: action === "apply" ? status?.activity : undefined,
     };
     try {
@@ -191,7 +190,6 @@ export function useSoftwareUpdate(app: AppState, connected: boolean) {
 export type Updater = ReturnType<typeof useSoftwareUpdate>;
 
 export function SoftwareUpdate({ app, updater }: { app: AppState; updater: Updater }) {
-  const [password, setPassword] = useState("");
   const { status, request, error, send, refresh, clearError } = updater;
   const phase = status?.phase;
   const pending = phase === "building" || phase === "restarting";
@@ -244,20 +242,17 @@ export function SoftwareUpdate({ app, updater }: { app: AppState; updater: Updat
         {phase === "building" && <p className="small muted">
           You can leave this page. A green dot on Settings will tell you when the update is ready.
         </p>}
-        {phase === "available" && <form onSubmit={e => { e.preventDefault(); void send("build", password); setPassword(""); }}>
+        {phase === "available" && <>
           <p>Build this update while you work. You choose when to restart.</p>
-          <label htmlFor="software-password">KodoKuru admin password</label>
-          <div className="update-actions update-build">
-            <input id="software-password" type="password" autoComplete="current-password" required
-              disabled={!!request} value={password} onChange={e => {setPassword(e.target.value); clearError("");}} />
-            <button className="btn primary" disabled={!!request || !password}>Build update</button>
+          <div className="update-actions">
+            <button className="btn primary" disabled={!!request || !status?.ticket}
+              onClick={() => send("build")}>Build update</button>
             <Help label="Build update">
               This updates the source and builds a separate copy while KodoKuru stays online.
               A green dot on Settings tells you when you can restart.
             </Help>
           </div>
-          {error && <div role="alert" className="error">{error}</div>}
-        </form>}
+        </>}
         {prepared && <>
           {!!status?.active?.length && <div className="update-alert">
             <strong>A restart will interrupt this work</strong>
@@ -283,7 +278,7 @@ export function SoftwareUpdate({ app, updater }: { app: AppState; updater: Updat
         )}
         {status?.checked && !pending && <div className="small muted">Last checked {new Date(status.checked * 1000).toLocaleString()}</div>}
       </>}
-      {error && phase !== "available" && <p role="alert" className="error">{error}</p>}
+      {error && <p role="alert" className="error">{error}</p>}
     </section>
   );
 }

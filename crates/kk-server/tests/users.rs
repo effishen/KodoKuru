@@ -85,6 +85,31 @@ async fn admins_see_everything_members_only_their_own() {
     assert_eq!(ids, vec!["local"]);
     assert!(e["engines"]["engines"][0].get("base_url").is_none());
 
+    // A build uses the admin session and the selected ticket. The test server uses HTTP.
+    let path = "/software-update";
+    let ticket = "a".repeat(32);
+    let build = json!({"action":"build", "ticket":ticket});
+    assert_eq!(
+        api.post(None, path, build.clone()).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        api.post(Some(&bob), path, build.clone()).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (s, v, _) = api.post(Some(&root), path, build).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("HTTPS"));
+    for invalid in [
+        json!({"action":"build"}),
+        json!({"action":"build", "ticket":ticket, "password":"unused"}),
+    ] {
+        assert_eq!(
+            api.post(Some(&root), path, invalid).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+
     // Workspaces.
     let (s, v, _) = api
         .post(

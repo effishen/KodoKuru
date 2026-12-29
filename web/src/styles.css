@@ -4739,12 +4739,7 @@ textarea.code-edit {
 }
 .update-card h3, .update-card p, .update-restart h2 { margin: 0; }
 .update-card h3 { font-size: calc(16 * var(--ui-unit)); font-weight: 600; letter-spacing: -.015em; }
-.update-card form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
-.update-card form p { margin-bottom: 8px; }
-.update-card label { font-size: calc(13 * var(--ui-unit)); font-weight: 500; }
-.update-actions { display: grid; justify-content: start; gap: 8px 4px; }
-.update-build { grid-template-columns: minmax(0, 340px) auto 28px; }
-.update-build input { min-width: 0; margin-right: 6px; }
+.update-actions { display: grid; grid-template-columns: auto 28px; justify-content: start; gap: 8px 4px; }
 .update-ready { grid-template-columns: auto 28px auto 28px; }
 .update-ready .btn.ghost { margin-left: 10px; }
 .update-actions .inline-help-text { grid-column: 1 / -1; order: 1; }
@@ -4795,6 +4790,5 @@ textarea.code-edit {
   .update-actions > .btn, .update-top > .btn { width: 100%; }
   .update-actions { grid-template-columns: 1fr 28px; }
   .update-ready .btn.ghost { margin-left: 0; }
-  .update-build input { grid-column: 1 / -1; margin-right: 0; }
   .update-title { gap: 9px; }
 }
