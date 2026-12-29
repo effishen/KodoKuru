@@ -1,0 +1,124 @@
+.vm-open, .screen-title, .screen-head, .screen-actions, .screen-owner, .screen-tools, .screen-tools form {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.vm-screen {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  container-type: inline-size;
+  min-height: 0;
+}
+.vm-screen.expanded {
+  position: fixed;
+  inset: 0;
+  z-index: 72;
+}
+.vm-screen.docked {
+  flex: 0 1 44%;
+  border-bottom: 1px solid var(--border-strong);
+}
+.screen-head {
+  padding: 12px 16px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--border);
+}
+.screen-title {
+  min-width: 0;
+}
+.screen-title > svg {
+  color: var(--accent);
+  flex: none;
+}
+.screen-title .muted {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.screen-owner {
+  margin-left: 8px;
+  font-size: calc(12 * var(--ui-unit));
+  font-weight: 500;
+}
+.screen-owner i {
+  background: var(--accent);
+  border-radius: 50%;
+  width: 8px;
+  height: 8px;
+}
+.screen-owner i.mine { background: var(--ok); }
+.screen-actions {
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+.screen-actions .btn,
+.screen-tools .btn { min-height: 32px; }
+.screen-help, .screen-notice {
+  padding: 7px 16px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.screen-notice {
+  color: var(--text);
+  background: var(--warn-soft);
+}
+.screen-notice .link { margin-left: 10px; }
+.screen-tools {
+  flex-wrap: wrap;
+  padding: 0 16px 9px;
+}
+.screen-tools form { flex: 1 1 190px; }
+.screen-tools input {
+  min-width: 0;
+  flex: 1 1 100px;
+  padding: 6px 10px;
+  font-size: calc(13 * var(--ui-unit));
+}
+.screen-stage {
+  display: grid;
+  place-items: center;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: #202222;
+  color: #f7f6f1;
+  container-type: size;
+}
+.screen-stage canvas {
+  width: min(100cqw, 160cqh);
+  height: auto;
+  touch-action: none;
+  user-select: none;
+}
+.screen-stage canvas:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: -3px;
+}
+.screen-status {
+  max-width: 34em;
+  display: flex;
+  gap: 10px;
+  padding: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+.vm-screen.docked .screen-tools,
+.vm-screen.docked .screen-help { display: none; }
+.vm-screen.docked .screen-head { padding: 8px 10px; }
+@container (max-width: 620px) {
+  .screen-head, .screen-help, .screen-notice { padding: 7px 10px; }
+  .screen-owner { margin-left: auto; }
+  .screen-actions { width: 100%; }
+  .screen-actions .btn { flex: auto; padding-inline: 6px; }
+  .screen-tools { padding: 0 10px 8px; }
+  .screen-tools form { flex-basis: 100%; }
+  .screen-tools input { font-size: max(16px, 1em); }
+}
+@media (max-height: 530px) {
+  .screen-head { padding-block: 4px; }
+  .vm-screen .screen-help { padding-block: 2px; }
+  .screen-tools { padding-bottom: 4px; }
+}

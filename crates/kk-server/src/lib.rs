@@ -11,6 +11,8 @@ mod remote;
 mod services;
 mod telemetry;
 #[cfg(target_os = "linux")]
+mod screen;
+#[cfg(target_os = "linux")]
 mod terminal;
 mod usage;
 pub mod web_update;
@@ -82,6 +84,7 @@ pub fn router(state: AppState) -> Router {
         .route("/users", get(list_users).post(add_user))
         .route("/users/{id}", put(update_user).delete(delete_user))
         .route("/workspaces/{id}/owner", put(set_owner))
+        .route("/workspaces/{id}/name", put(rename_workspace))
         .route("/engines", get(get_engines).put(put_engines))
         .route("/engines/check", post(check_engines))
         .route("/engines/entry", post(upsert_engine))
@@ -174,7 +177,9 @@ pub fn router(state: AppState) -> Router {
         .route("/workspaces/{id}/envs/{name}/{action}", post(env_action))
         .route("/ws", get(ws_handler));
     #[cfg(target_os = "linux")]
-    let api = api.route("/terminal", get(terminal::upgrade));
+    let api = api
+        .route("/terminal", get(terminal::upgrade))
+        .route("/screen", get(screen::upgrade));
     Router::new()
         .nest("/api", api)
         .fallback(static_handler)

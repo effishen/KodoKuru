@@ -108,6 +108,8 @@ impl Tool for RunCommand {
         let command = s(&a, "command")?;
         let name = pick_env(ctx, opt_s(&a, "environment"))?;
         // A rebuild or removal cannot take the disk while the command is in flight.
+        anyhow::ensure!(!ctx.ws.screen.manual(&name),
+            "The user controls this display. Wait for them to give control back or close it.");
         let _lease = ctx.ws.use_env(&name)?;
         let env = ctx.ws.env(&name).await?;
         match env.status().await {

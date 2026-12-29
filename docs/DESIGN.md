@@ -824,6 +824,46 @@ The base image stays in the cache for the first real VM. KodoKuru stores the res
   Until the first release key is set up, builds trust no keys, and they never update themselves from downloads. Source checkouts update with `git pull` in `kodokuru.sh`, which trusts the git remote (see Intentional limits). [RELEASING.md](RELEASING.md) gives the steps for the maintainer.
 - SIGTERM and SIGINT pause the runs without a mark as stopped. Thus the runs continue at the next start. Then KodoKuru stops the workspace VMs cleanly.
 
+### Workspace names and settings
+
+A workspace owner or administrator can rename a workspace from its menu or the settings header.
+`PUT /workspaces/{id}/name` checks the previous name before saving the trimmed name in the manifest.
+The ID, folder, reference aliases, grants and VM recipes stay the same. Notify other tabs through `WorkspacesChanged`.
+Standing agents keep their own editor. Reject blank names, control characters and names over 120 characters.
+
+Use the main area for Workspace settings. Keep the sidebar available.
+The header, tab strip and save row stay in place. Only the fields scroll.
+Keep the drafts for general settings and workspace access while the user changes tabs.
+Check the layout on wide and narrow screens. Test permissions, concurrent edits, reload, references and the return to chat.
+
+### Browser and Desktop
+
+An administrator opens one live display in a running workspace VM over HTTPS.
+The Browser starts Firefox with a temporary profile. The Desktop starts Openbox and a terminal in /workspace.
+The user starts in control. A session can stay open beside the chat.
+The user can give the display to the main agent, watch, take over, and return control.
+Keep the display in the selected VM. The host browser and its saved logins stay separate.
+
+1. Build in the Linux development VM with Rust and Node.js 22. Test the display helper with Xvfb in Ubuntu.
+   Use Pillow for JPEG frames, xdotool for input and Tesseract for visible desktop text.
+   Use Playwright for the browser and page inspection. Give the workspace a setup script for the guest packages.
+   Install them only at the user's request. Keep the VM network policy in force.
+2. Start a fixed helper through Lima with a private display. Exchange bounded requests and replies over standard input and output.
+   This avoids a public remote desktop port and keeps guest HTML out of the KodoKuru page.
+   Hold the VM lease for the session. Check its revision, login, owner, role and workspace status.
+   Close on disconnect, loss of access, idle timeout or VM exit. Do not record the viewer's input or frames in chat.
+3. Use a private WebSocket with the same origin checks as the terminal.
+   Deliver one frame at a time. Accept one controller at a time.
+   The main agent uses `workspace_screen` through the normal permission checks.
+   Invalidate earlier actions on each transfer. Only the user can give control to the agent.
+   The agent can ask the user to take over and wait for control to return.
+   Treat page text as untrusted data. Never ask the model to type a login secret.
+4. Test input and viewing on real guest applications. Verify stale actions, failed setup, cancellation,
+   agent restrictions, login expiry, disconnect and cross-workspace access. Check the release build and run the regression suite.
+
+A workspace VM can run other programs that observe its display. Use a trusted VM and a test account.
+After a handoff the agent can use signed-in pages. Tool calls and agent observations enter the normal workspace history.
+
 ## Web UI
 
 The UI uses React and TypeScript. Vite builds it, and KodoKuru embeds it in the binary (`rust-embed`). It is a thin client: it uses REST for actions and state, and one WebSocket that sends events, streamed changes, VM logs, engine health and lock changes. After it connects again, it gets the events that it did not receive with `events?after=seq`. The light theme and the dark theme follow the system setting.

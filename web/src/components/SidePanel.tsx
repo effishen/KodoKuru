@@ -1,4 +1,5 @@
 import { TerminalButton } from "./Terminal";
+import { DisplayIcon, type ScreenTarget } from "./Screen";
 import { useEffect, useRef, useState } from "react";
 import { api, live } from "../api";
 import type {
@@ -200,12 +201,14 @@ const VM_STATE: Record<string, string> = {
 
 export function Envs({
   ws,
+  openScreen,
   terminal,
   logs,
   events,
   refresh,
 }: {
   ws: WorkspaceDetail;
+  openScreen?: (target: ScreenTarget) => void;
   terminal?: "ready" | "paused" | "unavailable";
   logs: Record<string, string[]>;
   events: KEvent[];
@@ -276,10 +279,11 @@ export function Envs({
       {terminal && (
         <div className="muted small">
           {terminal === "unavailable"
-            ? "Terminals need HTTPS and a regular Linux account for KodoKuru."
+            ? "VM displays and terminals need HTTPS and a regular Linux account for KodoKuru."
             : terminal === "paused"
-              ? "Resume this agent to open a VM terminal."
-              : "Select Terminal beside a running VM to open its shell."}{" "}
+              ? "Resume this agent to open a VM display or terminal."
+              : !openScreen ? "End the current display session to open another."
+              : "Start a VM to use its terminal, browser or desktop."}{" "}
           <button type="button" className="link small" onClick={() =>
             window.dispatchEvent(new CustomEvent("kk-open-settings", { detail: { tab: "terminal" } }))
           }>Host terminal settings</button>
@@ -367,6 +371,16 @@ export function Envs({
                   <TerminalButton disabled={!!busy} target={{ kind: "vm", workspace: ws.manifest.id,
                     label: ws.manifest.name, name: recipe.name, revision }} />
                 )}
+                {terminal === "ready" && state === "running" && revision &&
+                  (["browser", "desktop"] as const).map(mode => (
+                    <button key={mode} className="btn small vm-open" disabled={!!busy || !openScreen}
+                      onClick={() => openScreen?.({
+                        workspace: ws.manifest.id, name: recipe.name, revision, mode, online: recipe.network,
+                      })}>
+                      <DisplayIcon browser={mode === "browser"} />
+                      {mode === "browser" ? "Browser" : "Desktop"}
+                    </button>
+                  ))}
                 <button
                   className="btn small"
                   disabled={!!busy || removing || starting || state === "running"}

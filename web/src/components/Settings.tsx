@@ -6,7 +6,7 @@ import { HostLabel } from "./Auth";
 import { KuruChoSettings } from "./KuruCho";
 import { MonitoringSettings, SkillPublishingField } from "./Agents";
 import { VmCheck } from "./VmCheck";
-import { Close, Download } from "./Icons";
+import { Download, Menu, Pencil } from "./Icons";
 import { confirmDialog } from "./Dialog";
 import { WorkspaceReferences } from "./References";
 import { ReplySettings } from "./ReplyNotifications";
@@ -58,7 +58,7 @@ type Tab =
   | "about";
 
 /** KodoKuru-wide settings (the cogwheel). A workspace's own settings open
- *  from the sidebar instead: see WorkspaceSettingsDialog. */
+ *  from the sidebar instead: see WorkspaceSettingsPage. */
 export function Settings({
   app,
   health,
@@ -1878,52 +1878,67 @@ function Evals() {
 }
 
 /** One workspace's settings, opened from its menu in the sidebar. */
-export function WorkspaceSettingsDialog({
-  wsId,
-  name,
-  isAdmin,
-  workspaces,
-  onClose,
-  onChanged,
+export function WorkspaceSettingsPage({
+  wsId, name, rename, initialRefs, openNav, onClose, ...props
 }: {
   wsId: string;
   name: string;
+  rename?: boolean;
+  initialRefs?: boolean;
+  openNav: () => void;
   isAdmin: boolean;
   workspaces: WorkspaceSummary[];
   onClose: () => void;
-  /** The list of workspaces must be loaded again. */
-  onChanged?: () => void;
+  onChanged: () => void;
 }) {
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, [onClose]);
+  const [edit, setEdit] = useState(rename ? { previous: name, value: name } : null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const cancel = () => { setEdit(null); setError(""); };
+  const saveName = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!edit || busy || !edit.value.trim()) return;
+    setBusy(true);
+    try {
+      await api.put(`/workspaces/${wsId}/name`, { previous: edit.previous, name: edit.value.trim() });
+      props.onChanged();
+      cancel();
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
-    <div className="modal-bg" onClick={onClose}>
-      <div
-        className="modal ws-settings"
-        role="dialog"
-        aria-label="Workspace settings"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal-head">
-          <div>
-            <div className="muted small">Workspace settings</div>
-            <h2>{name}</h2>
-          </div>
-          <button className="icon-btn" onClick={onClose} aria-label="Close">
-            <Close />
-          </button>
+    <section className="ws-settings" aria-label="Workspace settings">
+      <header className="ws-settings-head">
+        <button className="icon-btn menu-btn" aria-label="Workspaces" onClick={openNav}><Menu /></button>
+        <div className="ws-identity">
+          <div className="muted small">Workspace settings</div>
+          {edit ? (
+            <form onSubmit={saveName}>
+              <input aria-label="Workspace name" value={edit.value} maxLength={120} autoFocus
+                onFocus={e => e.target.select()} disabled={busy}
+                onChange={e => { setEdit({ ...edit, value: e.target.value }); setError(""); }}
+                onKeyDown={e => { if (e.key === "Escape") cancel(); }} />
+              <button className="btn small primary" disabled={busy || !edit.value.trim()}>Rename</button>
+              <button className="btn small ghost" type="button" disabled={busy} onClick={cancel}>Cancel</button>
+              <span className={error ? "error small" : "muted small"} role="status">
+                {error || "The workspace folder keeps its name."}
+              </span>
+            </form>
+          ) : (
+            <div className="ws-name-row">
+              <h2 title={name}>{name}</h2>
+              <button className="icon-btn" aria-label="Rename workspace"
+                onClick={() => setEdit({ previous: name, value: name })}><Pencil /></button>
+            </div>
+          )}
         </div>
-        <WorkspaceSettingsView
-          wsId={wsId}
-          isAdmin={isAdmin}
-          workspaces={workspaces}
-          onChanged={onChanged}
-        />
-      </div>
-    </div>
+        <button className="btn small" onClick={onClose}>Back to chat</button>
+      </header>
+      <WorkspaceSettingsView wsId={wsId} initialRefs={initialRefs} {...props} />
+    </section>
   );
 }
 
@@ -2006,6 +2021,7 @@ function EnginesAllowed({
 
 function WorkspaceSettingsView({
   wsId,
+  initialRefs,
   isAdmin,
   workspaces,
   onChanged,
@@ -2014,8 +2030,9 @@ function WorkspaceSettingsView({
   isAdmin: boolean;
   workspaces: WorkspaceSummary[];
   onChanged?: () => void;
+  initialRefs?: boolean;
 }) {
-  const [tab, setTab] = useState<WsTab>("agent");
+  const [tab, setTab] = useState<WsTab>(initialRefs ? "refs" : "agent");
   const [s, setS] = useState<WorkspaceSettings | null>(null);
   const [saved, setSaved] = useState("");
   const [root, setRoot] = useState("");
@@ -2035,7 +2052,7 @@ function WorkspaceSettingsView({
       setConfined(!!r.confined);
       setOwner(r.manifest.owner ?? "");
       setVms((r.envs ?? []).map((e: any) => e.recipe.name));
-    });
+    }).catch(e => setMsg(e.message));
     api
       .get<{
         skills: { skill: { name: string } }[];
@@ -2047,7 +2064,7 @@ function WorkspaceSettingsView({
       .get<{ profiles: PromptProfile[] }>("/prompts")
       .then((r) => setProfiles(r.profiles));
   }, [wsId, isAdmin]);
-  if (!s) return null;
+  if (!s) return <p role="status">{msg || "Loading settings…"}</p>;
   const { visible, chat, inherited, only, current } = workspaceEngines(engines, s, confined);
   const levelsFor = (id: string) => {
     const engine = id ? chat.find((e) => e.id === id) : inherited;
@@ -2108,7 +2125,7 @@ function WorkspaceSettingsView({
 
   return (
     <div className="ws-settings-body">
-      <div className="seg ws-tabs" role="tablist">
+      <div className="ws-tabs" role="tablist" aria-label="Workspace settings">
         {WS_TABS.map(([k, label]) => (
           <button
             key={k}
@@ -2122,14 +2139,15 @@ function WorkspaceSettingsView({
         ))}
       </div>
 
-      {tab === "refs" ? (
+      <div className="ws-section" hidden={tab !== "refs"}>
         <WorkspaceReferences
           wsId={wsId}
           workspaces={workspaces}
           onChanged={onChanged}
         />
-      ) : (
-        <div className="form">
+      </div>
+      <div className="ws-section" hidden={tab === "refs"}>
+        <div className="form ws-fields" key={tab}>
           {tab === "agent" && (
             <>
               <Field
@@ -2623,15 +2641,15 @@ function WorkspaceSettingsView({
               {resets.join(" and ")} will use the agent engine when you save.
             </div>
           )}
-          <div className="row-actions ws-save">
-            <button className="btn primary" disabled={!dirty || !!problem || !engines} onClick={save}>
-              Save
-            </button>
-            {dirty && <span className="muted small">Not saved yet.</span>}
-            {msg && <span className="muted">{msg}</span>}
-          </div>
         </div>
-      )}
+        <div className="row-actions ws-save">
+          <button className="btn primary" disabled={!dirty || !!problem || !engines} onClick={save}>
+            Save
+          </button>
+          {dirty && <span className="muted small">Not saved yet.</span>}
+          {msg && <span className="muted small" role="status">{msg}</span>}
+        </div>
+      </div>
     </div>
   );
 }

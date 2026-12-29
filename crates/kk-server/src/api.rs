@@ -430,6 +430,39 @@ pub struct OwnerReq {
     owner: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenameWorkspace {
+    name: String,
+    previous: String,
+}
+
+pub async fn rename_workspace(
+    State(st): State<AppState>,
+    a: Authed,
+    Path(id): Path<String>,
+    Json(r): Json<RenameWorkspace>,
+) -> R {
+    // Serialize with owner changes and other renames. Folder and reference names stay fixed.
+    let _access = st.rt.reference_guard.lock().await;
+    let w = ws(&st, &a, &id).await?;
+    if w.is_standing() {
+        return Err(err(StatusCode::BAD_REQUEST, "Use Agent settings to rename an agent."));
+    }
+    let name = r.name.trim();
+    if name.is_empty() || name.chars().count() > 120 || r.name.chars().any(char::is_control) {
+        return Err(err(StatusCode::BAD_REQUEST, "Enter a name with 1 to 120 characters on one line."));
+    }
+    if w.name() != r.previous {
+        return Err(err(StatusCode::CONFLICT, "The name changed. Cancel and edit the new name."));
+    }
+    if name != r.previous {
+        w.update_manifest(|m| m.name = name.to_owned())?;
+        st.rt.publish(None, kk_agent::Live::WorkspacesChanged);
+    }
+    Ok(Json(json!({"name": name})))
+}
+
 /// Give a workspace to another user (admins).
 pub async fn set_owner(
     State(st): State<AppState>,
@@ -2220,6 +2253,16 @@ pub async fn env_action(
             });
         }
         "stop" => w.stop_env(&name).await?,
+        "screen-setup" => {
+            if !a.user.is_admin() || !crate::terminals_enabled(&st) || st.rt.is_locked().await {
+                return Err(err(StatusCode::FORBIDDEN, "Display setup needs admin access over HTTPS."));
+            }
+            let review = body.map(|Json(v)| v).unwrap_or_default();
+            if review.confirm != name || review.revision.is_empty() {
+                return Err(err(StatusCode::BAD_REQUEST, "Confirm the selected VM before setup."));
+            }
+            w.install_screen_tools(&name, &review.revision).await?;
+        }
         "rebuild" | "remove" => {
             let review = body.map(|Json(v)| v).unwrap_or_default();
             if review.confirm != name || review.revision.is_empty() {
@@ -2244,7 +2287,7 @@ pub async fn env_action(
         _ => {
             return Err(err(
                 StatusCode::BAD_REQUEST,
-                "action must be start, stop, rebuild or remove",
+                "action must be start, stop, rebuild, remove or screen-setup",
             ))
         }
     }

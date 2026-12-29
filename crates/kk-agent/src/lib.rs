@@ -15,6 +15,7 @@ pub mod prompt;
 pub mod refs;
 pub mod remote;
 pub mod runtime;
+pub mod screen;
 pub mod skills;
 pub mod timing;
 pub mod tools;

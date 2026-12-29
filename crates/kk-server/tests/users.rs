@@ -135,6 +135,16 @@ async fn admins_see_everything_members_only_their_own() {
         .unwrap();
     assert_eq!(bobs["owner_name"], "bob");
 
+    let rename = json!({"previous":"Bob work", "name":"New name"});
+    assert_eq!(
+        api.put(&bob, &format!("/workspaces/{bob_ws}/name"), rename.clone()).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        api.put(&bob, &format!("/workspaces/{root_ws}/name"), rename).await.0,
+        StatusCode::NOT_FOUND
+    );
+
     // Someone else's workspace doesn't exist for a member, for every kind of request.
     assert_eq!(
         api.get(&bob, &format!("/workspaces/{root_ws}")).await.0,

@@ -58,6 +58,27 @@ async fn references_are_checked_listed_and_read_only() {
     assert_eq!(d["references"][0]["available"], true);
     assert_eq!(find(&list, &research)["read_by"][0]["name"], "Dev");
 
+    // Rename the target in place. Keep the mount alias and reject stale edits.
+    let path = format!("/workspaces/{research}/name");
+    let rename = |name: &str| json!({"previous":"RE research", "name":name});
+    for bad in ["  ", "first\nsecond", &"a".repeat(121)] {
+        assert_eq!(api.put(&root, &path, rename(bad)).await.0, StatusCode::BAD_REQUEST);
+    }
+    let before = r.manifest();
+    let (s, v) = api.put(&root, &path, rename("  Notes 日本  ")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["name"], "Notes 日本");
+    assert_eq!(api.put(&root, &path, rename("stale")).await.0, StatusCode::CONFLICT);
+    let persisted: kk_core::WorkspaceManifest =
+        kk_home::fsutil::read_toml(&r.root().join("workspace.toml")).unwrap();
+    let mut expected = before;
+    expected.name = "Notes 日本".into();
+    assert_eq!(json!(persisted), json!(expected));
+    let (_, list) = api.get(&root, "/workspaces").await;
+    assert_eq!(find(&list, &research)["name"], "Notes 日本");
+    assert_eq!(find(&list, &dev)["references"][0]["name"], "re-research");
+    assert_eq!(find(&list, &dev)["references"][0]["title"], "Notes 日本");
+
     // The explorer reads the other workspace's files, but cannot change them.
     let (s, v) = api
         .get(

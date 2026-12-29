@@ -24,6 +24,7 @@ import type {
 } from "./types";
 import { HostLabel, Login, ServerIdentity, Setup } from "./components/Auth";
 import { Chat, stateLabel } from "./components/Chat";
+import { WorkspaceScreen, type ScreenTarget } from "./components/Screen";
 import {
   Chevron,
   Close,
@@ -33,6 +34,7 @@ import {
   Panel,
   Plus,
   Menu,
+  Pencil,
   Trash,
 } from "./components/Icons";
 import { applyOrder, Grip, useReorder } from "./components/Reorder";
@@ -46,7 +48,7 @@ import {
 import {
   EngineSelect,
   Settings,
-  WorkspaceSettingsDialog,
+  WorkspaceSettingsPage,
 } from "./components/Settings";
 import { Explorer, ExplorerWindow } from "./components/Explorer";
 import { useEngineCatalog, workspaceEngines } from "./components/Engines";
@@ -620,8 +622,14 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const wsId = chief ? null : ui.workspace ?? null;
   const [talk, setTalk] = useState(false);
   const [chiefText, setChiefText] = useState("");
+  const [wsSettings, setWsSettings] = useState<{
+    id: string; rename?: boolean; refs?: boolean;
+  } | null>(null);
   const setWsId = useCallback(
-    (workspace: string | null) => saveUi((prev) => ({ ...prev, workspace, kurucho: false })),
+    (workspace: string | null) => {
+      setWsSettings(null);
+      saveUi((prev) => ({ ...prev, workspace, kurucho: false }));
+    },
     [],
   );
   const panel = ui.panel ?? true;
@@ -646,6 +654,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
     saveUi((prev) => ({ ...prev, internal }));
   const [editor, setEditor] = useState<WorkspaceSummary | "new" | null>(null);
   const [expanded, expand] = useState(false);
+  const [screen, setScreen] = useState<ScreenTarget | null>(null);
   const [creating, setCreating] = useState(false);
   // The large file window; `initial` when opened from an attachment card.
   const [explorer, setExplorer] = useState<
@@ -678,7 +687,18 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   }, []);
   // The sidebar's per-workspace menu, and the settings it opens.
   const [wsMenu, setWsMenu] = useState<{ at: MenuAt; id: string } | null>(null);
-  const [wsSettings, setWsSettings] = useState<string | null>(null);
+  const openWorkspaceSettings = (id: string, rename = false) => {
+    setNav(false);
+    setPanelOverlay(false);
+    setSettings(false);
+    setSettingsAt(undefined);
+    setWsId(id);
+    setWsSettings({ id, rename });
+  };
+  useEffect(() => {
+    if (settings) setWsSettings(null);
+    if (settings || screen?.workspace !== wsId) setScreen(null);
+  }, [settings, screen, wsId]);
 
   const loadWs = useCallback(
     () =>
@@ -701,6 +721,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const updater = useSoftwareUpdate(app, connected);
   const updateReady = isAdmin && updater.status?.phase === "ready";
   const openChief = useCallback((voice: boolean) => {
+    setWsSettings(null);
     setNav(false);
     setPanelOverlay(false);
     setSettings(false);
@@ -990,7 +1011,8 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const offline = health.filter(
     (h) => h.status === "offline" && h.kind === "chat",
   );
-  const hasPanel = panelOpen && (chief || !!detail) && !settings;
+  const editing = wsSettings && ordinary.find(w => w.id === wsSettings.id);
+  const hasPanel = panelOpen && (chief || !!detail) && !settings && !editing;
 
   return (
     <div
@@ -1127,7 +1149,12 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
             {
               label: "Workspace settings",
               icon: <Gear />,
-              onClick: () => (setNav(false), setWsSettings(wsMenu.id)),
+              onClick: () => openWorkspaceSettings(wsMenu.id),
+            },
+            {
+              label: "Rename workspace",
+              icon: <Pencil />,
+              onClick: () => openWorkspaceSettings(wsMenu.id, true),
             },
             {
               label: "Delete workspace…",
@@ -1138,23 +1165,24 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           ]}
         />
       )}
-      {wsSettings && (
-        <WorkspaceSettingsDialog
-          key={wsSettings}
-          wsId={wsSettings}
-          name={workspaces.find((w) => w.id === wsSettings)?.name ?? ""}
-          isAdmin={isAdmin}
-          workspaces={ordinary}
-          onChanged={() => {
-            loadWs();
-            if (wsSettings === wsId) refresh();
-          }}
-          onClose={() => {
-            setWsSettings(null);
-            loadWs();
-            if (wsSettings === wsId) refresh();
-          }}
-        />
+      {editing && wsSettings && (
+        <main className="main">
+          <WorkspaceSettingsPage
+            key={editing.id}
+            wsId={editing.id}
+            name={editing.name}
+            rename={wsSettings.rename}
+            initialRefs={wsSettings.refs}
+            openNav={() => setNav(true)}
+            isAdmin={isAdmin}
+            workspaces={ordinary}
+            onChanged={() => {
+              loadWs();
+              refresh();
+            }}
+            onClose={() => setWsSettings(null)}
+          />
+        </main>
       )}
       {chief && !settings ? (
         <KuruCho
@@ -1178,7 +1206,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           panel={(body) => <ResizablePanel key={widthKey} {...panelProps}>{body}</ResizablePanel>}
         />
       ) : (
-      <main className="main">
+      <main className="main" style={editing ? { display: "none" } : undefined}>
         {settings ? (
           <Settings
             notify={ui.reply_notifications === true}
@@ -1250,7 +1278,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
                       .join(
                         ", ",
                       )}. Its agent sees their conversation and files, read-only.`}
-                    onClick={() => setWsSettings(detail.manifest.id)}
+                    onClick={() => setWsSettings({ id: detail.manifest.id, refs: true })}
                   >
                     Reads{" "}
                     {summary.references
@@ -1263,7 +1291,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
                   <button
                     className="pill ref-pill"
                     title={`Read by: ${summary.read_by.map((r) => r.name).join(", ")}. They can see this workspace's conversation and files, and their agents can ask questions here. Vault secrets are never visible to agents.`}
-                    onClick={() => setWsSettings(detail.manifest.id)}
+                    onClick={() => setWsSettings({ id: detail.manifest.id, refs: true })}
                   >
                     Read by {summary.read_by.map((r) => r.name).join(", ")}
                   </button>
@@ -1311,6 +1339,9 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
                 feed={feed}
                 edit={() => setEditor(summary)}
               />
+            )}
+            {screen?.workspace === detail.manifest.id && (
+              <WorkspaceScreen target={screen} close={() => setScreen(null)} />
             )}
             <Chat
               key={"chat-" + detail.manifest.id}
@@ -1371,6 +1402,10 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
             )}
             {tab === "envs" && (
               <Envs key={detail.manifest.id} ws={detail} logs={envLogs} events={events}
+                openScreen={screen ? undefined : target => {
+                  setPanelOverlay(false);
+                  setScreen(target);
+                }}
                 terminal={!isAdmin ? undefined : !app.terminal ? "unavailable"
                   : detail.manifest.standing?.plan.paused ? "paused" : "ready"}
                 refresh={refresh} />

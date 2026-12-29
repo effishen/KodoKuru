@@ -3361,12 +3361,47 @@ a.icon-btn {
     opacity: 0.6;
   }
 }
-.modal.ws-settings {
-  max-width: 720px;
+.ws-settings {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 960px);
+  height: 100%;
+  min-height: 0;
+  margin: 0 auto;
+  padding: 0 clamp(14px, 3vw, 36px);
 }
-.modal.ws-settings .modal-head {
-  margin-bottom: 14px;
-  align-items: flex-start;
+.ws-settings-head,
+.ws-name-row,
+.ws-identity form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ws-settings-head {
+  padding: 20px 0 14px;
+  border-bottom: 1px solid var(--border);
+}
+.ws-identity {
+  flex: 1;
+  min-width: 0;
+}
+.ws-identity h2 {
+  font-size: calc(22 * var(--ui-unit));
+  margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ws-identity form {
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.ws-identity form input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.ws-identity form span {
+  flex-basis: 100%;
 }
 .explorer-about {
   margin: 0 2px 8px;
@@ -3971,11 +4006,46 @@ a.btn {
 }
 
 /* Workspace settings: tabs and explained fields */
+.ws-settings-body,
+.ws-section:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
 .ws-tabs {
   display: flex;
-  flex-wrap: wrap;
-  margin-bottom: 14px;
+  flex: none;
+  gap: 4px;
+  padding: 10px 0;
+  overflow-x: auto;
 }
+.ws-tabs button {
+  flex: none;
+  background: transparent;
+  color: var(--muted);
+  border: 0;
+  border-radius: 7px;
+  font: inherit;
+  font-size: calc(14 * var(--ui-unit));
+  padding: 9px 12px;
+  cursor: pointer;
+}
+.ws-tabs button:hover { background: var(--side); }
+.ws-tabs button.on { color: var(--accent-hover); background: var(--accent-soft); }
+.ws-tabs button:focus-visible { outline-offset: -2px; }
+.ws-section .ws-fields {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 12px 10px 20px 2px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  scrollbar-gutter: stable;
+  border: 0;
+}
+.ws-fields > * { flex-shrink: 0; }
+.ws-fields :is(input, select, textarea) { max-width: 100%; min-width: 0; }
 .ws-settings-body .form > label,
 .ws-settings-body .form > .field-group {
   margin-bottom: 14px;
@@ -3994,14 +4064,21 @@ a.btn {
   margin: 2px 0;
 }
 .ws-save {
-  position: sticky;
-  /* Cover the dialog's bottom padding too, so nothing shows under it. */
-  bottom: -22px;
-  background: var(--bg);
-  padding: 10px 0 22px;
-  margin: 6px 0 -22px;
+  flex: none;
+  flex-wrap: nowrap;
+  margin: 0;
+  padding: 14px 0;
   border-top: 1px solid var(--border);
-  z-index: 1;
+}
+.ws-save .btn { flex: none; }
+.ws-save span { max-height: 40px; overflow: auto; overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  .ws-settings-head { flex-wrap: wrap; padding: 12px 0; }
+  .ws-settings-head:has(form) .ws-identity { order: 1; flex-basis: 100%; }
+  .ws-settings-head > .btn { margin-left: auto; }
+  .ws-identity form input { flex-basis: 100%; }
+  .ws-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ws-tabs button { font-size: calc(12.5 * var(--ui-unit)); padding: 6px 2px; }
 }
 .dialog-confirm {
   margin-top: 12px;

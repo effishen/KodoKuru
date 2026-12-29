@@ -251,7 +251,8 @@ export function WorkspaceReferences({
     }
   };
   return (
-    <section className="refs-section">
+    <>
+    <section className="refs-section ws-fields">
       <h3 className="refs-h">Workspaces that this workspace reads</h3>
       <p className="muted small">
         Read-only and live. The agent reads their conversation and files, and
@@ -264,20 +265,6 @@ export function WorkspaceReferences({
         selection={list}
         onChange={(v) => (setDraft(v), setMsg(null))}
       />
-      {(dirty || msg) && (
-        <div className="row-actions">
-          {dirty && (
-            <button className="btn primary small" onClick={save}>
-              Save references
-            </button>
-          )}
-          {msg && (
-            <span className={msg.ok ? "ok small" : "error small"}>
-              {msg.text}
-            </span>
-          )}
-        </div>
-      )}
       <h3 className="refs-h">Workspaces that read this workspace</h3>
       {me?.read_by?.length ? (
         <>
@@ -307,5 +294,10 @@ export function WorkspaceReferences({
         <p className="muted small">No workspace reads this workspace.</p>
       )}
     </section>
+    <div className="row-actions ws-save">
+      <button className="btn primary" disabled={!dirty} onClick={save}>Save references</button>
+      {msg && <span role="status" className={msg.ok ? "ok small" : "error small"}>{msg.text}</span>}
+    </div>
+    </>
   );
 }

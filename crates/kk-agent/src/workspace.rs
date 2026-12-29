@@ -103,6 +103,7 @@ pub struct Workspace {
     dir: WorkspaceDir,
     manifest: RwLock<WorkspaceManifest>,
     envs: tokio::sync::Mutex<HashMap<String, Arc<dyn Environment>>>,
+    pub screen: crate::screen::Screen,
     // Keep the lock across recipe changes, even when the cached driver changes.
     env_ops: Mutex<HashMap<String, Arc<tokio::sync::RwLock<u64>>>>,
     runs: Mutex<HashMap<String, RunCtl>>,
@@ -132,6 +133,7 @@ impl Workspace {
             manifest: RwLock::new(manifest),
             envs: Default::default(),
             env_ops: Default::default(),
+            screen: Default::default(),
             runs: Default::default(),
             checkpoint_io: Default::default(),
             approvals: Default::default(),
@@ -1183,22 +1185,52 @@ impl Workspace {
         Ok((recipe, revision))
     }
 
-    /// Keep this lease until the browser closes its shell. Rebuild and
-    /// removal need exclusive access, so they cannot replace an open target.
-    pub async fn vm_terminal(
-        &self,
-        name: &str,
-        expected: &str,
-    ) -> Result<(tokio::process::Command, tokio::sync::OwnedRwLockReadGuard<u64>)> {
+    // Keep this lease while the user is connected. An open session prevents
+    // rebuild and removal from replacing the selected VM.
+    async fn session_vm(&self, name: &str, expected: &str)
+        -> Result<(kk_env::lima::LimaEnv, tokio::sync::OwnedRwLockReadGuard<u64>)>
+    {
         anyhow::ensure!(self.eval_mode.is_none() && !self.monitors() && self.armed_here(),
-            "This workspace cannot open a terminal.");
+            "This workspace cannot open a VM session.");
         let lease = self.use_env(name)?;
         let (recipe, env) = self.saved_vm(name)?;
         let state = env.status().await;
         anyhow::ensure!(matches!(state, EnvStatus::Running)
             && self.vm_stamp(&recipe, &state, *lease)? == expected,
             "Check that the selected VM is still running.");
+        Ok((env, lease))
+    }
+
+    pub async fn vm_terminal(
+        &self,
+        name: &str,
+        expected: &str,
+    ) -> Result<(tokio::process::Command, tokio::sync::OwnedRwLockReadGuard<u64>)> {
+        let (env, lease) = self.session_vm(name, expected).await?;
         Ok((env.terminal_command().await?, lease))
+    }
+
+    /// Install only into the selected running guest. Keep its recipe and disk.
+    pub async fn install_screen_tools(&self, name: &str, expected: &str) -> Result<()> {
+        let (env, _lease) = self.session_vm(name, expected).await?;
+        anyhow::ensure!(env.recipe().network,
+            "This VM is offline. Add the display setup script to the VM recipe before provisioning.");
+        let command = format!("sudo -n /bin/bash <<'KK_SCREEN_SETUP'\n{}\nKK_SCREEN_SETUP", crate::screen::SETUP);
+        let result = env.exec(&command, "", std::time::Duration::from_secs(1200),
+            &CancellationToken::new()).await?;
+        anyhow::ensure!(result.exit_code == Some(0),
+            "Setup failed. Check disk space, Ubuntu package access and the Firefox download in the VM terminal.");
+        Ok(())
+    }
+
+    pub async fn vm_screen(
+        &self,
+        name: &str,
+        expected: &str,
+        browser: bool,
+    ) -> Result<(tokio::process::Command, tokio::sync::OwnedRwLockReadGuard<u64>)> {
+        let (env, lease) = self.session_vm(name, expected).await?;
+        Ok((env.screen_command(browser).await?, lease))
     }
 
     /// Validate the confirmation under the exclusive lease before spawning.

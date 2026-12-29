@@ -286,6 +286,52 @@ Changing access closes active sessions. A remote program can continue after disc
 **Remove machine** deletes the SSH connection, its credentials and SSH history. It preserves the monitoring sender and its history.
 For key login, remove the client public key from the remote account when you finish.
 
+## Rename a workspace or change its settings
+
+Open **⋯** beside the workspace name. Select **Rename workspace**.
+Enter the new name and select **Rename**. The folder, files, chat, VMs and existing links stay in place.
+An owner can rename their workspace. An administrator can rename any workspace.
+
+Select **⋯ → Workspace settings** to open the settings in the main area.
+Use the pencil beside the name to rename the workspace there.
+Switch tabs to review your changes. Select **Save** for the workspace settings.
+**Workspace access** has its own **Save references** button.
+Select **Back to chat** when you finish.
+
+## Share a VM browser or desktop with the agent
+
+Sign in as an administrator over HTTPS. Run KodoKuru on Linux as a regular user.
+Use a trusted VM. Other programs in the same VM can observe the display.
+An agent that has control can use your signed-in pages.
+
+1. Open the workspace. Select **VMs** in the side panel. Start the VM.
+2. Select **Browser** for a temporary Firefox profile or **Desktop** for an Openbox desktop.
+   To start a Linux GUI program, type its command in the desktop terminal.
+3. If the tools are missing, select **Install display tools**. Check the VM name before you confirm.
+   Setup uses sudo inside the guest. It downloads Ubuntu packages, Playwright and Firefox.
+   It installs the browser in `/opt/kodokuru-screen` in that VM. It leaves the saved recipe unchanged.
+4. You have control first. Enter a web address or click the display and type.
+   On a phone, tap a field, select **Keyboard**, enter the text and select **Send text**.
+5. Select **Give to agent**. Select **Show chat** to watch the screen while you give instructions.
+   For example, ask the agent to check a page and hand control back before sign-in.
+6. Select **Take control** for a manual step. The agent can also ask you to take over.
+   Enter login details directly in the VM. Keep passwords out of chat.
+   Select **Return to agent** to continue in the same session.
+7. Save your work. Select **End session** to close the temporary display.
+   Leaving the workspace, disconnecting, signing out or 15 minutes without input also closes it.
+
+Each workspace can have one open display. KodoKuru sends screen images to the viewer through its existing HTTPS port.
+It keeps your manual input and the image stream out of chat. The agent can inspect browser content and read desktop text.
+These observations and the agent's actions enter its history. Desktop text recognition can make mistakes.
+The **Run commands** approval policy applies to agent interaction with the screen.
+While you have control, KodoKuru blocks new agent shell commands in that VM. Existing programs can continue.
+
+For a new VM, ask the agent to include the script from `workspace_screen` with action `setup` in the VM recipe.
+The same script is in [assets/setup_screen.sh](assets/setup_screen.sh).
+Include it before a rebuild if you want to keep these tools.
+For a VM with network isolation, install the tools during provisioning.
+The running browser uses the VM's network policy. External websites need outbound access.
+
 ## Open a terminal
 
 Sign in as an admin over HTTPS. Run KodoKuru on Linux as a regular user. The browser uses KodoKuru's existing HTTPS port. You do not need a public SSH port.

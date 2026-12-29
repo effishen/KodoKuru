@@ -139,6 +139,7 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
     v.push(Arc::new(remote::Ssh::List));
     v.push(Arc::new(remote::Ssh::Exec));
     v.extend(shell::tools());
+    v.push(Arc::new(crate::screen::ScreenTool));
     v.extend(board::tools());
     v.extend(skills::tools());
     v.extend(delegate::tools());

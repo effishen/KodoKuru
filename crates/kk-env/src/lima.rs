@@ -409,7 +409,7 @@ impl LimaEnv {
 
     /// Fixed interactive entry point for the administrator. The caller owns
     /// the VM read lease. Never ask Lima to start an absent or stopped guest.
-    pub async fn terminal_command(&self) -> Result<Command> {
+    async fn session_command(&self) -> Result<Command> {
         anyhow::ensure!(self.instance_status().await?.as_deref() == Some("Running"),
             "Start the VM first.");
         if !self.recipe.network && !self.network_locked().await {
@@ -424,8 +424,25 @@ impl LimaEnv {
         if !self.recipe.network {
             cmd.args(["/usr/bin/setpriv", "--no-new-privs", "--"]);
         }
+        Ok(cmd)
+    }
+
+    pub async fn terminal_command(&self) -> Result<Command> {
+        let mut cmd = self.session_command().await?;
         cmd.args(["/usr/bin/env", "HISTFILE=/dev/null", "TERM=xterm-256color",
             "/bin/bash", "--noprofile", "--norc", "-i"]);
+        Ok(cmd)
+    }
+
+    /// Use pipes for the display. Send all user input over stdin.
+    pub async fn screen_command(&self, browser: bool) -> Result<Command> {
+        let mut cmd = self.session_command().await?;
+        cmd.args([
+            "/usr/bin/env", "-u", "BASH_ENV", "/bin/bash", "--noprofile", "--norc", "-c",
+            include_str!("../../../assets/run_screen.sh"), "workspace-screen",
+            include_str!("../../../assets/workspace_screen.py"),
+            if browser { "browser" } else { "desktop" },
+        ]);
         Ok(cmd)
     }
 

@@ -24,19 +24,23 @@ const FRAME: usize = 32 * 1024;
 const WINDOW: usize = 128 * 1024;
 static SLOTS: Semaphore = Semaphore::const_new(8);
 
-pub(crate) async fn upgrade(
-    State(st): State<AppState>,
-    Admin(user): Admin,
-    headers: HeaderMap,
-    ws: WebSocketUpgrade,
-) -> Response {
+pub(crate) fn same_origin(headers: &HeaderMap) -> bool {
     // The browser cannot set the API CSRF header on a WebSocket handshake.
     // Require the exact HTTPS origin including the port. No forwarded values.
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
     let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
     let same_site = matches!((host, origin), (Some(h), Some(o))
         if !h.is_empty() && o.eq_ignore_ascii_case(&format!("https://{h}")));
-    if !crate::terminals_enabled(&st) || !same_site || headers.get_all(header::ORIGIN).iter().count() != 1
+    same_site && headers.get_all(header::ORIGIN).iter().count() == 1
+}
+
+pub(crate) async fn upgrade(
+    State(st): State<AppState>,
+    Admin(user): Admin,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !crate::terminals_enabled(&st) || !same_origin(&headers)
         || st.rt.is_locked().await
     {
         return StatusCode::FORBIDDEN.into_response();
@@ -82,12 +86,16 @@ const CLOSED: &str = "Terminal disconnected.";
 const INVALID: &str = "Invalid terminal request.";
 const VM_ERROR: &str = "Could not open this VM. Check its status and network policy. Refresh the VMs tab and try again.";
 
+pub(crate) async fn admin_active(st: &AppState, user: &Authed) -> bool {
+    let uid = &user.user.id;
+    st.sessions.peek(&user.token).as_ref() == Some(uid)
+        && st.rt.user(uid).is_some_and(|u| u.is_admin())
+        && !st.rt.is_locked().await
+}
+
 async fn authorized(st: &AppState, user: &Authed, guest: Option<&Guest>) -> bool {
     let uid = &user.user.id;
-    if st.sessions.peek(&user.token).as_ref() != Some(uid)
-        || !st.rt.user(uid).is_some_and(|u| u.is_admin())
-        || st.rt.is_locked().await
-    {
+    if !admin_active(st, user).await {
         return false;
     }
     match guest {
