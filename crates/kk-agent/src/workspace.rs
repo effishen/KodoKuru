@@ -652,7 +652,7 @@ impl Workspace {
         Ok(skills)
     }
 
-    /// Shared additions and overrides only. Do not import them just to discover them.
+    /// Discover shared built-ins, additions and overrides without copying them.
     pub(crate) fn shared_skills(&self) -> Result<Vec<Skill>> {
         Ok(self
             .rt
@@ -660,8 +660,8 @@ impl Workspace {
             .skills()?
             .into_iter()
             .filter_map(|(s, source)| {
-                (source != kk_home::Source::Builtin && self.activation(&s.name) != SkillActivation::Disabled)
-                    .then_some(s)
+                let shared = source != kk_home::Source::Builtin || builtin::is_shared_skill(&s.name);
+                (shared && self.activation(&s.name) != SkillActivation::Disabled).then_some(s)
             })
             .collect())
     }

@@ -34,6 +34,20 @@ const SKILLS: &[(&str, &str)] = &[
     skill!("ste-writing"),
 ];
 
+// These built-ins also appear in shared search outside their templates.
+const SHARED_SKILLS: &[(&str, &str)] = &[
+    skill!("auto-push-git-updates"),
+    skill!("github-project-workflow"),
+];
+
+pub fn is_shared_skill(name: &str) -> bool {
+    SHARED_SKILLS.iter().any(|(id, _)| *id == name)
+}
+
+fn skill_sources() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    SKILLS.iter().chain(SHARED_SKILLS)
+}
+
 const TEMPLATES: &[(&str, &str)] = &[
     asset!("templates", "general"),
     asset!("templates", "software-dev"),
@@ -58,8 +72,7 @@ const EVALS: &[(&str, &str)] = &[
 ];
 
 pub fn skills() -> Vec<Skill> {
-    SKILLS
-        .iter()
+    skill_sources()
         .map(|(name, src)| {
             Skill::parse(src).unwrap_or_else(|e| panic!("built-in skill {name}: {e}"))
         })
@@ -100,7 +113,7 @@ mod tests {
     #[test]
     fn builtins_are_consistent() {
         let skills = skills();
-        for (s, (folder, _)) in skills.iter().zip(SKILLS) {
+        for (s, (folder, _)) in skills.iter().zip(skill_sources()) {
             assert_eq!(&s.name, folder, "skill name must match its folder");
             assert!(
                 s.approx_tokens() < 1200,

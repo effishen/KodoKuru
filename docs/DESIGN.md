@@ -503,7 +503,18 @@ This replaced an earlier design that had a lead agent, agents with roles, a task
 
 **Skills (progressive disclosure).** A skill is a folder with a `SKILL.md`. The file starts with front matter: `name`, `description` and optional `tools` (the tool groups that it enables). The instructions follow. The system prompt lists only the names and one-line descriptions. The agent calls `use_skill` to load the instructions when the task matches. This makes a `SkillLoaded` event, which also enables the tool groups of the skill for the remaining conversation. Templates select the skills that a workspace starts with, and the skills that are *preloaded* (always in the prompt). If a skill is not in the workspace, KodoKuru copies it from the library at the first use. Thus the folder stays self-contained.
 
-Built-in skills: `implementation`, `debugging`, `software-design`, `review`, `reverse-engineering`, `environments`, `media-production`, `report-writing`, `skill-authoring`. Tests make sure that each built-in skill is smaller than approximately 1,200 tokens, and that their descriptions do not overlap.
+The built-in skills include `implementation`, `debugging`, `software-design`, `review`, `reverse-engineering`, `environments`, `media-production`, `report-writing`, `ste-writing` and `skill-authoring`. Tests check the size limit of about 1,200 tokens and compare the descriptions.
+
+**Shared Git skills.** A fresh installation must provide `auto-push-git-updates` and `github-project-workflow` offline.
+Compile the reviewed `assets/skills/<name>/SKILL.md` files into `kk-core`. Use the built-in catalog to identify the shared entries.
+This avoids a network dependency at setup. Copying defaults into the home library would hide future updates.
+The General and Software development templates list both skills for use on demand.
+Other eligible workspaces can find them with `search_skills`. Keep the usual local copies, library overrides and activation settings.
+The skills grant no tools or permissions. A standing push instruction applies only to the user who gave it.
+
+Build the binary in the Linux development VM with Rust and Node.js 22.
+Check the catalog and templates first. Test discovery and loading with a clean data home.
+Then check disabled skills, custom instructions and the return to built-in defaults.
 
 **Tool groups.** An ordinary workspace agent has `fs`, `shell`, `checklist`, `tasks` (a simple task list), `core` (`use_skill`, `list_engines`…) and `delegate`. Helpers get `fs`, `shell`, `checklist` and `core`. Skills enable `env`, `state` (structured records), `media` and `skills` (`save_skill`).
 

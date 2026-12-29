@@ -368,6 +368,19 @@ Existing connections retain their previous assignments. KodoKuru groups entries 
 
 Choose **Edit access** to change a repository's assignments. **Remove all access to this repository** works offline. **Test** checks active assignments. **Disconnect** removes the connection and all of its assignments from KodoKuru. Chats and files stay. Disconnecting cannot cancel a request already sent to GitHub. Revoke unused [app authorizations](https://github.com/settings/applications) or [tokens](https://github.com/settings/personal-access-tokens) on GitHub.
 
+### Built-in Git skills
+
+KodoKuru includes two Git skills in the app. A new installation needs no library import.
+New **General** and **Software development** workspaces list both skills. Other eligible workspaces can use `search_skills` with the query `git`.
+
+- `auto-push-git-updates` tells the agent to test each update, push the working branch and verify the remote commit.
+  Give the agent a standing instruction such as “Push each verified update to the working branch.”
+  You can ask it to keep a specific change local.
+- `github-project-workflow` covers private test files, release notes, tags and deployment checks.
+
+These instructions load on demand. They do not grant repository access, remove required approvals or authorize a merge.
+Existing library overrides and workspace copies keep their own instructions.
+
 ## Share skills across workspaces
 
 Ask your agent to save a repeatable procedure as a skill. Say if it should also share it. A local save and a publication are separate actions. The library is available to **everyone with an account**. Keep customer data, workspace files and private instructions out of it.
