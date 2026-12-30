@@ -660,6 +660,9 @@ This replaced an earlier design that had a lead agent, agents with roles, a task
 
 **Skills (progressive disclosure).** A skill is a folder with a `SKILL.md`. The file starts with front matter: `name`, `description` and optional `tools` (the tool groups that it enables). The instructions follow. The system prompt lists only the names and one-line descriptions. The agent calls `use_skill` to load the instructions when the task matches. This makes a `SkillLoaded` event, which also enables the tool groups of the skill for the remaining conversation. Templates select the skills that a workspace starts with, and the skills that are *preloaded* (always in the prompt). If a skill is not in the workspace, KodoKuru copies it from the library at the first use. Thus the folder stays self-contained.
 
+The prompt lists each skill once. The shared list skips workspace skills and instructions already in the prompt.
+It applies the 24-name limit after this check. `search_skills` still finds the full shared list and reports differences from workspace copies.
+
 The built-in skills include `implementation`, `debugging`, `software-design`, `review`, `reverse-engineering`, `environments`, `media-production`, `report-writing`, `ste-writing` and `skill-authoring`. Tests check the size limit of about 1,200 tokens and compare the descriptions.
 
 **Shared Git skills.** A fresh installation must provide `auto-push-git-updates` and `github-project-workflow` offline.

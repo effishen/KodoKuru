@@ -66,6 +66,50 @@ async fn new_workspaces_use_one_decision_for_direct_main_pushes() -> anyhow::Res
 }
 
 #[tokio::test]
+async fn prompts_list_each_skill_once_and_keep_shared_discovery() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = Home::open(&tmp.path().join("home"), &tmp.path().join("cache"))?;
+    home.save_engines_raw(
+        "[[engine]]\nid = 'mock'\nbase_url = 'http://127.0.0.1:9/v1'\nmodel = 'test'\n",
+    )?;
+    let rt = Runtime::new(home)?;
+    let ws = rt.create_workspace("Skills", "general", "mock").await?;
+    let agent = ws.main_agent()?;
+    let engine = rt.chat_engine(&ws.settings(), None).await?;
+
+    // A workspace copy takes priority over a newer library description.
+    let mut shared = rt.home.skill(GIT_SKILLS[0])?.unwrap();
+    shared.description = "Changed library description".into();
+    rt.home.save_skill(&shared)?;
+    shared.name = "extra-shared-skill".into();
+    rt.home.save_skill(&shared)?;
+
+    let before = rt.rules();
+    let mut next = before.clone();
+    next.modes
+        .insert(GIT_SKILLS[1].into(), SkillActivation::Always);
+    {
+        let _guard = rt.skill_guard.lock().await;
+        rt.save_rules(&before, next)?;
+    }
+    for view in [
+        kk_agent::agent::inspect(&ws).await?,
+        kk_agent::codex::inspect(&ws, &agent, &engine).await?,
+        kk_agent::claude::inspect(&ws, &agent, &engine).await?,
+    ] {
+        let prompt = view["system_prompt"].as_str().unwrap();
+        let names = prompt.split_once("## Shared skills").unwrap().1;
+        assert!(!names.contains(GIT_SKILLS[0]));
+        assert!(!names.contains(GIT_SKILLS[1]));
+        assert_eq!(names.matches(&shared.name).count(), 1);
+        assert!(prompt.contains(&ws.find_skill(GIT_SKILLS[0])?.unwrap().description));
+        assert!(prompt.contains("## Standing skill: github-project-workflow"));
+        assert!(!prompt.contains("Changed library description"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn git_skills_support_search_overrides_and_disable() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let home = Home::open(&tmp.path().join("home"), &tmp.path().join("cache"))?;

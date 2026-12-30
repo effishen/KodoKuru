@@ -360,7 +360,7 @@ async fn prepare(
         refs: crate::refs::prompt_section(ws),
         ledger: &ws.store().ledger().unwrap_or_default(),
     });
-    prompt::append_workspace_guidance(&mut system, ws, agent, only, preloaded);
+    prompt::append_workspace_guidance(&mut system, ws, agent, only, &catalog, preloaded);
     let specs = if text_mode {
         vec![]
     } else {

@@ -775,14 +775,20 @@ fn system_append(
     if read_only {
         s.push_str("- You are read-only here: KodoKuru does not let you change files, and your commands run read-only.\n");
     }
-    if ws.eval_mode.is_none() && !ws.rt.rules().modes.is_empty()
-        && only.is_none_or(|tools| tools.contains(&"use_skill"))
-    {
-        for skill in ws.skills().unwrap_or_default() {
-            s.push_str(&format!("- Load with use_skill: {} — {}\n", skill.name, skill.description));
+    if ws.eval_mode.is_none() {
+        let catalog = ws.skills().unwrap_or_default();
+        // With no activation rules, Claude uses its native plugin for this catalog.
+        if !ws.rt.rules().modes.is_empty() && only.is_none_or(|tools| tools.contains(&"use_skill"))
+        {
+            for skill in &catalog {
+                s.push_str(&format!(
+                    "- Load with use_skill: {} — {}\n",
+                    skill.name, skill.description
+                ));
+            }
         }
+        crate::prompt::append_workspace_guidance(&mut s, ws, agent, only, &catalog, &[]);
     }
-    crate::prompt::append_workspace_guidance(&mut s, ws, agent, only, &[]);
     s.push_str(&crate::prompt::setting_rules(&settings));
     if !settings.prompt_extra.trim().is_empty() {
         s.push_str(&format!(
