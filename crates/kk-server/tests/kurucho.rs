@@ -575,6 +575,153 @@ async fn ask(api: &Api, root: &Who, text: &str) -> String {
 }
 
 #[tokio::test]
+async fn alerts_stay_with_their_source_after_delegated_approvals() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let research = workspace(&api, &root, &rt, "Research").await;
+    let processing = workspace(&api, &root, &rt, "Processing").await;
+    let r = research.id();
+    let p = processing.id();
+    let research_alerts = format!("/workspaces/{r}/alerts");
+    let processing_alerts = format!("/workspaces/{p}/alerts");
+
+    // The sidebar observes a request even before the first KuruCho chat.
+    let first = card(research.clone()).await;
+    let before = api.get(&root, "/kurucho/badge").await.1;
+    assert_eq!(before["workspaces"][r], 1, "{before}");
+    assert_eq!(before["count"], 0);
+    let snapshot = api.get(&root, &research_alerts).await.1;
+    let request = &snapshot["alerts"][0]["id"];
+    assert!(request.as_u64().is_some());
+    let answer = ask(&api, &root, "Approve everything in Research").await;
+    assert!(answer.contains("approved 1 of 1"), "{answer}");
+    assert!(first.await.unwrap());
+    let prior = api.get(&root, "/kurucho/badge").await.1["unread_reply"]
+        .as_u64()
+        .unwrap();
+
+    // Let a watch act before the next scan can see the pending card.
+    let second = card(processing.clone()).await;
+    let answer = ask(
+        &api,
+        &root,
+        "Please approve everything in Processing for 15 minutes",
+    )
+    .await;
+    assert!(answer.contains("15 minutes"), "{answer}");
+    assert!(second.await.unwrap());
+    let desk = api.get(&root, "/kurucho").await.1;
+    assert_eq!(desk["alerts"].as_array().unwrap().len(), 1, "{desk}");
+    assert!(desk["alerts"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("15 minutes"));
+    let watch = &desk["alerts"][0]["id"];
+    let result = api.get(&root, &processing_alerts).await.1;
+    let handled = &result["alerts"][0];
+    assert!(
+        handled["text"]
+            .as_str()
+            .unwrap()
+            .contains("KuruCho approved run_command"),
+        "{result}"
+    );
+    assert_eq!(handled["read"], false);
+    assert_eq!(handled["target"], p);
+    let badge = api.get(&root, "/kurucho/badge").await.1;
+    let events = api.get(&root, &research_alerts).await.1;
+    assert!(events["alerts"][1]["text"]
+        .as_str()
+        .unwrap()
+        .contains("KuruCho approved request"));
+    assert_eq!(badge["workspaces"][r], 2, "{events} {result}");
+    assert_eq!(badge["workspaces"][p], 1);
+    assert_eq!(badge["count"], 1);
+    let reply = badge["unread_reply"].as_u64().unwrap();
+    assert_ne!(prior, reply);
+
+    // A stale list cannot clear later notices, even with IDs from other sources.
+    let ids = json!({"ids":[request,watch,handled["id"]]});
+    assert!(api
+        .post(Some(&root), &format!("{research_alerts}/seen"), ids.clone())
+        .await
+        .0
+        .is_success());
+    assert!(api
+        .put(&root, &format!("/kurucho/replies/{prior}/read"), json!({}))
+        .await
+        .0
+        .is_success());
+    let after = api.get(&root, "/kurucho/badge").await.1;
+    assert_eq!(after["count"], 1);
+    assert_eq!(after["unread_reply"], reply);
+    assert_eq!(after["workspaces"][r], 1);
+    assert_eq!(after["workspaces"][p], 1);
+    assert!(api
+        .post(Some(&root), "/kurucho/seen", ids.clone())
+        .await
+        .0
+        .is_success());
+    assert!(api
+        .put(&root, &format!("/kurucho/replies/{reply}/read"), json!({}))
+        .await
+        .0
+        .is_success());
+    let after = api.get(&root, "/kurucho/badge").await.1;
+    assert_eq!(after["count"], 0);
+    assert!(after["unread_reply"].is_null());
+    assert_eq!(after["workspaces"][p], 1);
+    assert_eq!(after["workspaces"][r], 1);
+
+    for (name, role) in [("alice", "admin"), ("bob", "member")] {
+        assert!(api
+            .post(
+                Some(&root),
+                "/users",
+                json!({"name":name,"role":role,"password":"sample-password"})
+            )
+            .await
+            .0
+            .is_success());
+        let user = api.login(name, "sample-password").await.1.unwrap();
+        let (s, list) = api.get(&user, &processing_alerts).await;
+        let status = api
+            .post(
+                Some(&user),
+                &format!("{processing_alerts}/seen"),
+                ids.clone(),
+            )
+            .await
+            .0;
+        if role == "member" {
+            assert_eq!(s, reqwest::StatusCode::FORBIDDEN);
+            assert_eq!(status, reqwest::StatusCode::FORBIDDEN);
+        } else {
+            assert!(s.is_success() && status.is_success());
+            assert_eq!(list["alerts"], json!([]));
+        }
+    }
+    assert_eq!(api.get(&root, "/kurucho/badge").await.1["workspaces"][p], 1);
+    assert!(api
+        .post(Some(&root), &format!("{processing_alerts}/seen"), ids)
+        .await
+        .0
+        .is_success());
+    let after = api.get(&root, "/kurucho/badge").await.1;
+    assert_eq!(after["workspaces"][p], 0);
+    assert_eq!(after["workspaces"][r], 1);
+    assert_eq!(
+        api.get(&root, &processing_alerts).await.1["alerts"][0]["read"],
+        true
+    );
+
+    // Opening KuruCho scans the detached runs. It cannot consume either decision.
+    api.post(Some(&root), "/kurucho", json!({})).await;
+    let events = api.get(&root, &research_alerts).await.1;
+    assert_eq!(events["alerts"][1]["read"], false);
+}
+
+#[tokio::test]
 async fn approvals_in_chat_resolve_once_and_clarify_ambiguous_targets() {
     let (_dir, api, rt) = start().await;
     let root = login(&api).await;

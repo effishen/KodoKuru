@@ -95,6 +95,53 @@ An admin can link a remote sender by its certificate fingerprint. Names can chan
 Store only the association with the SSH machine in the vault. Leave reports and service settings in the monitoring database.
 A link grants no permission. Disabling monitoring keeps SSH available. Removing SSH preserves monitoring and history.
 
+### Portable workspace update
+
+Open **Export Markdown** from one workspace menu or its settings. The current workspace supplies the only ID.
+Give the user a choice of memory, progress and history sections. Keep global diagnostics separate.
+Start with the ledger, checklist, task board and latest check. Offer saved facts, the latest context summary,
+delivery names, test definitions and a choice of recent or full chat history.
+
+1. Add a read-only Markdown endpoint under the workspace. Check access and reject unknown or empty selections.
+   Use the existing workspace records and public history. Exclude rewound chat, helpers, reasoning, prompts, file contents and tool logs.
+   Remove known secret values. Label each record with its source, time or status where available.
+2. Add the workspace controls. Preview the exact Markdown as plain text. Download a UTF-8 file without contacting an external service.
+   Warn that selected records can contain private text. Keep unsaved settings intact.
+3. Use the development VM to check the selected sections, chronology, secret removal and isolation with two users.
+   Download a real file on desktop and mobile. Compare it with the preview and check the diagnostic ZIP separately.
+
+### Workspace replies and access in the sidebar
+
+Show the signed-in user which workspaces have an unread reply and which workspaces each one can read.
+Use the main agent's final reply notification. An idle status alone can also mean a stopped run.
+Save the public reply sequence and each user's last read sequence in the existing workspace database metadata.
+Start with new replies only. A conversation rewind removes the marker if it hides that reply.
+
+Return the unread sequence in the authorized workspace list. Acknowledge only that sequence for the current user.
+Keep the marker across reloads. Clear it when the reply is in view in the focused chat.
+Keep active status indicators and notification preferences independent.
+Show only available outgoing references under **Reads**. Keep incoming access in Workspace settings.
+
+In the development VM, test the database and HTTP routes first. Check two accounts and late acknowledgements.
+Then build the web UI and server. Check switching chats, scrolling, hidden tabs and settings on desktop and mobile.
+Test long names, changes to access and both color themes.
+
+### Notifications by source
+
+Keep each administrator's alert history in the existing private desk. Start observation with the sidebar.
+Give each alert a stable ID and a source. Keep old targeted alerts with their workspace or agent.
+Show errors, inactivity and approvals beside the affected workspace or agent.
+Record a successful delegated approval there even if the watch acts before the next status check.
+Keep watch changes, task dispatch and KuruCho replies beside KuruCho.
+Use the existing unread reply indicator for ordinary workspace replies to avoid duplicate notices.
+
+Fetch counts for the sidebar. Load the details for one source when the user opens its notifications.
+Mark only the listed IDs for that account and source. Preserve unread notices when the read history fills up.
+A visible reply clears only its own reply marker. Opening or closing a notification list leaves it unread.
+
+Test two workspaces, two administrators, a member, a direct approval and a watch.
+Check a late read action, a reload and the two sidebar layouts in the browser.
+
 ### Sidebar activity
 
 Label the sidebar **Engines**. Notify the browser when requests start and finish, including early exits.

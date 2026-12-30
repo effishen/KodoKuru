@@ -193,6 +193,11 @@ async fn run_inner(ws: &Arc<Workspace>, agent_id: &str, ctl: &RunCtl) -> Result<
         ws.finish_task(agent_id, &task);
         let answer = answer?;
         if agent.is_main() && ws.eval_mode.is_none() && !answer.trim().is_empty() {
+            if !ws.is_standing() {
+                if let Err(e) = store.record_reply(agent_id, inputs_after) {
+                    tracing::warn!("could not record the final reply for the sidebar: {e:#}");
+                }
+            }
             ws.rt.publish(Some(ws.id()), Live::Reply {
                 nonce: format!("{:032x}", rand::random::<u128>()),
                 admin: None,

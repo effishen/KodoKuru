@@ -21,6 +21,7 @@ mod api;
 pub mod auth;
 pub mod export;
 mod files;
+mod markdown;
 pub mod tls;
 
 use anyhow::Result;
@@ -156,7 +157,9 @@ pub fn router(state: AppState) -> Router {
             "/workspaces/{id}/settings",
             put(put_settings).patch(patch_settings),
         )
+        .route("/workspaces/{id}/export/markdown", post(markdown::export))
         .route("/workspaces/{id}/events", get(get_events))
+        .route("/workspaces/{id}/replies/{seq}/read", put(mark_reply_read))
         .route("/workspaces/{id}/messages", post(post_message))
         .route("/workspaces/{id}/stop", post(stop_agent))
         .route("/workspaces/{id}/skills", get(workspace_skills))

@@ -371,7 +371,12 @@ fn apply(
             format!("KuruCho approved this request at the direct instruction of admin {uid}.");
         if w.resolve_approval(id, true, &note, None).is_ok() {
             count += 1;
-            alert(d, w.id(), format!("{} · Approved request {id}.", w.name()));
+            alert(
+                d,
+                AlertSource::Workspace,
+                w.id(),
+                format!("{} · KuruCho approved request {id}.", w.name()),
+            );
         }
     }
     Ok(format!(

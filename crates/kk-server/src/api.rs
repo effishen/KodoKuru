@@ -1712,6 +1712,16 @@ fn workspace_status(w: &kk_agent::Workspace, agents: &[AgentInfo]) -> serde_json
     }
 }
 
+pub async fn mark_reply_read(
+    State(st): State<AppState>,
+    a: Authed,
+    Path((id, seq)): Path<(String, i64)>,
+) -> R {
+    let w = ws(&st, &a, &id).await?;
+    let read = w.store().mark_reply_read(&a.user.id, seq)?;
+    Ok(Json(json!({"read": read})))
+}
+
 pub async fn list_workspaces(State(st): State<AppState>, a: Authed) -> R {
     let mut out = Vec::new();
     let all = st.rt.workspaces().await;
@@ -1749,6 +1759,7 @@ pub async fn list_workspaces(State(st): State<AppState>, a: Authed) -> R {
             "reference_scope": manifest.reference_scope,
             "reference_exclusions": manifest.reference_exclusions,
             "read_by": read_by,
+            "unread_reply": w.store().unread_reply(&a.user.id)?,
             "status": status,
             "id": w.id(),
             "name": w.name(),

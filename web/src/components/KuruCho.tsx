@@ -6,9 +6,10 @@ import {
   useState,
 } from "react";
 import { confirmDialog } from "./Dialog";
+import { NotificationButton, type Badge, type Notice } from "./Notifications";
 import { api } from "../api";
 import { HostLabel } from "./Auth";
-import { ChatComposer, ChatMenus, ChatReply, JumpToLatest, QuestionBubble } from "./Chat";
+import { ChatComposer, ChatMenus, ChatReply, JumpToLatest, QuestionBubble, watchReply } from "./Chat";
 import { Help } from "./Field";
 import type { Usage } from "../types";
 import { Close, Gear, Menu, Panel, Plus, StopIcon } from "./Icons";
@@ -86,7 +87,6 @@ type Options = {
   links: { project: string; needs: string }[];
 };
 type Pending = { question: string; at: number; queued?: boolean };
-type Badge = { count: number; queued?: boolean; waiting?: boolean; generation?: number };
 type ApprovalWatch = { id: string; name: string; target: string; until: number | null; can_finish: boolean; until_completion: boolean; approved: number };
 type Desk = {
   watches?: ApprovalWatch[];
@@ -102,7 +102,8 @@ type Desk = {
     at: number;
     sent: number | null;
   }[];
-  alerts: { at: number; target: string; text: string; read: boolean }[];
+  alerts: Notice[];
+  unread_reply?: number | null;
   engines: {
     id: string;
     kind: string;
@@ -189,11 +190,15 @@ type Visit = (id: string) => void;
 export function KuruChoLink({
   active,
   open,
+  badge,
+  openAlerts,
 }: {
   active: boolean;
   open: (voice: boolean) => void;
+  badge: Badge;
+  openAlerts: () => void;
 }) {
-  const [{ count, waiting }, setBadge] = useState<Badge>({ count: 0 });
+  const { count, waiting, unread_reply } = badge;
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (
@@ -210,27 +215,6 @@ export function KuruChoLink({
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, [open]);
-  useEffect(() => {
-    if (active) return;
-    let watching = true;
-    const refresh = () => {
-      if (!document.hidden)
-        api
-          .get<Badge>(root + "/badge")
-          .then((r) => {
-            if (watching) setBadge(r);
-          })
-          .catch(() => {});
-    };
-    refresh();
-    const timer = setInterval(refresh, waiting ? 2500 : 15000);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      watching = false;
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, [active, waiting]);
   return (
     <div className={"kc-launch" + (active ? " on" : "")}>
       <button
@@ -243,12 +227,9 @@ export function KuruChoLink({
         {!active && waiting && (
           <span className="spinner" role="status" aria-label="Waiting for KuruCho" />
         )}
-        {!active && count > 0 && (
-          <span className="kc-count" aria-label={count + " unread alerts"}>
-            {count}
-          </span>
-        )}
+        {!!unread_reply && <span className="ws-unread">Unread</span>}
       </button>
+      {count > 0 && <NotificationButton name="KuruCho" count={count} open={openAlerts} />}
       <button
         className="icon-btn"
         title="Talk to KuruCho (Alt + Shift + K)"
@@ -278,6 +259,9 @@ function Waiting({ at, queued }: { at: number; queued?: boolean }) {
 }
 
 export function KuruCho({
+  refreshNotices,
+  showAlerts,
+  onAlertsHandled,
   voice,
   onVoiceHandled,
   question,
@@ -290,6 +274,9 @@ export function KuruCho({
   setPanelOpen,
   panel,
 }: {
+  refreshNotices: () => void;
+  showAlerts: boolean;
+  onAlertsHandled: () => void;
   voice: boolean;
   onVoiceHandled: () => void;
   question: string;
@@ -532,6 +519,24 @@ export function KuruCho({
     requestAnimationFrame(() => input.current?.focus());
   };
   const unread = data?.alerts.filter((a) => !a.read).length || 0;
+  useEffect(() => {
+    if (!showAlerts) return;
+    setPage("Alerts");
+    setPanelOpen(true);
+    onAlertsHandled();
+  }, [showAlerts, setPanelOpen, onAlertsHandled]);
+  useEffect(() => {
+    if (data) refreshNotices();
+  }, [data?.generation, data?.unread_reply, unread, !!pending, refreshNotices]);
+  const reply = data?.unread_reply;
+  useEffect(() => {
+    if (!reply || (narrow && panelOpen)) return;
+    const row = log.current?.querySelector(`[data-reply="${reply}"] .md`);
+    if (row) return watchReply(row, `${root}/replies/${reply}/read`, () => {
+      setData(d => d?.unread_reply === reply ? { ...d, unread_reply: null } : d);
+      refreshNotices();
+    });
+  }, [reply, narrow, panelOpen, refreshNotices]);
   const [watchBusy, setWatchBusy] = useState(false);
   const changeWatch = async (id: string) => {
     if (watchBusy) return;
@@ -652,7 +657,7 @@ export function KuruCho({
                     <div className="row user" title={stamp(t.at)}>
                       <QuestionBubble text={t.question} />
                     </div>
-                    <ChatReply text={t.answer} crew usage={t.usage?.at(-1)} earlier={t.usage?.slice(0, -1)} />
+                    <ChatReply text={t.answer} seq={i === data.chat.length - 1 ? reply ?? undefined : undefined} crew usage={t.usage?.at(-1)} earlier={t.usage?.slice(0, -1)} />
                     {!!t.sources?.length && (
                       <UpdateSources sources={t.sources} />
                     )}
@@ -852,7 +857,9 @@ export function KuruCho({
                       {unread > 0 && (
                         <button
                           className="link"
-                          onClick={() => run(() => api.post(root + "/seen"))}
+                          onClick={() => run(() => api.post(root + "/seen", {
+                            ids: data.alerts.filter(a => !a.read).map(a => a.id),
+                          }))}
                         >
                           Mark all read
                         </button>
@@ -860,12 +867,12 @@ export function KuruCho({
                     </div>
                     {!data.alerts.length && (
                       <p className="muted">
-                        No alerts. I’ll flag approvals, errors, quiet runs and
-                        replies here.
+                        No KuruCho alerts. Check the bell beside a workspace or
+                        agent for its notifications.
                       </p>
                     )}
-                    {[...data.alerts].reverse().map((a, i) => (
-                      <div className="kc-alert" key={i}>
+                    {[...data.alerts].reverse().map(a => (
+                      <div className="kc-alert" key={a.id}>
                         <div>
                           <div className="small muted">
                             {stamp(a.at)}

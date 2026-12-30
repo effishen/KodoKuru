@@ -1,7 +1,9 @@
+import { Help } from "./components/Field";
 import { useReplyNotifications } from "./components/ReplyNotifications";
 import { useFonts, type Fonts } from "./components/Appearance";
 import { useSoftwareUpdate } from "./components/SoftwareUpdate";
 import { KuruCho, KuruChoLink } from "./components/KuruCho";
+import { NotificationButton, WorkspaceNotifications, useNotifications } from "./components/Notifications";
 import { EngineUsage } from "./components/EngineUsage";
 import {
   AgentList,
@@ -26,9 +28,11 @@ import { HostLabel, Login, ServerIdentity, Setup } from "./components/Auth";
 import { Chat, stateLabel } from "./components/Chat";
 import { WorkspaceScreen, type ScreenTarget } from "./components/Screen";
 import {
+  Bell,
   Chevron,
   Close,
   Dots,
+  Download,
   Gear,
   Logo,
   Panel,
@@ -49,6 +53,7 @@ import {
   EngineSelect,
   Settings,
   WorkspaceSettingsPage,
+  type WsTab,
 } from "./components/Settings";
 import { Explorer, ExplorerWindow } from "./components/Explorer";
 import { useEngineCatalog, workspaceEngines } from "./components/Engines";
@@ -455,6 +460,29 @@ const dotClass = (s: WorkspaceStatus) =>
       ? "waiting"
       : s.state;
 
+function WorkspaceReads({ workspace, open }: { workspace: WorkspaceSummary; open: () => void }) {
+  const names = (workspace.references ?? [])
+    .filter((r) => r.available)
+    .map((r) => r.title ?? r.name);
+  if (!names.length) return null;
+  const all = names.join(", ");
+  const more = names.length > 2 || (names.length === 2 && all.length > 16);
+  return (
+    <div className="ws-reads">
+      <button type="button" className="ws-reads-link" onClick={open}
+        aria-label={`${workspace.name} reads ${all}. Open Workspace access`}>
+        <span aria-hidden="true">↗</span> Reads
+        <bdi>{more ? names[0] : all}</bdi>
+        {more && <span>+{names.length - 1}</span>}
+      </button>
+      <Help label={`what ${workspace.name} reads`}>
+        <bdi>{workspace.name}</bdi> can read the files and conversations of <bdi>{all}</bdi>.
+        {" "}Select Reads to open Workspace access.
+      </Help>
+    </div>
+  );
+}
+
 function useUiPrefs() {
   const [ui, saveUi] = useState<UiPrefs>({});
   const [loaded, setLoaded] = useState(false);
@@ -623,7 +651,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const [talk, setTalk] = useState(false);
   const [chiefText, setChiefText] = useState("");
   const [wsSettings, setWsSettings] = useState<{
-    id: string; rename?: boolean; refs?: boolean;
+    id: string; rename?: boolean; tab: WsTab;
   } | null>(null);
   const setWsId = useCallback(
     (workspace: string | null) => {
@@ -687,26 +715,32 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   }, []);
   // The sidebar's per-workspace menu, and the settings it opens.
   const [wsMenu, setWsMenu] = useState<{ at: MenuAt; id: string } | null>(null);
-  const openWorkspaceSettings = (id: string, rename = false) => {
+  const openWorkspaceSettings = (id: string, page: WsTab | "rename" = "agent") => {
     setNav(false);
     setPanelOverlay(false);
     setSettings(false);
     setSettingsAt(undefined);
     setWsId(id);
-    setWsSettings({ id, rename });
+    setWsSettings({ id, rename: page === "rename", tab: page === "rename" ? "agent" : page });
   };
   useEffect(() => {
     if (settings) setWsSettings(null);
     if (settings || screen?.workspace !== wsId) setScreen(null);
   }, [settings, screen, wsId]);
 
-  const loadWs = useCallback(
-    () =>
-      api
-        .get<{ workspaces: WorkspaceSummary[] }>("/workspaces")
-        .then((r) => setWorkspaces(r.workspaces)),
-    [],
-  );
+  // Ignore an older list response after a newer load or a read acknowledgement.
+  const listVersion = useRef(0);
+  const loadWs = useCallback(async () => {
+    const version = ++listVersion.current;
+    const r = await api.get<{ workspaces: WorkspaceSummary[] }>("/workspaces");
+    if (version === listVersion.current) setWorkspaces(r.workspaces);
+  }, []);
+  const onReplyRead = useCallback((id: string, seq: number) => {
+    setWorkspaces((items) => items.map((w) =>
+      w.id === id && w.unread_reply === seq ? { ...w, unread_reply: null } : w
+    ));
+    void loadWs().catch(() => {}); // Also pick up a newer reply from a concurrent run.
+  }, [loadWs]);
   useEffect(() => {
     loadWs();
   }, [loadWs]);
@@ -718,6 +752,15 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const vmChecked = vmLive === undefined ? app.vm_checked : vmLive;
   const me = app.user ?? null;
   const isAdmin = me?.role === "admin";
+  const notices = useNotifications(isAdmin);
+  const [showChiefAlerts, setShowChiefAlerts] = useState(false);
+  const [noticeId, setNoticeId] = useState<string | null>(null);
+  const noticeFor = isAdmin && workspaces.find(w => w.id === noticeId);
+  const noticeButton = (w: WorkspaceSummary) => {
+    const count = notices.badge.workspaces?.[w.id];
+    if (count == null || (!count && !w.standing)) return null;
+    return <NotificationButton name={w.name} count={count} open={() => setNoticeId(w.id)} />;
+  };
   const updater = useSoftwareUpdate(app, connected);
   const updateReady = isAdmin && updater.status?.phase === "ready";
   const openChief = useCallback((voice: boolean) => {
@@ -854,12 +897,15 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
             <Grip />
           </button>
           <button
-            className={`ws-item ${w.id === wsId ? "on" : ""}`}
+            className={`ws-item ${w.id === wsId ? "on" : ""} ${w.unread_reply ? "unread" : ""}`}
             onClick={() => (setWsId(w.id), setSettings(false), setSettingsAt(undefined))}
           >
             <span className={`status-dot ${dotClass(st(w))}`} />
             <span className="ws-text">
-              <span className="ws-name">{w.name}</span>
+              <span className="ws-name-line">
+                <span className="ws-name">{w.name}</span>
+                {!!w.unread_reply && <span className="ws-unread">Unread</span>}
+              </span>
               {st(w).state !== "idle" && (
                 <span
                   className={`ws-status ${st(w).state}`}
@@ -870,6 +916,8 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
               )}
             </span>
           </button>
+          {noticeButton(w)}
+          <WorkspaceReads workspace={w} open={() => openWorkspaceSettings(w.id, "refs")} />
           <button
             className="icon-btn small ws-more"
             title="Workspace menu"
@@ -986,10 +1034,10 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
     let t: number | undefined;
     const off = live.subscribe((m) => {
       if (
-        m.live === "event" &&
-        ["run_state", "approval_requested", "approval_resolved"].includes(
-          m.event?.type,
-        )
+        m.live === "resync" || m.live === "connected" ||
+        (m.live === "reply" && m.workspace_id) ||
+        (m.live === "event" &&
+          ["run_state", "approval_requested", "approval_resolved", "rewind"].includes(m.event?.type))
       ) {
         window.clearTimeout(t);
         t = window.setTimeout(loadWs, 300);
@@ -999,8 +1047,13 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   }, [loadWs]);
   useEffect(() => {
     // And a slow poll as a fallback.
-    const t = window.setInterval(loadWs, 15000);
-    return () => window.clearInterval(t);
+    const sync = () => { void loadWs().catch(() => {}); };
+    const t = window.setInterval(sync, 15000);
+    window.addEventListener("focus", sync);
+    return () => {
+      window.clearInterval(t);
+      window.removeEventListener("focus", sync);
+    };
   }, [loadWs]);
 
   const logout = async () => {
@@ -1034,7 +1087,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           // A choice closes the narrow sidebar; menus, hide/show and drag
           // handles do not.
           (e.target as HTMLElement).closest(
-            "button:not(.ws-more):not(.group-toggle):not(.drag-handle)",
+            "button:not(.ws-more):not(.group-toggle):not(.drag-handle):not(.inline-help):not(.notice-button)",
           ) && setNav(false)
         }
       >
@@ -1042,7 +1095,17 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           <Logo /> <span>KodoKuru</span>
           <HostLabel />
         </div>
-        {isAdmin && <KuruChoLink active={chief && !settings} open={openChief} />}
+        {isAdmin && (
+          <KuruChoLink
+            active={chief && !settings}
+            open={openChief}
+            badge={notices.badge}
+            openAlerts={() => {
+              openChief(false);
+              setShowChiefAlerts(true);
+            }}
+          />
+        )}
         <div className="side-scroll">
           <SidebarSection
             item="workspace"
@@ -1092,6 +1155,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
                 feed={feed}
                 active={wsId}
                 choose={openAgent}
+                noticeButton={noticeButton}
                 edit={(w) => {
                   setNav(false);
                   setEditor(w);
@@ -1141,6 +1205,18 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
         </div>
       </aside>
 
+      {noticeFor && (
+        <WorkspaceNotifications
+          key={noticeFor.id}
+          workspace={noticeFor}
+          close={() => setNoticeId(null)}
+          refresh={notices.refresh}
+          visit={() => {
+            setNoticeId(null);
+            openAgent(noticeFor);
+          }}
+        />
+      )}
       {wsMenu && (
         <ContextMenu
           at={wsMenu.at}
@@ -1151,10 +1227,20 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
               icon: <Gear />,
               onClick: () => openWorkspaceSettings(wsMenu.id),
             },
+            ...(isAdmin ? [{
+              label: "Notifications",
+              icon: <Bell />,
+              onClick: () => setNoticeId(wsMenu.id),
+            }] : []),
+            {
+              label: "Export Markdown",
+              icon: <Download />,
+              onClick: () => openWorkspaceSettings(wsMenu.id, "markdown"),
+            },
             {
               label: "Rename workspace",
               icon: <Pencil />,
-              onClick: () => openWorkspaceSettings(wsMenu.id, true),
+              onClick: () => openWorkspaceSettings(wsMenu.id, "rename"),
             },
             {
               label: "Delete workspace…",
@@ -1172,7 +1258,8 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
             wsId={editing.id}
             name={editing.name}
             rename={wsSettings.rename}
-            initialRefs={wsSettings.refs}
+            tab={wsSettings.tab}
+            setTab={(tab) => setWsSettings({ ...wsSettings, tab })}
             openNav={() => setNav(true)}
             isAdmin={isAdmin}
             workspaces={ordinary}
@@ -1186,6 +1273,9 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
       )}
       {chief && !settings ? (
         <KuruCho
+          refreshNotices={notices.refresh}
+          showAlerts={showChiefAlerts}
+          onAlertsHandled={() => setShowChiefAlerts(false)}
           voice={talk}
           onVoiceHandled={() => setTalk(false)}
           question={chiefText}
@@ -1279,7 +1369,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
                       .join(
                         ", ",
                       )}. Its agent sees their conversation and files, read-only.`}
-                    onClick={() => setWsSettings({ id: detail.manifest.id, refs: true })}
+                    onClick={() => openWorkspaceSettings(detail.manifest.id, "refs")}
                   >
                     Reads{" "}
                     {summary.references
@@ -1292,7 +1382,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
                   <button
                     className="pill ref-pill"
                     title={`Read by: ${summary.read_by.map((r) => r.name).join(", ")}. They can see this workspace's conversation and files, and their agents can ask questions here. Vault secrets are never visible to agents.`}
-                    onClick={() => setWsSettings({ id: detail.manifest.id, refs: true })}
+                    onClick={() => openWorkspaceSettings(detail.manifest.id, "refs")}
                   >
                     Read by {summary.read_by.map((r) => r.name).join(", ")}
                   </button>
@@ -1352,6 +1442,9 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
               }
               events={events}
               history={chatHistory}
+              unreadReply={noticeFor || editing || creating || editor || explorer || expanded ||
+                (narrow && (nav || panelOpen)) ? null : summary?.unread_reply}
+              onReplyRead={onReplyRead}
               streams={streams}
               showInternal={showInternal}
               phases={phases}

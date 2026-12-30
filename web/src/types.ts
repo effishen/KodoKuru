@@ -438,6 +438,8 @@ export interface WorkspaceSummary {
   running: number;
   approvals: number;
   status?: WorkspaceStatus;
+  /** Latest completed reply that this account has not viewed. */
+  unread_reply?: number | null;
   /** Owning user's id ("" = admins only). */
   owner: string;
   owner_name: string | null;

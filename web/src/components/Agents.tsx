@@ -141,12 +141,14 @@ export function AgentList({
   feed,
   active,
   choose,
+  noticeButton,
   edit,
 }: {
   items: WorkspaceSummary[];
   feed: MonitorFeed;
   active: string | null;
   choose: (w: WorkspaceSummary) => void;
+  noticeButton: (w: WorkspaceSummary) => React.ReactNode;
   edit: (w: WorkspaceSummary) => void;
 }) {
   return (
@@ -208,6 +210,7 @@ export function AgentList({
                 </span>
               )}
             </button>
+            {noticeButton(w)}
             <button
               className="icon-btn small"
               aria-label={"Edit " + w.name}

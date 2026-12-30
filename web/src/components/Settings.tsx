@@ -9,6 +9,7 @@ import { VmCheck } from "./VmCheck";
 import { Download, Menu, Pencil } from "./Icons";
 import { confirmDialog } from "./Dialog";
 import { WorkspaceReferences } from "./References";
+import { WorkspaceExport } from "./WorkspaceExport";
 import { ReplySettings } from "./ReplyNotifications";
 import { Appearance, type AppearanceProps } from "./Appearance";
 import { GitHub } from "./GitHub";
@@ -1909,19 +1910,19 @@ function Evals() {
 
 /** One workspace's settings, opened from its menu in the sidebar. */
 export function WorkspaceSettingsPage({
-  wsId, name, rename, initialRefs, openNav, onClose, ...props
+  wsId, name, rename, tab, setTab, openNav, onClose, ...props
 }: {
   wsId: string;
   name: string;
   rename?: boolean;
-  initialRefs?: boolean;
+  tab: WsTab;
+  setTab: (tab: WsTab) => void;
   openNav: () => void;
   isAdmin: boolean;
   workspaces: WorkspaceSummary[];
   onClose: () => void;
   onChanged: () => void;
 }) {
-  const [tab, setTab] = useState<WsTab>(initialRefs ? "refs" : "agent");
   const [edit, setEdit] = useState(rename ? { previous: name, value: name } : null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -1965,22 +1966,24 @@ export function WorkspaceSettingsPage({
       groups={WS_GROUPS} labels={WS_LABELS} tab={tab} setTab={setTab}>
       <div className="settings-body ws-settings-body">
         <h2>{WS_LABELS[tab]}</h2>
+        {tab === "markdown" && <WorkspaceExport id={wsId} name={name} />}
         <WorkspaceSettingsView wsId={wsId} tab={tab} {...props} />
       </div>
     </SettingsPage>
   );
 }
 
-type WsTab =
+export type WsTab =
   | "agent"
   | "engines"
   | "checks"
   | "permissions"
   | "refs"
+  | "markdown"
   | "advanced";
 const WS_GROUPS: SettingsGroup<WsTab>[] = [
   ["Workflow", ["agent", "engines", "checks"]],
-  ["Workspace", ["permissions", "refs", "advanced"]],
+  ["Workspace", ["permissions", "refs", "markdown", "advanced"]],
 ];
 const WS_LABELS: Record<WsTab, string> = {
   agent: "Agent",
@@ -1988,6 +1991,7 @@ const WS_LABELS: Record<WsTab, string> = {
   checks: "Checks",
   permissions: "Permissions",
   refs: "Workspace access",
+  markdown: "Export Markdown",
   advanced: "Advanced",
 };
 
@@ -2164,7 +2168,7 @@ function WorkspaceSettingsView({
           onChanged={onChanged}
         />
       </div>
-      <div className="ws-section" hidden={tab === "refs"}>
+      <div className="ws-section" hidden={tab === "refs" || tab === "markdown"}>
         <div className="form ws-fields" key={tab}>
           {tab === "agent" && (
             <>

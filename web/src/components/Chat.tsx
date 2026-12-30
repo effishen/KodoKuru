@@ -444,14 +444,15 @@ function SpeedLine({ usage }: { usage?: Usage | null }) {
   );
 }
 
-export function ChatReply({ text, usage, earlier, crew }: {
+export function ChatReply({ text, usage, earlier, crew, seq }: {
   text: string;
+  seq?: number;
   usage?: Usage | null;
   earlier?: Usage[];
   crew?: boolean;
 }) {
   return (
-    <div className="row assistant">
+    <div className="row assistant" data-reply={seq}>
       <Markdown text={text} allowImages={!crew} />
       <SpeedLine usage={usage} />
       {!!earlier?.length && (
@@ -1275,7 +1276,7 @@ function Timeline({
         }
         if (hasText) {
           reply(
-            <ChatReply key={e.seq} text={e.content} usage={!hasCalls ? e.usage : null} />,
+            <ChatReply key={e.seq} seq={e.seq} text={e.content} usage={!hasCalls ? e.usage : null} />,
           );
         } else if (!thinking && !hasCalls && e.usage) {
           // Some CLIs report usage in a completion event after the reply.
@@ -2289,9 +2290,56 @@ export function JumpToLatest({
   );
 }
 
+// A workspace can stay mounted behind settings, a dialog or another tab.
+// Acknowledge the actual reply only while its text is visible in the chat.
+export function watchReply(row: Element, path: string, read: () => void) {
+  let timer: number | undefined;
+  let disposed = false;
+  let pending = false;
+  const check = async () => {
+    if (disposed || pending || document.hidden || !document.hasFocus()) return;
+    const rect = row.getBoundingClientRect();
+    const chat = row.closest(".chat-scroll")?.getBoundingClientRect();
+    if (!chat) return;
+    const top = Math.max(rect.top, chat.top, 0);
+    const bottom = Math.min(rect.bottom, chat.bottom, window.innerHeight);
+    if (bottom <= top) return;
+    const front = document.elementFromPoint(rect.left + rect.width / 2, (top + bottom) / 2);
+    if (!row.contains(front)) {
+      timer = window.setTimeout(check, 750);
+      return;
+    }
+    pending = true;
+    try {
+      await api.put(path, {});
+      read();
+    } catch {
+      pending = false;
+      if (!disposed) timer = window.setTimeout(check, 5000);
+    }
+  };
+  const schedule = () => {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(check, 200);
+  };
+  const observer = new IntersectionObserver(schedule);
+  observer.observe(row);
+  window.addEventListener("focus", schedule);
+  document.addEventListener("visibilitychange", schedule);
+  return () => {
+    disposed = true;
+    window.clearTimeout(timer);
+    observer.disconnect();
+    window.removeEventListener("focus", schedule);
+    document.removeEventListener("visibilitychange", schedule);
+  };
+}
+
 export function Chat({
   ws,
   suspended,
+  unreadReply,
+  onReplyRead,
   history,
   events,
   streams,
@@ -2300,6 +2348,8 @@ export function Chat({
 }: {
   ws: WorkspaceDetail;
   suspended?: boolean;
+  unreadReply?: number | null;
+  onReplyRead: (id: string, seq: number) => void;
   history: History;
   events: KEvent[];
   streams: Record<string, Stream>;
@@ -2318,6 +2368,14 @@ export function Chat({
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const { press, onPointerDown } = useApprovalPress(scroller, stick);
+  useEffect(() => {
+    if (!history.ready || !unreadReply) return;
+    const row = scroller.current?.querySelector(`[data-reply="${unreadReply}"] .md`);
+    if (row) {
+      const id = ws.manifest.id;
+      return watchReply(row, `/workspaces/${id}/replies/${unreadReply}/read`, () => onReplyRead(id, unreadReply));
+    }
+  }, [history.ready, events.length, ws.manifest.id, unreadReply, onReplyRead]);
   const previousTop = useRef(0);
   const extraPages = useRef(2);
   const ctx: Ctx = { ws, events, streams, showInternal };

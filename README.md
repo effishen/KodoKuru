@@ -242,6 +242,44 @@ When a workspace, agent or KuruCho replies in the background, the tab title chan
 A desktop notification hides the project name and reply text. Select it to open the chat.
 If your browser blocks desktop notifications, check the tab title.
 
+### Unread replies in the sidebar
+
+A blue ring and **Unread** mark a new reply when a workspace finishes work.
+Working, approval, pause and error indicators keep their own colors.
+Open the chat and bring the reply into view to clear the marker for your account.
+The marker works across reloads and devices, even with desktop notifications off.
+Tracking starts with the first new reply after the update.
+
+### Notifications for administrators
+
+Select the bell beside a workspace or agent to see its alerts.
+The number includes approvals that KuruCho handled for you. Opening the list or reading a reply keeps the notices.
+Select **Mark all read** to clear the count for the listed notices only.
+Use **⋯ → Notifications** to check the workspace history again.
+
+The bell beside **KuruCho** opens its own **Alerts** tab for watch changes and task dispatch updates.
+**Unread** beside KuruCho indicates a new chat reply. Bring the reply into view to clear that marker.
+Each administrator has separate counts. KodoKuru keeps unread notices and the latest 100 read notices for that account.
+
+## Export a project update as Markdown
+
+1. Open **⋯** beside the workspace name. Select **Export Markdown**.
+   You can also open **Workspace settings → Export Markdown**.
+2. Choose the sections for that workspace. The defaults include progress and project memory.
+   Add delivery names, test definitions, saved facts, the latest saved context summary or chat messages as needed.
+   A summary can cover messages outside the selected chat range.
+3. Select **Preview** to check the Markdown. The records can contain private text and pasted code.
+   Use **Back** to change the selection.
+4. Select **Download .md**. The file uses UTF-8. KodoKuru sends nothing to an external service.
+
+To bring another assistant up to date, attach the file to your conversation or paste its text.
+You can ask, “Use this project update as background. What changed, what remains open and which decisions should we keep?”
+
+Each file covers one workspace. Repeat these steps for another project.
+The export uses saved records. It does not start a model or open files.
+It excludes tool logs, private reasoning and internal messages. KodoKuru filters known secret values.
+Check the text before sharing it. **Settings → Export** still creates the separate diagnostic ZIP.
+
 ## Review chat activity
 
 Open a workspace or agent to see the latest messages first. Scroll up near the start of the chat to load earlier messages, or select **Load earlier messages**. The chat keeps your place. If a page fails to load, select **Try again**. This only changes what the browser loads. Your saved history and the model’s context stay the same.
@@ -358,6 +396,10 @@ Before a rebuild or removal, copy anything you need from the VM disk to a shared
 You can also ask in chat. For example, “Rebuild the dev VM from its saved recipe, then check that Unicorn imports.” The agent can use `env_list`, `env_rebuild` and `env_remove`. Both destructive actions require your approval each time, even if you allow automatic VM creation.
 
 ## Workspace access
+
+The sidebar shows **Reads** under each workspace with access to other workspaces.
+Select **ⓘ** to see the full list. Select **Reads** to open **Workspace access**.
+That page also shows which workspaces can read this one.
 
 In **New workspace** or **Workspace settings → Workspace access**, choose what this workspace can read. The direction matters. A workspace you select does not gain access to yours.
 
@@ -571,7 +613,7 @@ Save the settings. A model change prevents replay of earlier review answers to a
 **A watch can approve paid calls, remote commands and VM deletion.** It continues when you close the tab.
 Say “Stop the watch” or select **Stop watch** to prevent further approvals. Earlier decisions stay in effect.
 A restart, loss of admin access or a change of workspace identity ends the watch.
-Check **Alerts** and the target history for each decision.
+Check the bell beside the workspace and its history for each decision.
 
 ### Talk to KuruCho
 
@@ -584,7 +626,7 @@ For a speech server, add an engine with `kind = "stt"` in **Settings → Engines
 Use a server that accepts WAV files at `/audio/transcriptions` under its API base URL.
 Select it for speech input. Tap the microphone again to finish a recording. The server option records up to one minute.
 
-KodoKuru creates `kurucho.db` in your data home on first use. It keeps separate settings, notes, links, alerts, task records and the last 100 exchanges for each admin. Keep the file private like workspace history. KodoKuru does not store audio. **Clear chat history** keeps tasks and settings.
+KodoKuru creates `kurucho.db` in your data home when the administrator sidebar first checks notifications. It keeps separate settings, notes, links, alerts, task records and the last 100 exchanges for each admin. Keep the file private like workspace history. KodoKuru does not store audio. **Clear chat history** keeps tasks and settings.
 
 ## Agents
 

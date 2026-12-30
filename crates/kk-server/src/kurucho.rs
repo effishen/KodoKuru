@@ -45,6 +45,9 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/kurucho/chat", post(chat).delete(clear))
         .route("/kurucho/seen", post(seen))
+        .route("/kurucho/replies/{seq}/read", axum::routing::put(reply_read))
+        .route("/workspaces/{id}/alerts", get(workspace_alerts))
+        .route("/workspaces/{id}/alerts/seen", post(workspace_seen))
         .route("/kurucho/watches", post(approvals::start))
         .route(
             "/kurucho/watches/{id}",
@@ -77,6 +80,8 @@ struct Desk {
     pending: Option<Pending>,
     jobs: Vec<Job>,
     alerts: Vec<Alert>,
+    #[serde(default)]
+    unread_reply: Option<u64>,
     observed: BTreeMap<String, String>,
     generation: u64,
 }
@@ -122,6 +127,7 @@ impl Desk {
                 self.chat.remove(0);
             }
             self.generation += 1;
+            self.unread_reply = Some(self.generation);
         }
     }
 }
@@ -310,12 +316,30 @@ struct Job {
     sent: Option<i64>,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum AlertSource {
+    // Older alerts have only a target. Keep them beside that target.
+    #[default]
+    Workspace,
+    KuruCho,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Alert {
+    #[serde(default)]
+    id: u64,
+    #[serde(default)]
+    source: AlertSource,
     at: i64,
     target: String,
     text: String,
     read: bool,
+}
+
+impl Alert {
+    fn workspace(&self) -> Option<&str> {
+        (self.source == AlertSource::Workspace).then_some(self.target.as_str())
+    }
 }
 
 #[derive(Serialize)]
@@ -476,6 +500,11 @@ fn load(conn: &Connection, uid: &str) -> Result<Desk> {
         Some(s) => serde_json::from_str(&s)?,
         None => Desk::default(),
     };
+    for (i, item) in d.alerts.iter_mut().enumerate() {
+        if item.id == 0 {
+            item.id = i as u64 + 1;
+        }
+    }
     if d.pending
         .as_ref()
         .is_some_and(|p| p.instance != *INSTANCE || now() - p.active_at.max(p.at) > 240)
@@ -500,20 +529,15 @@ fn save(conn: &Connection, uid: &str, d: &Desk) -> Result<()> {
     Ok(())
 }
 
-fn unread(d: &Desk) -> usize {
-    d.alerts.iter().filter(|a| !a.read).count()
-}
-
-fn alert(d: &mut Desk, target: &str, text: String) {
+fn alert(d: &mut Desk, source: AlertSource, target: &str, text: String) {
     d.alerts.push(Alert {
+        id: d.alerts.last().map_or(1, |a| a.id + 1),
+        source,
         at: now(),
         target: target.into(),
         text,
         read: false,
     });
-    if d.alerts.len() > 100 {
-        d.alerts.remove(0);
-    }
 }
 
 fn watch(d: &mut Desk, list: &[Signal]) -> bool {
@@ -528,6 +552,7 @@ fn watch(d: &mut Desk, list: &[Signal]) -> bool {
         if s.quiet {
             alert(
                 d,
+                AlertSource::Workspace,
                 &s.id,
                 format!(
                     "{} has had no recorded activity for {} minutes.",
@@ -535,9 +560,17 @@ fn watch(d: &mut Desk, list: &[Signal]) -> bool {
                 ),
             );
         } else if s.attention()
-            || (known && matches!(s.state, "verified" | "replied" | "stopped" | "paused"))
+            || (known
+                && (matches!(s.state, "stopped" | "paused")
+                    || (s.agent && matches!(s.state, "verified" | "replied"))))
         {
-            alert(d, &s.id, describe(s));
+            // Workspace replies have their own per-user marker.
+            let text = if s.state == "approval" {
+                format!("{} requested approval.", s.name)
+            } else {
+                describe(s)
+            };
+            alert(d, AlertSource::Workspace, &s.id, text);
         }
     }
     let count = d.observed.len();
@@ -675,7 +708,7 @@ fn run_jobs(rt: &Runtime, crew: &Crew, d: &mut Desk) -> bool {
         }
     }
     for (id, text) in updates {
-        alert(d, &id, text);
+        alert(d, AlertSource::KuruCho, &id, text);
     }
     changed
 }
@@ -781,15 +814,52 @@ async fn open(State(st): State<AppState>, Admin(a): Admin) -> R {
 }
 
 async fn badge(State(st): State<AppState>, Admin(a): Admin) -> R {
-    if !st.rt.home.root.join("kurucho.db").exists() {
-        return Ok(Json(json!({"count":0})));
-    }
-    let status = access(st.rt, move |rt, _| {
-        let d = load(&db(rt)?, &a.user.id)?;
-        Ok(json!({"count":unread(&d), "waiting":d.pending.is_some(), "queued":d.pending.as_ref().is_some_and(|p| p.queued), "generation":d.generation}))
+    let status = access(st.rt, move |rt, crew| {
+        let conn = db(rt)?;
+        let mut d = load(&conn, &a.user.id)?;
+        // The sidebar can observe workspaces before the first KuruCho chat.
+        if d.observed.is_empty() && !crew.is_empty() {
+            let list = signals(crew, d.settings.quiet_minutes);
+            watch(&mut d, &list);
+            save(&conn, &a.user.id, &d)?;
+        }
+        let mut workspaces = BTreeMap::new();
+        let mut count = 0;
+        for item in &d.alerts {
+            if let Some(id) = item.workspace() {
+                *workspaces.entry(id).or_insert(0usize) += usize::from(!item.read);
+            } else if !item.read {
+                count += 1;
+            }
+        }
+        workspaces.retain(|id, _| member(crew, id).is_ok());
+        Ok(json!({
+            "count":count, "workspaces":workspaces, "unread_reply":d.unread_reply,
+            "waiting":d.pending.is_some(), "queued":d.pending.as_ref().is_some_and(|p| p.queued),
+            "generation":d.generation
+        }))
     })
     .await?;
     Ok(Json(status))
+}
+
+async fn workspace_alerts(
+    State(st): State<AppState>,
+    Admin(a): Admin,
+    Path(id): Path<String>,
+) -> R {
+    let data = access(st.rt, move |rt, crew| {
+        let w = member(crew, &id)?;
+        let d = load(&db(rt)?, &a.user.id)?;
+        let alerts: Vec<_> = d
+            .alerts
+            .iter()
+            .filter(|item| item.workspace() == Some(w.id()))
+            .collect();
+        Ok(json!({"alerts":alerts}))
+    })
+    .await?;
+    Ok(Json(data))
 }
 
 async fn report(State(st): State<AppState>, Admin(a): Admin) -> R {
@@ -815,7 +885,9 @@ async fn report(State(st): State<AppState>, Admin(a): Admin) -> R {
         d.settings.delivered_files &= d.settings.project_history;
         let list = signals(crew, d.settings.quiet_minutes);
         Ok(
-            json!({"settings":d.settings,"chat":d.chat,"jobs":d.jobs,"alerts":d.alerts,
+            json!({"settings":d.settings,"chat":d.chat,"jobs":d.jobs,
+            "alerts":d.alerts.iter().filter(|a| a.workspace().is_none()).collect::<Vec<_>>(),
+            "unread_reply":d.unread_reply,
             "generation":d.generation,"pending":d.pending.map(|p|json!({"at":p.at,"question":p.question,"queued":p.queued})),
             "watches":d.watches.iter().filter(|w| w.current(crew).is_some()).map(|w| w.view()).collect::<Vec<_>>(),
             "proposal":d.proposal.as_ref().filter(|p| p.current(crew).is_some()).map(|p| p.view()),
@@ -876,10 +948,63 @@ async fn source(
     Ok(Json(data))
 }
 
-async fn seen(State(st): State<AppState>, Admin(a): Admin) -> R {
-    change(&st, a.user.id, |d, _, _| {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Seen {
+    ids: std::collections::BTreeSet<u64>,
+}
+
+impl Seen {
+    fn apply(self, d: &mut Desk, workspace: Option<&str>) {
+        // A new notice can arrive while the user reads the list.
         for item in &mut d.alerts {
-            item.read = true;
+            if item.workspace() == workspace && self.ids.contains(&item.id) {
+                item.read = true;
+            }
+        }
+        // Keep all unread notices and the latest 100 read notices.
+        let mut excess = d
+            .alerts
+            .iter()
+            .filter(|a| a.read)
+            .count()
+            .saturating_sub(100);
+        d.alerts.retain(|item| {
+            if item.read && excess > 0 {
+                excess -= 1;
+                return false;
+            }
+            true
+        });
+    }
+}
+
+async fn seen(State(st): State<AppState>, Admin(a): Admin, Json(body): Json<Seen>) -> R {
+    change(&st, a.user.id, move |d, _, _| {
+        body.apply(d, None);
+        Ok(())
+    })
+    .await
+}
+
+async fn workspace_seen(
+    State(st): State<AppState>,
+    Admin(a): Admin,
+    Path(id): Path<String>,
+    Json(body): Json<Seen>,
+) -> R {
+    change(&st, a.user.id, move |d, crew, _| {
+        let w = member(crew, &id)?;
+        body.apply(d, Some(w.id()));
+        Ok(())
+    })
+    .await
+}
+
+async fn reply_read(State(st): State<AppState>, Admin(a): Admin, Path(seq): Path<u64>) -> R {
+    change(&st, a.user.id, move |d, _, _| {
+        if d.unread_reply == Some(seq) {
+            d.unread_reply = None;
         }
         Ok(())
     })
@@ -891,6 +1016,7 @@ async fn clear(State(st): State<AppState>, Admin(a): Admin) -> R {
         d.proposal = None;
         d.clarification = None;
         d.chat.clear();
+        d.unread_reply = None;
         d.handoff = None;
         d.pending = None;
         d.generation += 1;

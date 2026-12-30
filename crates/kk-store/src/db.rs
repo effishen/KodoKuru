@@ -187,6 +187,16 @@ impl Store {
                     )?;
                 }
             }
+            EventKind::Rewind {
+                conversation: true,
+                to_seq,
+                ..
+            } => {
+                tx.execute(
+                    "DELETE FROM meta WHERE key='latest_reply' AND CAST(value AS INTEGER)>?1",
+                    [to_seq],
+                )?;
+            }
             EventKind::StateSet { key, value } => {
                 if value.is_null() {
                     tx.execute("DELETE FROM world_state WHERE key=?1", params![key])?;
@@ -214,6 +224,43 @@ impl Store {
             visibility: ev.visibility,
             kind: ev.kind,
         })
+    }
+
+    /// Call only when the main agent accepts a final reply. A CLI can
+    /// append a separate empty event for usage after the visible message.
+    pub fn record_reply(&self, agent: &str, after: i64) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO meta(key, value)
+             SELECT 'latest_reply', seq FROM events
+             WHERE agent_id=?1 AND seq>?2 AND visibility='public' AND type='assistant'
+               AND json_extract(data,'$.cut_off') IS NULL
+               AND coalesce(json_array_length(data,'$.tool_calls'),0)=0
+               AND length(trim(json_extract(data,'$.content'), char(9,10,13,32)))>0
+             ORDER BY seq DESC LIMIT 1",
+            params![agent, after],
+        )?;
+        Ok(())
+    }
+
+    pub fn unread_reply(&self, user: &str) -> Result<Option<i64>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT CAST(value AS INTEGER) FROM meta WHERE key='latest_reply'
+             AND value<>coalesce((SELECT value FROM meta WHERE key=?1),'')",
+                [format!("reply_read:{user}")],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// A late read from another tab must never clear a newer reply.
+    pub fn mark_reply_read(&self, user: &str, seq: i64) -> Result<bool> {
+        Ok(self.conn().execute(
+            "INSERT OR REPLACE INTO meta(key, value)
+             SELECT ?1, value FROM meta WHERE key='latest_reply' AND value=?2",
+            params![format!("reply_read:{user}"), seq.to_string()],
+        )? == 1)
     }
 
     /// Walk backwards only to the current request. A rewind invalidates
@@ -268,6 +315,23 @@ impl Store {
             p.check_method = None;
         }
         Ok(p)
+    }
+
+    /// Latest saved context for this agent, without tool output or a rewound summary.
+    pub fn latest_summary(&self, agent: &str) -> Result<Option<Event>> {
+        let hidden = self.rewound_ranges()?;
+        let conn = self.conn();
+        let mut st = conn.prepare(
+            "SELECT seq, ts, agent_id, visibility, data FROM events
+             WHERE agent_id=?1 AND visibility='public' AND type='compaction' ORDER BY seq DESC",
+        )?;
+        for row in st.query_map([agent], row_to_event)? {
+            let raw = row?;
+            if !hidden.iter().any(|(a, b)| *a < raw.0 && raw.0 < *b) {
+                return Ok(Some(decode(raw)?));
+            }
+        }
+        Ok(None)
     }
 
     /// Recent public exchanges for an admin's explicit project lookup.

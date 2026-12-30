@@ -27,6 +27,113 @@ fn find<'a>(list: &'a Value, id: &str) -> &'a Value {
         .unwrap()
 }
 
+async fn unread(api: &Api, who: &Who, id: &str) -> Value {
+    let (status, list) = api.get(who, "/workspaces").await;
+    assert_eq!(status, StatusCode::OK);
+    find(&list, id)["unread_reply"].clone()
+}
+
+#[tokio::test]
+async fn unread_replies_are_private_and_only_the_visible_reply_can_be_cleared() {
+    use kk_core::{CutOff, EventKind};
+
+    let (_d, api, rt) = start().await;
+    let (_, _, root) = api
+        .post(
+            None,
+            "/setup",
+            json!({"code": "123456", "password": "root-password"}),
+        )
+        .await;
+    let root = root.unwrap();
+    let private = new_ws(&api, &root, "Private", json!([])).await;
+    api.post(
+        Some(&root),
+        "/users",
+        json!({"name": "bob", "role": "member", "password": "bob-password"}),
+    )
+    .await;
+    let bob = api.login("bob", "bob-password").await.1.unwrap();
+    let id = new_ws(&api, &bob, "Notes", json!([])).await;
+    let w = rt.workspace(&id).await.unwrap();
+    let main = w.main_agent().unwrap().id;
+    let reply = |content: &str, cut_off| {
+        w.emit(
+            Some(&main),
+            EventKind::Assistant {
+                content: content.into(),
+                reasoning: None,
+                tool_calls: vec![],
+                usage: None,
+                engine: "test".into(),
+                finish_reason: None,
+                cut_off,
+            },
+        )
+        .unwrap()
+        .seq
+    };
+    let path = |seq| format!("/workspaces/{id}/replies/{seq}/read");
+
+    let first = reply("First answer", None);
+    reply("\n", None);
+    // History alone does not establish that the main agent finished.
+    assert_eq!(unread(&api, &bob, &id).await, Value::Null);
+    w.store().record_reply(&main, 0).unwrap();
+    assert_eq!(unread(&api, &bob, &id).await, first);
+    assert_eq!(unread(&api, &root, &private).await, Value::Null);
+    let denied = format!("/workspaces/{private}/replies/{first}/read");
+    assert_eq!(
+        api.put(&bob, &denied, json!({})).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        api.put(&root, &path(first), json!({})).await.1["read"],
+        true
+    );
+    assert_eq!(unread(&api, &root, &id).await, Value::Null);
+    assert_eq!(unread(&api, &bob, &id).await, first);
+
+    reply(
+        "Partial",
+        Some(CutOff {
+            reason: "length".into(),
+            dropped_calls: vec![],
+        }),
+    );
+    w.store().record_reply(&main, first).unwrap();
+    assert_eq!(unread(&api, &root, &id).await, Value::Null);
+    let second = reply("Second answer", None);
+    w.store().record_reply(&main, first).unwrap();
+    for stale in [first, second + 1] {
+        assert_eq!(
+            api.put(&bob, &path(stale), json!({})).await.1["read"],
+            false
+        );
+    }
+    assert_eq!(unread(&api, &bob, &id).await, second);
+    let before = w.store().last_seq().unwrap();
+    assert_eq!(
+        api.put(&bob, &path(second), json!({})).await.1["read"],
+        true
+    );
+    assert_eq!(w.store().last_seq().unwrap(), before);
+    assert_eq!(unread(&api, &bob, &id).await, Value::Null);
+    assert_eq!(unread(&api, &root, &id).await, second);
+
+    w.emit(
+        None,
+        EventKind::Rewind {
+            checkpoint: "before".into(),
+            to_seq: first,
+            conversation: true,
+            undo: "undo".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(unread(&api, &root, &id).await, Value::Null);
+}
+
 #[tokio::test]
 async fn references_are_checked_listed_and_read_only() {
     let (_d, api, rt) = start().await;

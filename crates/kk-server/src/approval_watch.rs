@@ -99,7 +99,7 @@ pub(super) fn begin(
         "I will approve all requests in {} {duration}. Say “stop the watch” to end it early.",
         rule.name
     );
-    alert(d, w.id(), answer.clone());
+    alert(d, AlertSource::KuruCho, w.id(), answer.clone());
     d.watches.push(rule);
     Ok(answer)
 }
@@ -112,7 +112,7 @@ pub(super) fn stop_for(d: &mut Desk, target: &str) -> Result<String> {
         .context("No watch is active there.")?;
     let rule = d.watches.remove(i);
     let answer = format!("I stopped the approval watch for {}.", rule.name);
-    alert(d, target, answer.clone());
+    alert(d, AlertSource::KuruCho, target, answer.clone());
     Ok(answer)
 }
 
@@ -153,6 +153,7 @@ pub(super) async fn start(
         };
         alert(
             d,
+            AlertSource::KuruCho,
             &rule.target,
             format!("Started an approval watch for {} {duration}.", rule.name),
         );
@@ -176,6 +177,7 @@ pub(super) async fn stop(State(st): State<AppState>, Admin(a): Admin, Path(id): 
             let r = d.watches.remove(i);
             alert(
                 d,
+                AlertSource::KuruCho,
                 &r.target,
                 format!("Stopped the approval watch for {}.", r.name),
             );
@@ -198,6 +200,7 @@ pub(super) fn process(d: &mut Desk, crew: &Crew, uid: &str, rt: &Runtime) -> boo
         let Some(w) = rule.current(crew) else {
             alert(
                 d,
+                AlertSource::KuruCho,
                 &rule.target,
                 format!("The approval watch for {} ended.", rule.name),
             );
@@ -226,8 +229,9 @@ pub(super) fn process(d: &mut Desk, crew: &Crew, uid: &str, rt: &Runtime) -> boo
                 let tool = card["tool"].as_str().unwrap_or("request");
                 alert(
                     d,
+                    AlertSource::Workspace,
                     &rule.target,
-                    format!("{} · Approved {tool} ({id}).", rule.name),
+                    format!("{} · KuruCho approved {tool} ({id}).", rule.name),
                 );
             }
         }

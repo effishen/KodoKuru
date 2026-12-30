@@ -129,6 +129,12 @@ export const Upload = (p: P) => (
     <path d="M12 16V4M7 9l5-5 5 5M5 20h14" />
   </S>
 );
+export const Bell = (p: P) => (
+  <S {...p}>
+    <path d="M18 9a6 6 0 0 0-12 0c0 6-2.5 6-2.5 8h17C20.5 15 18 15 18 9Z" />
+    <path d="M10 20a2.5 2.5 0 0 0 4 0" />
+  </S>
+);
 export const Download = (p: P) => (
   <S {...p}>
     <path d="M12 4v12M7 11l5 5 5-5M5 20h14" />

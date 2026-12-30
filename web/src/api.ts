@@ -19,6 +19,7 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const text = await res.text();
+  if (res.ok && res.headers.get("content-type")?.startsWith("text/markdown")) return text as T;
   let data: any = null;
   try {
     data = text ? JSON.parse(text) : null;
