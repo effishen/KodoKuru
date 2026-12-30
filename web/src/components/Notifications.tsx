@@ -4,10 +4,38 @@ import type { WorkspaceSummary } from "../types";
 import { Help } from "./Field";
 import { Bell, Close } from "./Icons";
 
-export type Notice = { id: number; at: number; target: string; text: string; read: boolean };
+export const workspaceAlerts = {
+  approval_request: "Approval requests",
+  approval_handled: "KuruCho approval decisions",
+  needs_input: "Requests for information",
+  error: "Errors and service outages",
+  interrupted: "Interrupted work",
+  check_problem: "Failed or incomplete checks",
+  paused_or_stopped: "Paused or stopped work",
+  inactivity: "Inactivity",
+  agent_reply: "Completed agent replies",
+};
+export const kuruchoAlerts = {
+  watch: "Approval watch changes",
+  task_sent: "Tasks sent",
+  task_blocked: "Blocked tasks",
+};
+export type AlertKind = keyof typeof workspaceAlerts | keyof typeof kuruchoAlerts | "older";
+export type Notice = {
+  id: number;
+  kind: AlertKind;
+  at: number;
+  target: string;
+  text: string;
+  read: boolean;
+};
 export type Badge = {
   count: number;
   workspaces?: Record<string, number>;
+  completed?: Record<string, number>;
+  attention?: string[];
+  hidden_alerts?: AlertKind[];
+  has_older_alerts?: boolean;
   unread_reply?: number | null;
   queued?: boolean;
   waiting?: boolean;
@@ -20,6 +48,9 @@ const empty: Badge = { count: 0 };
 export function useNotifications(admin: boolean) {
   const [badge, setBadge] = useState<Badge>(empty);
   const version = useRef(0);
+  const [pendingHidden, setPendingHidden] = useState<AlertKind[]>();
+  const saving = pendingHidden !== undefined;
+  const [error, setError] = useState("");
   const refresh = useCallback(() => {
     if (!admin || document.hidden) return;
     const n = ++version.current;
@@ -39,7 +70,7 @@ export function useNotifications(admin: boolean) {
     let update: number | undefined;
     const off = live.subscribe(m => {
       if (m.live === "resync" || (m.live === "reply" && !m.workspace_id) ||
-          (m.live === "event" && m.event?.type === "approval_resolved")) {
+          (m.live === "event" && (m.event?.type === "approval_requested" || m.event?.type === "approval_resolved"))) {
         window.clearTimeout(update);
         update = window.setTimeout(refresh, 150);
       }
@@ -55,19 +86,86 @@ export function useNotifications(admin: boolean) {
       window.removeEventListener("focus", refresh);
     };
   }, [refresh, admin, badge.waiting]);
-  return { badge: admin ? badge : empty, refresh };
+  const change = async (kinds: AlertKind[], visible: boolean) => {
+    if (!admin || saving || !badge.hidden_alerts) return;
+    const hidden = new Set(badge.hidden_alerts);
+    for (const kind of kinds) {
+      if (visible) hidden.delete(kind);
+      else hidden.add(kind);
+    }
+    setPendingHidden([...hidden]);
+    setError("");
+    version.current++;
+    try {
+      const updated = await api.put<Badge>("/kurucho/notifications", { kinds, visible });
+      version.current++;
+      setBadge(updated);
+    } catch (e) {
+      setError((e as Error).message);
+      refresh();
+    } finally {
+      setPendingHidden(undefined);
+    }
+  };
+  const controls = admin ? {
+    hidden: pendingHidden ?? badge.hidden_alerts, older: badge.has_older_alerts, saving, error, change, refresh,
+  } : undefined;
+  return { badge: admin ? badge : empty, refresh, controls };
 }
 
-export function NotificationButton({ name, count, open }: {
+export type AlertControls = NonNullable<ReturnType<typeof useNotifications>["controls"]>;
+
+// Only acknowledge the completion notices in this chat's current snapshot.
+// The server checks the source, type and visibility again before it saves.
+export function useReadCompletions(scope: string | null, through: number | undefined, refresh: () => void) {
+  useEffect(() => {
+    if (scope == null || !through) return;
+    const path = scope ? `/workspaces/${scope}/alerts/seen` : "/kurucho/seen";
+    let timer: number | undefined;
+    let stopped = false;
+    let pending = false;
+    const active = () => !stopped && !document.hidden && document.hasFocus();
+    const check = () => {
+      window.clearTimeout(timer);
+      if (!active() || pending) return;
+      timer = window.setTimeout(() => {
+        if (!active()) return;
+        pending = true;
+        api.post(path, { completed_through: through }).then(refresh).catch(() => {
+          pending = false;
+          if (active()) timer = window.setTimeout(check, 5000);
+        });
+      }, 200);
+    };
+    check();
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("focus", check);
+    window.addEventListener("blur", check);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("focus", check);
+      window.removeEventListener("blur", check);
+    };
+  }, [scope, through, refresh]);
+}
+
+export function needsAttention(a: Notice) {
+  return !a.read && !["agent_reply", "approval_handled", "watch", "task_sent", "older"].includes(a.kind);
+}
+
+export function NotificationButton({ name, count, attention, open }: {
+  attention?: boolean;
   name: string;
   count: number;
   open: () => void;
 }) {
-  const label = `Notifications for ${name}, ${count} unread`;
+  const label = `Notifications for ${name}, ${count} unread${attention ? ", needs attention" : ""}`;
   return (
     <button
       type="button"
-      className={"notice-button" + (count ? " new" : "")}
+      className={"notice-button" + (count ? " new" : "") + (attention ? " attention" : "")}
       aria-label={label}
       title={label}
       onClick={open}
@@ -92,15 +190,31 @@ export function WorkspaceNotifications({ workspace, close, visit, refresh }: {
   useEffect(() => {
     const el = dialog.current!;
     el.showModal();
-    const abort = new AbortController();
-    api.get<{ alerts: Notice[] }>(path, abort.signal)
-      .then(({ alerts }) => setItems(alerts))
-      .catch((e) => { if (!abort.signal.aborted) setError(e.message); });
+    let abort: AbortController;
+    const reload = () => {
+      abort?.abort();
+      abort = new AbortController();
+      const { signal } = abort;
+      api.get<{ alerts: Notice[] }>(path, signal)
+        .then(({ alerts }) => {
+          if (!signal.aborted) {
+            setItems(alerts);
+            setError("");
+          }
+        })
+        .catch((e) => { if (!signal.aborted) setError(e.message); });
+    };
+    reload();
+    const off = live.subscribe(m => {
+      if (m.live === "resync" || (m.live === "event" && m.workspace_id === workspace.id &&
+          (m.event?.type === "approval_requested" || m.event?.type === "approval_resolved"))) reload();
+    });
     return () => {
+      off();
       abort.abort();
       el.close();
     };
-  }, [path]);
+  }, [path, workspace.id]);
   const unread = items?.filter(a => !a.read).map(a => a.id) ?? [];
   const markRead = async () => {
     if (busy || !unread.length) return;
@@ -109,7 +223,7 @@ export function WorkspaceNotifications({ workspace, close, visit, refresh }: {
     try {
       await api.post(path + "/seen", { ids: unread });
       refresh();
-      setItems(items?.map(item => ({ ...item, read: true })));
+      setItems(current => current?.map(item => unread.includes(item.id) ? { ...item, read: true } : item));
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -129,8 +243,8 @@ export function WorkspaceNotifications({ workspace, close, visit, refresh }: {
           <button className="link" onClick={markRead} disabled={busy}>Mark all read ({unread.length})</button>
         )}
         <Help label="workspace notifications">
-          KuruCho can approve a request for you. The notice stays here until you mark it as read.
-          This action affects only the notices in this list.
+          Open the chat to mark completed work and KuruCho decisions as read.
+          Each approval notice clears when its request ends. Mark all read leaves the requests unchanged.
         </Help>
       </div>
       {!!error && <p className="error" role="alert">{error}</p>}
@@ -139,7 +253,7 @@ export function WorkspaceNotifications({ workspace, close, visit, refresh }: {
       {items && items.length > 0 && (
         <ol>
           {[...items].reverse().map(a => (
-            <li key={a.id}>
+            <li key={a.id} className={needsAttention(a) ? "attention" : undefined}>
               <div className="small muted">
                 {new Date(a.at * 1000).toLocaleString()}
                 {!a.read && <b> · New</b>}

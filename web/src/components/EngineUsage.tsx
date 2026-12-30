@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { api } from "../api";
 import type { EngineHealth } from "../types";
 import { Close } from "./Icons";
+import { Help } from "./Field";
 import "./EngineUsage.css";
 
 type WindowLimit = {
@@ -474,6 +475,15 @@ function WorkspaceUsage({
   );
 }
 
+function activity({ busy, capacity }: EngineHealth, compact = false) {
+  if (!capacity || busy > capacity) {
+    const limit = !compact && capacity ? ` · current limit ${capacity}` : "";
+    return `${busy} active${limit}`;
+  }
+  const count = `${busy}/${capacity}`;
+  return compact ? count : `${count} ${capacity === 1 ? "slot" : "slots"} busy`;
+}
+
 export function EngineUsage({
   admin,
   workspace,
@@ -590,11 +600,11 @@ export function EngineUsage({
             ? label
             : null;
           const warning = !!remaining && low;
-          const slots = h.busy > 0 ? `${h.busy}/${h.capacity}` : "";
+          const busy = h.busy > 0;
           const description = [
             h.id,
             h.status,
-            slots && `${slots} slots busy`,
+            busy && activity(h),
             remaining && `${shared ? "Shared " : ""}ChatGPT allowance, ${remaining}`,
             warning && "Low allowance",
           ].filter(Boolean).join(" · ");
@@ -602,7 +612,7 @@ export function EngineUsage({
             <button
               key={h.id}
               type="button"
-              className={"engine-chip" + (warning ? " low" : "") + (slots ? " busy" : "")}
+              className={"engine-chip" + (warning ? " low" : "") + (busy ? " busy" : "")}
               aria-haspopup="dialog"
               aria-label={"View usage for " + description}
               title={description + (h.detail ? " · " + h.detail : "")}
@@ -610,7 +620,7 @@ export function EngineUsage({
             >
               <span aria-hidden="true" className={`dot-s ${h.status}`} />
               <span className="engine-chip-name">{h.id}</span>
-              {slots && <span className="muted">{slots}</span>}
+              {busy && <span className="muted">{activity(h, true)}</span>}
               {remaining && <b>{remaining}</b>}
             </button>
           );
@@ -672,7 +682,12 @@ export function EngineUsage({
               {selected && (
                 <div className="usage-health small muted">
                   <span aria-hidden="true" className={`dot-s ${selected.status}`} />
-                  {selected.status} · {selected.busy}/{selected.capacity} slots busy
+                  {selected.status} · {activity(selected)}
+                  <Help label="engine activity">
+                    {selected.capacity
+                      ? "The limit applies to simultaneous requests. Queued requests do not count. Existing requests can finish after you lower the limit."
+                      : "This counts active runs across workspaces. This engine has no shared slot limit in KodoKuru."}
+                  </Help>
                   {selected.detail && <span>{selected.detail}</span>}
                 </div>
               )}

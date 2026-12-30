@@ -68,6 +68,91 @@ async fn list(api: &Api, who: &Who, ws: &str, root: &str, path: &str) -> Vec<Str
         .collect()
 }
 
+#[tokio::test]
+async fn downloads_follow_their_reply_across_history_pages() {
+    use kk_core::{EventKind, MessageKind, Sender};
+
+    let (_d, api, rt) = start().await;
+    let (_, _, root) = api
+        .post(
+            None,
+            "/setup",
+            json!({"code": "123456", "password": "root-password"}),
+        )
+        .await;
+    let root = root.unwrap();
+    let (_, v, _) = api
+        .post(
+            Some(&root),
+            "/workspaces",
+            json!({"name": "Files", "template": "general"}),
+        )
+        .await;
+    let ws = v["id"].as_str().unwrap().to_string();
+    let w = rt.workspace(&ws).await.unwrap();
+    let main = w.main_agent().unwrap().id;
+    let emit = |event| w.emit(Some(&main), event).unwrap().seq;
+    let ask = || {
+        emit(EventKind::Message {
+            to: main.clone(),
+            from: Sender::User,
+            kind: MessageKind::Chat,
+            text: "Send the finished files".into(),
+        })
+    };
+    let file = |path: &str| {
+        emit(EventKind::Attachment {
+            root: "files".into(),
+            path: path.into(),
+            caption: "Ready".into(),
+            size: 9,
+            is_dir: false,
+        })
+    };
+    let answer = || {
+        emit(EventKind::Assistant {
+            content: "Summary".into(),
+            reasoning: None,
+            tool_calls: vec![],
+            usage: None,
+            engine: "demo".into(),
+            finish_reason: None,
+            cut_off: None,
+        })
+    };
+    let latest = format!("/workspaces/{ws}/events?latest=true&limit=1");
+    ask();
+    file("previous.txt");
+    answer();
+    let start = ask();
+    let (_, new) = api.get(&root, &latest).await;
+    assert_eq!(new["attachments"], json!([]));
+    let first = file("report.md");
+    let second = file("build.zip");
+    let reply = answer();
+    let (_, page) = api.get(&root, &latest).await;
+    assert_eq!(page["events"].as_array().unwrap().len(), 1);
+    assert_eq!(page["events"][0]["seq"], reply);
+    assert_eq!(page["before"], reply);
+    assert_eq!(page["attachments"].as_array().unwrap().len(), 2);
+    assert_eq!(page["attachments"][0]["seq"], first);
+    assert_eq!(page["attachments"][1]["seq"], second);
+    let older = format!("/workspaces/{ws}/events?before={reply}&limit=1");
+    let (_, page) = api.get(&root, &older).await;
+    assert_eq!(page["before"], second);
+    assert_eq!(page["attachments"].as_array().unwrap().len(), 1);
+    assert_eq!(page["attachments"][0]["seq"], first);
+    emit(EventKind::Rewind {
+        checkpoint: "before".into(),
+        to_seq: start,
+        conversation: true,
+        undo: "after".into(),
+    });
+    answer();
+    let (_, page) = api.get(&root, &latest).await;
+    assert_eq!(page["attachments"], json!([]));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn upload_edit_rename_delete_download() {
     let (_d, api, _rt) = start().await;

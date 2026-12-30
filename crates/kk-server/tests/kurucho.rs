@@ -183,6 +183,8 @@ async fn activity_counts_concurrent_requests_and_cancellation() {
     let mut events = rt.live.subscribe();
     let first = rt.engine_activity("one");
     let second = rt.engine_activity("one");
+    let third = rt.engine_activity("one");
+    drop(third);
     drop(first);
     drop(second);
     let counts = std::iter::from_fn(|| events.try_recv().ok())
@@ -191,7 +193,7 @@ async fn activity_counts_concurrent_requests_and_cancellation() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(counts, [1, 2, 1, 0]);
+    assert_eq!(counts, [1, 2, 3, 2, 1, 0]);
 }
 
 #[tokio::test]
@@ -575,6 +577,205 @@ async fn ask(api: &Api, root: &Who, text: &str) -> String {
 }
 
 #[tokio::test]
+async fn approval_notifications_follow_individual_cards_and_chat_reads_only_completions() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let w = workspace(&api, &root, &rt, "Processing").await;
+    let id = w.id();
+    let path = format!("/workspaces/{id}/alerts");
+    let first = card(w.clone()).await;
+    let key = w.pending_approvals()[0]["approval_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let second = card(w.clone()).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while w.pending_approvals().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let badge = api.get(&root, "/kurucho/badge").await.1;
+    assert_eq!(badge["workspaces"][id], 2);
+    assert_eq!(badge["attention"], json!([id]));
+    assert_eq!(badge["completed"], json!({}));
+    let pair = api.get(&root, &path).await.1;
+    let pending = pair["alerts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["approval_id"] != key)
+        .unwrap();
+    w.resolve_approval(&key, true, "", None).unwrap();
+    assert!(first.await.unwrap());
+    assert_eq!(api.get(&root, &path).await.1["alerts"], json!([pending]));
+    assert_eq!(
+        api.get(&root, "/kurucho/badge").await.1["workspaces"][id],
+        1
+    );
+    w.resolve_approval(
+        pending["approval_id"].as_str().unwrap(),
+        false,
+        "cancelled",
+        None,
+    )
+    .unwrap();
+    assert!(!second.await.unwrap());
+    assert_eq!(api.get(&root, &path).await.1["alerts"], json!([]));
+
+    let third = card(w.clone()).await;
+    let answer = ask(&api, &root, "Approve everything in Processing").await;
+    assert!(answer.contains("approved 1 of 1"), "{answer}");
+    assert!(third.await.unwrap());
+    let fourth = card(w.clone()).await;
+    let badge = api.get(&root, "/kurucho/badge").await.1;
+    assert_eq!(badge["workspaces"][id], 2);
+    let receipt = badge["completed"][id].as_u64().unwrap();
+    assert!(receipt > pending["id"].as_u64().unwrap());
+    for through in [receipt - 1, receipt] {
+        let (s, got, _) = api
+            .post(
+                Some(&root),
+                &format!("{path}/seen"),
+                json!({"completed_through":through}),
+            )
+            .await;
+        assert!(s.is_success(), "{got}");
+        let badge = api.get(&root, "/kurucho/badge").await.1;
+        assert_eq!(
+            badge["workspaces"][id],
+            if through == receipt { 1 } else { 2 }
+        );
+        assert_eq!(badge["attention"], json!([id]));
+    }
+    let remaining = api.get(&root, &path).await.1;
+    assert_eq!(remaining["alerts"][0]["read"], true);
+    assert_eq!(remaining["alerts"][1]["read"], false);
+    let last = w.pending_approvals();
+    w.resolve_approval(
+        last[0]["approval_id"].as_str().unwrap(),
+        false,
+        "cancelled",
+        None,
+    )
+    .unwrap();
+    assert!(!fourth.await.unwrap());
+    let badge = api.get(&root, "/kurucho/badge").await.1;
+    assert_eq!(badge["workspaces"][id], 0);
+    assert_eq!(badge["attention"], json!([]));
+    assert_eq!(badge["completed"], json!({}));
+}
+
+#[tokio::test]
+async fn notification_choices_apply_to_lists_counts_and_reads_for_one_account() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let w = workspace(&api, &root, &rt, "Processing").await;
+    let id = w.id();
+    let path = format!("/workspaces/{id}/alerts");
+    let settings = "/kurucho/notifications";
+    let toggle = |kinds: &[&str], visible: bool| json!({"kinds":kinds,"visible":visible});
+    let first = card(w.clone()).await;
+    let initial = api.get(&root, "/kurucho/badge").await.1;
+    assert_eq!(initial["hidden_alerts"], json!([]));
+    let old = api.get(&root, &path).await.1;
+    assert_eq!(old["alerts"][0]["kind"], "approval_request");
+    let request = &old["alerts"][0]["id"];
+
+    let (status, hidden) = api
+        .put(
+            &root,
+            settings,
+            toggle(&["approval_request", "watch"], false),
+        )
+        .await;
+    assert!(status.is_success(), "{hidden}");
+    assert!(hidden["workspaces"][id].is_null());
+    assert_eq!(api.get(&root, &path).await.1["alerts"], json!([]));
+    assert!(!first.is_finished());
+    let seen = json!({"ids":[request]});
+    assert!(api
+        .post(Some(&root), &format!("{path}/seen"), seen)
+        .await
+        .0
+        .is_success());
+    api.put(&root, settings, toggle(&["approval_request"], true))
+        .await;
+    assert_eq!(api.get(&root, &path).await.1["alerts"], old["alerts"]);
+    api.put(&root, settings, toggle(&["approval_request"], false))
+        .await;
+    let answer = ask(
+        &api,
+        &root,
+        "Please approve everything in Processing for 15 minutes",
+    )
+    .await;
+    assert!(answer.contains("15 minutes"), "{answer}");
+    assert!(first.await.unwrap());
+    let desk = api.get(&root, "/kurucho").await.1;
+    assert_eq!(desk["watches"][0]["approved"], 1);
+    assert_eq!(desk["alerts"], json!([]));
+    let badge = api.get(&root, "/kurucho/badge").await.1;
+    assert_eq!(badge["count"], 0);
+    assert_eq!(badge["workspaces"][id], 1);
+    let receipt = api.get(&root, &path).await.1;
+    assert_eq!(receipt["alerts"][0]["kind"], "approval_handled");
+    // A stale browser still has the ID of the now hidden request.
+    let ids = json!({"ids":[request, receipt["alerts"][0]["id"]]});
+    assert!(api
+        .post(Some(&root), &format!("{path}/seen"), ids)
+        .await
+        .0
+        .is_success());
+    let (_, saved) = api
+        .put(&root, settings, toggle(&["approval_request"], true))
+        .await;
+    assert_eq!(saved["hidden_alerts"], json!(["watch"]));
+    assert_eq!(saved["workspaces"][id], 0);
+    let restored = api.get(&root, &path).await.1;
+    assert_eq!(restored["alerts"].as_array().unwrap().len(), 1);
+    assert_eq!(restored["alerts"][0]["id"], receipt["alerts"][0]["id"]);
+    assert_eq!(restored["alerts"][0]["read"], true);
+
+    for invalid in [
+        toggle(&[], false),
+        toggle(&["watch", "unknown"], true),
+        json!({"kinds":["watch"],"visible":true,"user":"someone"}),
+    ] {
+        assert!(api.put(&root, settings, invalid).await.0.is_client_error());
+    }
+    for role in ["admin", "member"] {
+        let name = format!("other-{role}");
+        assert!(api
+            .post(
+                Some(&root),
+                "/users",
+                json!({"name":name,"role":role,"password":"sample-password"})
+            )
+            .await
+            .0
+            .is_success());
+        let user = api.login(&name, "sample-password").await.1.unwrap();
+        let (s, other) = api.put(&user, settings, toggle(&["error"], false)).await;
+        if role == "member" {
+            assert_eq!(s, reqwest::StatusCode::FORBIDDEN);
+        } else {
+            assert!(s.is_success());
+            assert_eq!(other["hidden_alerts"], json!(["error"]));
+        }
+    }
+    let after = api.get(&root, "/kurucho/badge").await.1;
+    assert_eq!(after["hidden_alerts"], json!(["watch"]));
+    let (_, unmuted) = api.put(&root, settings, toggle(&["watch"], true)).await;
+    assert_eq!(unmuted["count"], 1);
+    assert_eq!(
+        api.get(&root, "/kurucho").await.1["alerts"][0]["kind"],
+        "watch"
+    );
+}
+
+#[tokio::test]
 async fn alerts_stay_with_their_source_after_delegated_approvals() {
     let (_dir, api, rt) = start().await;
     let root = login(&api).await;
@@ -630,11 +831,11 @@ async fn alerts_stay_with_their_source_after_delegated_approvals() {
     assert_eq!(handled["target"], p);
     let badge = api.get(&root, "/kurucho/badge").await.1;
     let events = api.get(&root, &research_alerts).await.1;
-    assert!(events["alerts"][1]["text"]
+    assert!(events["alerts"][0]["text"]
         .as_str()
         .unwrap()
         .contains("KuruCho approved request"));
-    assert_eq!(badge["workspaces"][r], 2, "{events} {result}");
+    assert_eq!(badge["workspaces"][r], 1, "{events} {result}");
     assert_eq!(badge["workspaces"][p], 1);
     assert_eq!(badge["count"], 1);
     let reply = badge["unread_reply"].as_u64().unwrap();
@@ -718,7 +919,7 @@ async fn alerts_stay_with_their_source_after_delegated_approvals() {
     // Opening KuruCho scans the detached runs. It cannot consume either decision.
     api.post(Some(&root), "/kurucho", json!({})).await;
     let events = api.get(&root, &research_alerts).await.1;
-    assert_eq!(events["alerts"][1]["read"], false);
+    assert_eq!(events["alerts"][0]["read"], false);
 }
 
 #[tokio::test]

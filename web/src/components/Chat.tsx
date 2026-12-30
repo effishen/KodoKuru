@@ -1143,6 +1143,20 @@ function Timeline({
   const push = (seq: number, node: React.ReactNode) => {
     if (!gone(seq)) activity(seq, node);
   };
+  // The tool records each choice before the final reply. Keep the event log
+  // intact and render one group per request, outside the tool batches.
+  const downloads = new Map<string, Extract<KEvent, { type: "attachment" }>>();
+  const showDownloads = () => {
+    if (!downloads.size) return;
+    const files = Array.from(downloads.values());
+    show(
+      <section className="chat-downloads" aria-label="Downloads" key={`downloads-${files[0].seq}`}>
+        <h3>Downloads</h3>
+        {files.map(file => <AttachmentCard key={file.seq} wsId={ws.manifest.id} e={file} />)}
+      </section>,
+    );
+    downloads.clear();
+  };
   for (const e of events) {
     if (e.type === "rewind") continue;
     // Workspace-wide events shown in the main conversation.
@@ -1187,6 +1201,9 @@ function Timeline({
     }
     switch (e.type) {
       case "message": {
+        if (e.from.kind === "user" || (e.from.kind === "workspace" && !e.from.answer)) {
+          showDownloads();
+        }
         if (e.from.kind === "user") {
           show(
             nested ? (
@@ -1352,7 +1369,8 @@ function Timeline({
         break;
       }
       case "attachment":
-        show(<AttachmentCard key={e.seq} wsId={ws.manifest.id} e={e} />);
+        // A retry can refresh the same file and its caption.
+        downloads.set(e.path, e);
         break;
       case "time_taken":
         show(<TimeTaken key={e.seq} e={e} />);
@@ -1456,6 +1474,9 @@ function Timeline({
       </div>,
     );
   }
+  // Do not move cards down the screen as text streams in. Stopped or failed
+  // runs still expose any files that the agent successfully attached.
+  if (!active && !s?.text) showDownloads();
   const items = render();
   if (nested && !items.length)
     return <div className="muted small">Starting…</div>;
@@ -1832,6 +1853,16 @@ function sizeDraft(el: HTMLTextAreaElement) {
   if (el.value) el.style.height = el.scrollHeight + "px";
 }
 
+function onPhone() {
+  // A narrow desktop window must keep desktop shortcuts.
+  const { userAgent, maxTouchPoints } = navigator;
+  if (/iPhone|iPod|Windows Phone|Android.*Mobile/i.test(userAgent)) return true;
+  if (/iPad/i.test(userAgent)) return false;
+  const hints = (navigator as Navigator & { userAgentData?: { mobile: boolean } }).userAgentData;
+  return hints?.mobile === true || (maxTouchPoints > 0 && matchMedia("(pointer: coarse)").matches &&
+    Math.min(screen.width, screen.height) <= 600);
+}
+
 export function ChatComposer({
   input, value, setValue, placeholder, label, onPaste, disabled, readOnly,
   send, sendDisabled, sendLabel = "Send", title = sendLabel, children,
@@ -1850,6 +1881,16 @@ export function ChatComposer({
   sendLabel?: string;
   children?: React.ReactNode;
 }) {
+  const [phone] = useState(onPhone);
+  const blocked = disabled || readOnly || sendDisabled;
+  const shortcut = phone ? "Ctrl+Enter" : "Enter or Ctrl+Enter";
+  const handleKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key !== "Enter" || e.defaultPrevented || e.shiftKey || e.altKey || e.metaKey) return;
+    // An input method can use Enter to commit the current character.
+    if (e.nativeEvent.isComposing || e.keyCode === 229 || (phone && !e.ctrlKey)) return;
+    e.preventDefault();
+    if (!blocked && !e.repeat) send();
+  };
   // Resize on send, paste, dictation and panel changes, including when no
   // input event fires. An empty draft always returns to one line.
   useLayoutEffect(() => {
@@ -1873,7 +1914,8 @@ export function ChatComposer({
       <textarea
         ref={input}
         aria-label={label}
-        enterKeyHint="enter"
+        enterKeyHint={phone ? "enter" : "send"}
+        onKeyDown={handleKey}
         rows={1}
         value={value}
         placeholder={placeholder}
@@ -1884,8 +1926,10 @@ export function ChatComposer({
       />
       <div className="composer-actions">
         {children}
-        <button type="button" className="send" title={title} aria-label={sendLabel}
-          disabled={disabled || readOnly || sendDisabled} onClick={send}>
+        <button type="button" className="send" aria-label={sendLabel}
+          title={title === sendLabel ? `${title} (${shortcut}) · Shift+Enter for a new line` : title}
+          aria-keyshortcuts={phone ? "Control+Enter" : "Enter Control+Enter"}
+          disabled={blocked} onClick={send}>
           <Send size={16} />
         </button>
       </div>

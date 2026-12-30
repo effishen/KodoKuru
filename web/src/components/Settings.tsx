@@ -10,7 +10,7 @@ import { Download, Menu, Pencil } from "./Icons";
 import { confirmDialog } from "./Dialog";
 import { WorkspaceReferences } from "./References";
 import { WorkspaceExport } from "./WorkspaceExport";
-import { ReplySettings } from "./ReplyNotifications";
+import { ReplySettings, type NotificationSettings } from "./ReplyNotifications";
 import { Appearance, type AppearanceProps } from "./Appearance";
 import { GitHub } from "./GitHub";
 import { RemoteMachines } from "./RemoteMachines";
@@ -130,11 +130,9 @@ export function Settings({
   updater,
   fonts,
   onFonts,
-  notify,
-  onNotify,
+  notifications,
 }: AppearanceProps & {
-  notify: boolean;
-  onNotify: (enabled: boolean) => void;
+  notifications: NotificationSettings;
   updater: Updater;
   app: AppState;
   health: EngineHealth[];
@@ -173,7 +171,7 @@ export function Settings({
           <button className={tab === "about" ? "update-shortcut" : "update-shortcut compact"}
             onClick={() => setTab("updates")}>Update ready · Open Updates →</button>
         )}
-        {tab === "notifications" && <ReplySettings enabled={notify} change={onNotify} />}
+        {tab === "notifications" && <ReplySettings {...notifications} />}
         {tab === "appearance" && <Appearance fonts={fonts} onFonts={onFonts} />}
         {tab === "engines" && <Engines health={health} />}
         {isAdmin && tab === "monitoring" && <MonitoringSettings onRemote={() => setTab("remote")} />}

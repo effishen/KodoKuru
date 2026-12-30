@@ -137,16 +137,69 @@ Use the existing unread reply indicator for ordinary workspace replies to avoid 
 
 Fetch counts for the sidebar. Load the details for one source when the user opens its notifications.
 Mark only the listed IDs for that account and source. Preserve unread notices when the read history fills up.
-A visible reply clears only its own reply marker. Opening or closing a notification list leaves it unread.
+A visible reply clears its reply marker. Opening or closing a notification list leaves it unread.
+
+Track a pending approval by its workspace and approval ID. Match it to the live card even when two cards arrive together.
+Remove the pending notice when the card ends. Keep the decision in chat.
+A delegated decision creates a separate notice in the workspace.
+Keep alert IDs unique after a card closes. A late read must never apply to the next card.
+
+When a focused chat opens, mark only visible completion and information notices through the last observed ID for that source.
+These include agent replies, approvals that KuruCho handled, watch updates and successful task delivery.
+Keep unanswered requests, errors and blocked tasks visible. Recheck the type and filter when an acknowledgement arrives.
+Clear the input reminder when the user sends the next request. Clear an inactivity reminder when work resumes.
+Test two simultaneous requests, both approval outcomes, delegated decisions and a late chat acknowledgement.
 
 Test two workspaces, two administrators, a member, a direct approval and a watch.
 Check a late read action, a reload and the two sidebar layouts in the browser.
+
+### Choose notification types
+
+Let each user choose which notifications appear in **Settings → Notifications**. Keep the current defaults after an update.
+Give administrators separate choices for approval requests and decisions that KuruCho makes for them.
+Keep watch changes and task delivery updates with KuruCho. A filter must never start, stop or authorize work.
+
+Give each new notice a type when the event occurs. Recognize the previous fixed formats only when loading older records.
+Keep unrecognized notices available under a separate choice. Store hidden types in the administrator's existing desk.
+Update only the requested types with `PUT /kurucho/notifications`. Use the same filter for counts, lists and read actions.
+Keep the original notices and read flags. Deleting muted events would lose the approval history.
+A failed save must leave the controls usable and show an error.
+
+Keep reply preferences with the existing account settings in `/me/ui`. Let users hide a sidebar marker independently of background notifications.
+Distinguish workspace, standing agent and private KuruCho replies. Check the source before changing the tab title or sending a desktop notification.
+Use the server name first in the browser title, followed by ` | KodoKuru`. If there is no name, use `KodoKuru`.
+Append one temporary reply indicator when the tab is in the background. Remove it on return.
+Keep live status, approval cards, access rules and the original browser permission check.
+
+Use the existing development VM. Test the typed events and two administrator accounts first.
+Then test old records, a delegated approval, stale reads, restored choices and member access through the API.
+Build the web app and server. Check the counts, lists, reloads, background replies and settings on desktop and mobile.
+
+### Status colors and chat shortcuts
+
+Use red for approval requests and other items that need attention. Use green for completion and unread replies.
+Keep the words and counts visible for users who cannot distinguish the colors.
+If both states apply, keep the red action indicator and the green unread label.
+Apply the selected notification types before assigning a color to a bell.
+Test the result in light and dark themes with a pending approval and an unread reply.
+
+Use the shared chat composer for both chats. Detect phones from browser signals, including a touch screen on a small device.
+A narrow window on a PC must still support Enter to send. Plain Enter on a phone inserts a line.
+Use Ctrl+Enter to send and Shift+Enter to insert a line. Keep the button available.
+Test text composition, held keys, blocked sends and both input modes on the same builds.
 
 ### Sidebar activity
 
 Label the sidebar **Engines**. Notify the browser when requests start and finish, including early exits.
 Use the live count to animate busy engines only. Keep the count visible with reduced motion.
 Preserve the existing access filter for shared engines and the usage dialog.
+
+Separate live activity from the slot limit. Ordinary chat and transcription use the shared queue.
+Codex and Claude Code run full agent turns. Media tools also report activity without taking a shared slot.
+Report a null capacity when a slot limit does not apply to all callers. Keep the actual activity count.
+If the user lowers a limit during a run, show the active count separately from the new limit.
+Test three active runs, one busy slot, a waiting request, cancellation and idle engines.
+Compare the chip, its accessible name and the usage dialog during live updates.
 
 Build and check these changes in the Linux environment above.
 
@@ -306,7 +359,7 @@ Select a workspace override (`thinking`) below the chat box or in Workspace sett
 
 Form changes go through `toml_edit`. Thus comments and keys that you wrote manually stay. Keys that you type in the form go into the vault, never into the file. Each workspace selects its agent, helper and reviewer engines from lists. It selects its agent engine when you make it. The raw file stays available for edits under *Advanced*, for all options and for voice and image engines.
 
-**Chat** engines are the brain of an agent. Other types (TTS, image) are capabilities that the agent can use through the `media` tools after a skill enables them. Each engine has `max_concurrent`, and the scheduler holds one inference slot for each request. With one slot (one Mac that runs oMLX), the agents take turns, one request at a time.
+**Chat** engines are the brain of an agent. Other types (TTS, image) are capabilities that the agent can use through the `media` tools after a skill enables them. For a chat server, `max_concurrent` sets the size of the shared pool. Each active request uses one slot. With one slot (one Mac that runs oMLX), the agents take turns, one request at a time.
 
 **Speeds.** While a reply streams, KodoKuru records when each part (thinking, reply, tool calls) starts and ends, and how long it is. Below each turn, the chat shows tokens, time and tokens/s for each part. It also shows the size of the prompt and its processing time (the time to the first token, with prefill tokens/s), and the total. KodoKuru divides the completion count of the server between the parts by their length (marked `~`). If the server gives no count, KodoKuru uses approximately 4 characters for each token. Parts that take less than 250 ms show no speed.
 
@@ -934,7 +987,7 @@ UI conventions (all screens follow them):
 - **Workflow order.** If one action depends on another action, the later action does not show until the earlier action is done. Example: a new Claude engine shows "Install Claude Code" first. The sign-in shows after the installation. The name, the model and **Add engine** show after the sign-in, or after "sign in later". A numbered list of steps shows where you are. The next action is the primary (filled) button.
 - **Spacing and sizes.** Buttons in a column keep their natural width (only `.btn.wide` fills the column). Groups of buttons go in `.row-actions` or `.actions-row`. Text areas fill their container. Checkbox labels are block-level.
 - **Narrow screens.** Below 860 px, the workspace list and the side panel open as overlays.
-- **The chat box.** In workspace chat and KuruCho, Enter starts a new line. Only the Send button sends a typed message. Stop appears while the agent runs. The row below it has **+** (attach) on the left. On the right, it has quick selectors for this workspace: the **engine** of the agent (shown by the model name), the **thinking** level and the working mode (**Auto** or **Plan first**). Each selector opens a menu with a check mark on the current selection. A change saves the workspace settings and applies from the next model call. If an agent has its own engine, the engine selector shows it, but you cannot change it there.
+- **The chat box.** In both chats, Enter sends on PCs and starts a line on phones. Use Send or Ctrl+Enter on either device. Stop appears while the agent runs. The row below it has **+** (attach) on the left. On the right, it has quick selectors for this workspace: the **engine** of the agent (shown by the model name), the **thinking** level and the working mode (**Auto** or **Plan first**). Each selector opens a menu with a check mark on the current selection. A change saves the workspace settings and applies from the next model call. If an agent has its own engine, the engine selector shows it, but you cannot change it there.
 - **No browser pop-ups.** Questions and confirmations use the dialog of the app (`confirmDialog` in `components/Dialog.tsx`), never `alert`, `confirm` or `prompt`. Destructive actions have a red button and tell what you lose. Escape or a click outside the dialog cancels it.
 - **Writing style.** Text in KodoKuru (documents, UI text, commit messages and pull requests) uses ASD-STE100 Simplified Technical English where possible.
 - **Settings pages** (admins): Engines, Secrets, Skills, Working styles (the prompt profiles), Evals, Users, Security, Export, About. Members see Security, Export and About.
@@ -953,7 +1006,21 @@ UI conventions (all screens follow them):
 
 **Delete a workspace.** The ⋯ menu of a workspace has *Delete workspace…*. You must type the name of the workspace. The server checks the name too. KodoKuru stops the agent, deletes the VMs with their disks, and then deletes the folder. If it cannot delete a VM, it deletes nothing. Workspaces that read the deleted workspace stop reading it.
 
-**Attachments from the agent.** `attach_file` (main agent only) shows a file or folder from the workspace files as a card in the conversation. The card shows the name, path, size, an optional caption and, for pictures, a preview. It has **Open** (opens the file window at that file) and **Download** (a folder downloads as .zip). The card points to the current file, not to a copy. The system prompt tells agents to attach the results that the user asked for before the final report, but not temporary files.
+**Downloads after the reply.** Give the main agent delivery instructions on each supported chat engine.
+Apply these instructions when `attach_file` is available, even if the workspace does not load a skill.
+The agent uses the request and the conversation to select the finished files for the user.
+A completion check considers missing requested downloads. Respect requests for text only or delivery through Git.
+
+Keep the existing checks on workspace paths. Only a successful `attach_file` call supplies a download card.
+Never infer a download from a path in prose, an uploaded file or an intermediate output.
+Keep the event log in time order. Group the cards after the reply, verification and timing for that request.
+Use the last caption for a repeated path. A new request can offer the same file again.
+Keep image previews, captions, Open and Download. A folder downloads as a ZIP.
+The card points to the current workspace file. It does not create a copy.
+
+When a page starts in the middle of a request, include the earlier attachment events for that request.
+Keep their sequence numbers. Leave the page cursor unchanged. Skip events removed by a conversation rewind.
+Test a workspace with no delivery skill, failed attachments, multiple files, streaming, a later request, reload and rewind.
 
 ## Status
 

@@ -13,7 +13,7 @@ export function ServerIdentity({ machine, children }: {
   const name = machine.trim();
   const host = name === "unknown" ? "" : name;
   useEffect(() => {
-    document.title = host ? `KodoKuru | ${host}` : "KodoKuru";
+    document.title = host ? `${host} | KodoKuru` : "KodoKuru";
   }, [host]);
   return <ServerName.Provider value={host}>{children}</ServerName.Provider>;
 }

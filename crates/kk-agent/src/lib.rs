@@ -220,6 +220,7 @@ pub enum Live {
     /// Notify connected tabs only after the reply has passed the final gate.
     Reply {
         nonce: String,
+        standing: bool,
         #[serde(skip)]
         admin: Option<String>,
     },

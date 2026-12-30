@@ -198,10 +198,14 @@ async fn run_inner(ws: &Arc<Workspace>, agent_id: &str, ctl: &RunCtl) -> Result<
                     tracing::warn!("could not record the final reply for the sidebar: {e:#}");
                 }
             }
-            ws.rt.publish(Some(ws.id()), Live::Reply {
-                nonce: format!("{:032x}", rand::random::<u128>()),
-                admin: None,
-            });
+            ws.rt.publish(
+                Some(ws.id()),
+                Live::Reply {
+                    nonce: format!("{:032x}", rand::random::<u128>()),
+                    admin: None,
+                    standing: ws.is_standing(),
+                },
+            );
         }
         time_summary(ws, agent_id, inputs_after);
         // Answers to questions from other workspaces go back to them.
@@ -356,7 +360,7 @@ async fn prepare(
         refs: crate::refs::prompt_section(ws),
         ledger: &ws.store().ledger().unwrap_or_default(),
     });
-    prompt::append_shared_skills(&mut system, ws, agent, only, preloaded);
+    prompt::append_workspace_guidance(&mut system, ws, agent, only, preloaded);
     let specs = if text_mode {
         vec![]
     } else {

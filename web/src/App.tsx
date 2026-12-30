@@ -1,9 +1,9 @@
 import { Help } from "./components/Field";
-import { useReplyNotifications } from "./components/ReplyNotifications";
+import { useReplyNotifications, type ReplyOptions } from "./components/ReplyNotifications";
 import { useFonts, type Fonts } from "./components/Appearance";
 import { useSoftwareUpdate } from "./components/SoftwareUpdate";
 import { KuruCho, KuruChoLink } from "./components/KuruCho";
-import { NotificationButton, WorkspaceNotifications, useNotifications } from "./components/Notifications";
+import { NotificationButton, WorkspaceNotifications, useNotifications, useReadCompletions } from "./components/Notifications";
 import { EngineUsage } from "./components/EngineUsage";
 import {
   AgentList,
@@ -274,6 +274,7 @@ function NewWorkspace({
 type UiPrefs = {
   fonts?: Fonts;
   reply_notifications?: boolean;
+  reply_options?: ReplyOptions;
   workspace?: string | null;
   kurucho?: boolean;
   panel?: boolean;
@@ -759,7 +760,8 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const noticeButton = (w: WorkspaceSummary) => {
     const count = notices.badge.workspaces?.[w.id];
     if (count == null || (!count && !w.standing)) return null;
-    return <NotificationButton name={w.name} count={count} open={() => setNoticeId(w.id)} />;
+    return <NotificationButton name={w.name} count={count} attention={notices.badge.attention?.includes(w.id)}
+      open={() => setNoticeId(w.id)} />;
   };
   const updater = useSoftwareUpdate(app, connected);
   const updateReady = isAdmin && updater.status?.phase === "ready";
@@ -775,7 +777,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   useEffect(() => {
     if (!chief || settings) setTalk(false);
   }, [chief, settings]);
-  useReplyNotifications(me?.id ?? "", ui.reply_notifications === true, id => {
+  useReplyNotifications(me?.id ?? "", ui.reply_notifications === true, ui.reply_options, id => {
     if (!id) {
       if (isAdmin) openChief(false);
       return;
@@ -856,6 +858,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
     (g) => g.key,
     (keys) => saveUi({ ...ui, group_order: keys }),
   );
+  const showUnread = (w: WorkspaceSummary) => !!w.unread_reply && ui.reply_options?.workspace_unread !== false;
   const groupEl = (
     g: WsGroupT,
     handle?: React.HTMLAttributes<HTMLButtonElement>,
@@ -897,14 +900,14 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
             <Grip />
           </button>
           <button
-            className={`ws-item ${w.id === wsId ? "on" : ""} ${w.unread_reply ? "unread" : ""}`}
+            className={`ws-item ${w.id === wsId ? "on" : ""} ${showUnread(w) ? "unread" : ""}`}
             onClick={() => (setWsId(w.id), setSettings(false), setSettingsAt(undefined))}
           >
             <span className={`status-dot ${dotClass(st(w))}`} />
             <span className="ws-text">
               <span className="ws-name-line">
                 <span className="ws-name">{w.name}</span>
-                {!!w.unread_reply && <span className="ws-unread">Unread</span>}
+                {showUnread(w) && <span className="ws-unread">Unread</span>}
               </span>
               {st(w).state !== "idle" && (
                 <span
@@ -1066,6 +1069,10 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   );
   const editing = wsSettings && ordinary.find(w => w.id === wsSettings.id);
   const hasPanel = panelOpen && (chief || !!detail) && !settings && !editing;
+  const chatVisible = !settings && !editing && !noticeFor && !creating && !editor && !explorer &&
+    !expanded && !screen && !(narrow && (nav || panelOpen));
+  const visibleId = chatVisible && chatHistory.ready && detail?.manifest.id === wsId ? wsId : null;
+  useReadCompletions(visibleId, visibleId ? notices.badge.completed?.[visibleId] : undefined, notices.refresh);
 
   return (
     <div
@@ -1100,6 +1107,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
             active={chief && !settings}
             open={openChief}
             badge={notices.badge}
+            showUnread={ui.reply_options?.kurucho_unread !== false}
             openAlerts={() => {
               openChief(false);
               setShowChiefAlerts(true);
@@ -1274,6 +1282,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
       {chief && !settings ? (
         <KuruCho
           refreshNotices={notices.refresh}
+          completedThrough={chatVisible ? notices.badge.completed?.[""] : undefined}
           showAlerts={showChiefAlerts}
           onAlertsHandled={() => setShowChiefAlerts(false)}
           voice={talk}
@@ -1299,8 +1308,15 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
       <main className="main" style={editing ? { display: "none" } : undefined}>
         {settings ? (
           <Settings
-            notify={ui.reply_notifications === true}
-            onNotify={reply_notifications => saveUi(prev => ({ ...prev, reply_notifications }))}
+            notifications={{
+              enabled: ui.reply_notifications === true,
+              change: reply_notifications => saveUi(prev => ({ ...prev, reply_notifications })),
+              options: ui.reply_options,
+              setOption: (key, on) => saveUi(prev => ({
+                ...prev, reply_options: { ...prev.reply_options, [key]: on },
+              })),
+              alerts: notices.controls,
+            }}
             fonts={fonts}
             onFonts={fonts => saveUi(prev => ({ ...prev, fonts }))}
             key={JSON.stringify(settingsAt ?? {})}
@@ -1442,8 +1458,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
               }
               events={events}
               history={chatHistory}
-              unreadReply={noticeFor || editing || creating || editor || explorer || expanded ||
-                (narrow && (nav || panelOpen)) ? null : summary?.unread_reply}
+              unreadReply={visibleId ? summary?.unread_reply : null}
               onReplyRead={onReplyRead}
               streams={streams}
               showInternal={showInternal}

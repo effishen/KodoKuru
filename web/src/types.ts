@@ -500,7 +500,7 @@ export interface EngineHealth {
   detail?: string;
   models: string[];
   busy: number;
-  capacity: number;
+  capacity: number | null;
   transport?: "tls" | "local" | "plain";
   backend_context?: number | null;
   limits?: EngineLimits | null;

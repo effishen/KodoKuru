@@ -55,8 +55,8 @@
   position: absolute;
   top: -6px;
   right: -6px;
-  background: var(--accent);
-  color: white;
+  background: var(--ok);
+  color: var(--card);
   font-size: calc(10 * var(--ui-unit));
   padding: 1px 5px;
 }
@@ -259,9 +259,9 @@
   padding: 15px 0;
   border-bottom: 1px solid var(--border);
 }
-.kc-alert b {
-  color: var(--accent);
-}
+.kc-toggle .kc-count.attention { background: var(--err); }
+.kc-alert b { color: var(--ok); }
+.kc-alert.attention b { color: var(--err); }
 .kc-form,
 .kc-form label {
   display: flex;

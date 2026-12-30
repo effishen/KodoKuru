@@ -515,6 +515,29 @@ impl Store {
         Ok((page, next))
     }
 
+    /// Include earlier downloads when the first request on a page spans two
+    /// or more pages. Do not move the history cursor or load older tool output.
+    pub fn attachments_before(&self, agent: &str, boundary: i64) -> Result<Vec<Event>> {
+        let conn = self.conn();
+        let mut st = conn.prepare(
+            "SELECT seq, ts, agent_id, visibility, data FROM events
+             WHERE agent_id=?1 AND visibility='public' AND type='attachment'
+               AND seq < ?2 AND seq > coalesce((
+                 SELECT seq FROM events WHERE seq <= ?2 AND (
+                   (type='rewind' AND json_extract(data,'$.conversation')) OR
+                   (agent_id=?1 AND type='message' AND (
+                     json_extract(data,'$.from.kind')='user' OR
+                     (json_extract(data,'$.from.kind')='workspace' AND
+                      NOT coalesce(json_extract(data,'$.from.answer'),0))
+                   ))
+                 ) ORDER BY seq DESC LIMIT 1
+               ),0)
+             ORDER BY seq",
+        )?;
+        let rows = st.query_map(params![agent, boundary], row_to_event)?;
+        rows.map(|row| decode(row?)).collect()
+    }
+
     /// An outstanding approval may predate the latest page, especially
     /// when multiple helpers are working. Keep its full review card available.
     pub fn approval_request(&self, agent: &str, id: &str) -> Result<Option<Event>> {

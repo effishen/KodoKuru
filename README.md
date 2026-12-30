@@ -7,7 +7,7 @@ Each **workspace** is an isolated folder that you can move to a different machin
 - **It works like a careful engineer.** The agent makes a plan as a checklist. It does one step at a time and uses tools to verify each step. KodoKuru checks the final reply before the work counts as done. The check is a self-check or an independent reviewer. The reviewer did not see how the agent did the work, and it can use a different model. Only a pass from a reviewer shows as *Verified*. If a review fails, is not clear or is not possible, the UI tells you.
 - **It uses your model as you configure it.** KodoKuru sends the temperature, the reasoning settings and extra parameters to the server with no change. KodoKuru reads the context limit and the output limit from the server, if the server gives them. The UI shows these limits, and you can change them. If the output limit cuts a reply, KodoKuru does not accept the reply as done. It does not run the unfinished tool calls in that reply. Slow prompt processing has its own timeout.
 - **You stay in control.** In the optional *plan first* mode, the agent examines the task and proposes a plan. You can edit the plan. The agent cannot change anything until you approve the plan. KodoKuru enforces this, not the prompt. All budgets are settings. The Inference panel shows the exact prompt, the tools, the limits and each model call.
-- **You get the results.** The agent attaches the files that you asked for to the conversation. You can preview, open or download them.
+- **You get the results.** The agent selects the finished files you need for the task. Find **Downloads** after the full reply. Open a file or download it there. A folder downloads as a ZIP. The cards link to the current workspace files.
 - **You can export diagnostics or a review.** Settings → Export starts with diagnostics. For a review, you can add conversations, tool results and other data. These can contain private text and file contents. Check the ZIP before you share it. Saved model requests stay on your machine.
 - **You can see what the agent does.** The sidebar shows the status of each workspace: working, queued for a busy engine, waiting for an engine, or waiting for your approval. The chat shows the same status with more detail and the time that has passed. Each wait (for an engine, for your approval, for a restart) shows where it occurred. At the end of a long run, KodoKuru shows a "time taken" summary that it measures itself. The summary gives the total time, divided into working time and waiting time.
 - **You select how much the model thinks.** You set the thinking level for each workspace in the chat box. You do not need an additional engine for this.
@@ -42,7 +42,7 @@ Select **1** to install. Use **4** to start an installed program. The installed 
 
 The menu compares **Source version** with **Installed version**. The short ID beside each version identifies the Rust and web files used for that build. Two builds can have the same version number and different IDs. A new clone of the same files keeps the same ID. Older installations can have no ID.
 
-If you use several servers, check the hostname in the browser tab or beside the KodoKuru title. The workspace, Settings and KuruCho headers show the same server name. On narrow screens, the name appears below the workspace title.
+The browser tab shows the server name first, for example `home-server | KodoKuru`. The workspace, Settings and KuruCho headers show the same server name. On narrow screens, the name appears below the workspace title.
 
 ### Update the application
 
@@ -179,8 +179,9 @@ A sandbox limits Claude Code to its workspace, and Claude Code has no shell of i
 All engine options (timeouts, context and output limits, reasoning settings, voice engines and image engines) are in **Advanced: edit engines.toml** on the same page. When you use the form, the comments in that file stay.
 
 Make a workspace from a template and start to talk to its agent.
-In workspace chat and KuruCho, press **Enter** to start a new line.
-Click or tap **Send** to send your message.
+In workspace chat and KuruCho, press **Enter** on a PC to send a message.
+On a phone, **Enter** starts a new line. KodoKuru uses device information from the browser to recognize phones.
+On either device, select **Send** or press **Ctrl+Enter** to send. Use **Shift+Enter** for a new line.
 
 ## Commands
 
@@ -202,6 +203,8 @@ Open **Settings → Engines → Codex (ChatGPT)** to manage Codex. **Install Cod
 KodoKuru checks the package checksum and starts both programs to verify them before switching versions. It keeps `codex` and `codex-code-mode-host` together in `~/KodoKuruData/tools/codex/<version>/` or the same location in your configured home. The repair control applies only to copies managed by KodoKuru.
 
 The **ENGINES** section at the bottom of the sidebar shows active requests. A ring pulses around each busy engine.
+Codex and Claude Code show the number of active runs. Chat servers and transcription engines show busy slots and total slots.
+Queued requests do not count as busy.
 With reduced motion, the ring stays still. Select an engine to see its calls and tokens. On a phone, open the menu first. Use the **Engine** list in the dialog to switch engines or choose **All engines** for combined totals.
 
 - **ChatGPT allowance** is visible to administrators. Sign in with ChatGPT in **Settings → Engines**. Each online ChatGPT pill shows the lowest percentage left in the main Codex limits and warns you below 20%. ChatGPT engines share one account allowance. Each engine has its own call and token counts. Local and API-key engines show no ChatGPT percentage. Open the panel for reset times, model limits and credits when Codex reports them. Other apps can use the same allowance. Select **Refresh** to check again.
@@ -236,15 +239,18 @@ An active tool can finish. KodoKuru skips remaining calls from the old request a
 Open **Settings → Appearance**. Adjust **Interface**, **Chat** and **Terminal** independently.
 Check the live preview. New terminals use the selected size. KodoKuru saves all three sizes with your account.
 
-Open **Settings → Notifications**. Select **Notify me of replies when I switch tabs**.
-Allow desktop notifications in your browser. Leave a KodoKuru tab open and connected.
-When a workspace, agent or KuruCho replies in the background, the tab title changes.
+Open **Settings → Notifications**. Select the unread markers for your sidebar.
+Select **Notify me of replies when I switch tabs** for background notifications.
+Administrators can select workspaces, agents and KuruCho separately.
+Allow desktop notifications in each browser. Leave a KodoKuru tab open and connected.
+When a selected source replies in the background, the tab title changes.
 A desktop notification hides the project name and reply text. Select it to open the chat.
 If your browser blocks desktop notifications, check the tab title.
 
 ### Unread replies in the sidebar
 
-A blue ring and **Unread** mark a new reply when a workspace finishes work.
+A green ring and **Unread** mark a new reply when a workspace finishes work.
+A red bell means an item needs attention. A green bell means you have updates to read.
 Working, approval, pause and error indicators keep their own colors.
 Open the chat and bring the reply into view to clear the marker for your account.
 The marker works across reloads and devices, even with desktop notifications off.
@@ -252,8 +258,15 @@ Tracking starts with the first new reply after the update.
 
 ### Notifications for administrators
 
+In **Settings → Notifications**, select the alert types for each list and count.
+You can hide approval requests and still see decisions that KuruCho makes for you.
+Your choices leave approval cards, access and watches unchanged. Restore a type to see its saved notices.
+
 Select the bell beside a workspace or agent to see its alerts.
-The number includes approvals that KuruCho handled for you. Opening the list or reading a reply keeps the notices.
+Each approval request clears when you or KuruCho resolve it, or when the request ends.
+A decision by KuruCho creates a separate notice beside the workspace.
+Open the chat to mark completion notices and decisions as read.
+An unanswered question stays visible until you reply or mark it as read.
 Select **Mark all read** to clear the count for the listed notices only.
 Use **⋯ → Notifications** to check the workspace history again.
 

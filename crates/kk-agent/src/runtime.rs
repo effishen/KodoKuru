@@ -25,7 +25,8 @@ pub struct EngineHealth {
     pub detail: Option<String>,
     pub models: Vec<String>,
     pub busy: u32,
-    pub capacity: u32,
+    /// A limit applies only if every caller uses the shared slots.
+    pub capacity: Option<u32>,
     pub checked_at: Option<Timestamp>,
     /// Context size the server reported for the model, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -44,6 +45,12 @@ pub struct EngineHealth {
     /// account details).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claude: Option<serde_json::Value>,
+}
+
+fn slot_capacity(e: &EngineConfig) -> Option<u32> {
+    // Program runs and media tools can overlap outside the inference queue.
+    (matches!(e.kind, EngineKind::Chat | EngineKind::Stt) && !e.backend.is_agent_program())
+        .then_some(e.max_concurrent)
 }
 
 /// See [`EngineHealth::transport`].
@@ -590,7 +597,7 @@ impl Runtime {
                 detail: None,
                 models: vec![],
                 busy: 0,
-                capacity: e.max_concurrent,
+                capacity: slot_capacity(e),
                 checked_at: Some(now()),
                 transport: engine_transport(&e.base_url).into(),
                 backend_context: None,
@@ -1094,6 +1101,27 @@ impl Runtime {
         }
         for w in &ws {
             let _ = w.store().checkpoint();
+        }
+    }
+}
+
+#[cfg(test)]
+mod slot_capacity_tests {
+    use super::*;
+
+    #[test]
+    fn only_shared_queues_report_a_limit() {
+        for (setting, expected) in [
+            ("backend = 'codex'", None),
+            ("backend = 'claude_code'", None),
+            ("kind = 'image'", None),
+            ("kind = 'tts'", None),
+            ("kind = 'stt'", Some(3)),
+            ("kind = 'chat'", Some(3)),
+        ] {
+            let config = format!("id = 'demo'\nmax_concurrent = 3\n{setting}");
+            let engine: EngineConfig = toml::from_str(&config).unwrap();
+            assert_eq!(slot_capacity(&engine), expected, "{setting}");
         }
     }
 }

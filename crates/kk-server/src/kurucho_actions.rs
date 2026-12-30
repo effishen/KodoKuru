@@ -373,7 +373,7 @@ fn apply(
             count += 1;
             alert(
                 d,
-                AlertSource::Workspace,
+                AlertKind::ApprovalHandled,
                 w.id(),
                 format!("{} · KuruCho approved request {id}.", w.name()),
             );

@@ -1595,6 +1595,14 @@ async fn attach_file_puts_a_result_in_the_conversation() {
     let main = ws.main_agent().unwrap();
     ws.send_user_message("write and attach a report").unwrap();
     wait_idle(&ws, &main.id, 1).await;
+    // The first request has delivery guidance before any skill is loaded.
+    let log = s.log.lock().unwrap().clone();
+    let first = &log[0].1;
+    let instructions = first["messages"][0]["content"].as_str().unwrap();
+    assert!(instructions.contains("## Downloads"));
+    assert!(instructions.contains("call `attach_file`"));
+    assert!(instructions.contains("below it automatically"));
+    assert!(tool_names(first).contains(&"attach_file".to_string()));
     let ev = ws.store().agent_events(&main.id, 0).unwrap();
     let att: Vec<_> = ev
         .iter()

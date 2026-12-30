@@ -23,7 +23,12 @@ const DETAIL_EVENTS = new Set([
 ]);
 
 const PAGE_SIZE = 80;
-type HistoryPage = { events: KEvent[]; before: number | null; pending: KEvent[] };
+type HistoryPage = {
+  events: KEvent[];
+  before: number | null;
+  pending: KEvent[];
+  attachments?: KEvent[];
+};
 type HistoryState = {
   events: KEvent[];
   ready: boolean;
@@ -45,6 +50,12 @@ function mergeEvents(current: KEvent[], incoming: KEvent[]) {
   const bySeq = new Map(current.map((e) => [e.seq, e]));
   for (const event of incoming) bySeq.set(event.seq, event);
   return Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
+}
+
+// Earlier downloads can accompany the first reply on a page. A later
+// history load can include the same events. Keep one copy per sequence.
+function pageEvents(page: HistoryPage) {
+  return mergeEvents(mergeEvents(page.attachments ?? [], page.events), page.pending);
 }
 
 // Keep the older-page boundary independent of live delivery. In particular,
@@ -77,7 +88,7 @@ function openHistory(
           if (signal.aborted) return;
           before = page.before;
           through = page.events.at(-1)?.seq ?? 0;
-          const first = mergeEvents(page.events, page.pending);
+          const first = pageEvents(page);
           update((prev) => ({ ...prev, ready: true, before: page.before, events: mergeEvents(first, prev.events) }));
         } else {
           const page = await api.get<{ events: KEvent[] }>(path + `after=${through}&limit=${PAGE_SIZE}`, signal);
@@ -105,7 +116,7 @@ function openHistory(
       if (signal.aborted) return;
       before = page.before;
       update((prev) => ({
-        ...prev, events: mergeEvents(prev.events, page.events),
+        ...prev, events: mergeEvents(prev.events, pageEvents(page)),
         before: page.before, loadingOlder: false,
       }));
     } catch {

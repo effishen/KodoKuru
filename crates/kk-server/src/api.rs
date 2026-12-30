@@ -2164,7 +2164,15 @@ pub async fn get_events(
             }
         }
         pending.sort_by_key(|e| e.seq);
-        return Ok(Json(json!({"events": events, "before": next, "pending": pending})));
+        let attachments = match next {
+            Some(boundary) => w
+                .store()
+                .attachments_before(&w.main_agent()?.id, boundary)?,
+            None => Vec::new(),
+        };
+        return Ok(Json(json!({
+            "events": events, "before": next, "pending": pending, "attachments": attachments
+        })));
     }
     let events = match q.agent {
         Some(a) => w.store().agent_events(&a, q.after)?,

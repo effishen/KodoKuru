@@ -37,7 +37,6 @@ pub const CONVENTIONS: &str = r#"
 ## Conventions
 - File paths are relative to the workspace files folder. Inside VM environments the same folder is mounted at `/workspace`. The workspace's read-only inputs (material the user provides) are at `/inputs` in VMs and readable with the file tools as `/inputs/...`; complete output of long commands is saved under `/outputs/...`.
 - `[KodoKuru]` messages come from the harness itself (reminders, checks, review findings); treat them as instructions about the current task.
-- When the work produced files the user asked for (a report, a document, an image, a build), attach the main ones with `attach_file` before your final report, so they can open them from the conversation. Don't attach scratch or intermediate files.
 - Tool results can be long; read only what you need (use offsets, search, or `head`/`tail`). Earlier context that was compacted can be read back with `recall`.
 "#;
 
@@ -183,9 +182,8 @@ pub(crate) fn program_eval_context(
     Some(text)
 }
 
-/// Include administrator-selected instructions. Offer other shared skills by
-/// validated name and load their bodies on demand.
-pub(crate) fn append_shared_skills(
+/// All three backends use these rules, even without a shared skill library.
+pub(crate) fn append_workspace_guidance(
     text: &mut String,
     ws: &crate::Workspace,
     agent: &AgentInfo,
@@ -194,6 +192,17 @@ pub(crate) fn append_shared_skills(
 ) {
     if ws.eval_mode.is_some() {
         return;
+    }
+    if agent.is_main() && !ws.monitors() && only.is_none_or(|names| names.contains(&"attach_file"))
+    {
+        text.push_str(
+            "\n## Downloads\n\
+             Use the conversation and the user's instructions to decide which finished files they need to open, use or test. \
+             When the result is a download, verify it and call `attach_file` once for each selected file or folder before your final reply. \
+             Check each result. Report a failed attachment accurately. \
+             Give the full summary and any instructions in the final reply. KodoKuru groups the download cards below it automatically. \
+             Skip scratch files, secrets, unrelated output and routine source edits. Respect other delivery instructions.\n",
+        );
     }
     let rules = ws.rt.rules();
     if !rules.instructions.trim().is_empty() {
@@ -364,6 +373,7 @@ Before your reply is delivered, judge it against the latest request and its acce
 - COMPLETE: the requested outcome is achieved and your reply reports it accurately (or it correctly says what is blocked).
 - CONTINUE: a specific requirement is not met yet and you can do it now with your tools.
 - NEEDS_INPUT: you cannot continue without an answer from whoever gave you the work, and your reply asks for it.
+If the request calls for a download, check for a successful attach_file result for each promised file or folder. A path alone is insufficient.
 Do not invent extra work; optional polish is not a reason to continue. Claims in the reply that are not backed by tool results count as unmet.
 Answer with only this JSON object:
 {"status": "COMPLETE" | "CONTINUE" | "NEEDS_INPUT", "unmet_requirement": "...", "next_action": "..."}"#;

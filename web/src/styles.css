@@ -344,9 +344,11 @@ code {
   background: var(--warn);
   animation: pulse 2s ease-in-out infinite;
 }
-.status-dot.approval {
-  background: var(--info);
+.ws-row:has(.notice-button.attention) .ws-item .status-dot.idle {
+  background: var(--err);
+  box-shadow: none;
 }
+.status-dot.approval,
 .status-dot.error {
   background: var(--err);
 }
@@ -867,13 +869,14 @@ pre.plain {
   background: var(--card);
 }
 .approval.pending {
-  border-color: var(--info);
-  box-shadow: 0 0 0 3px var(--info-soft);
+  border-color: var(--err);
+  box-shadow: 0 0 0 3px var(--err-soft);
 }
+.approval.pending .approval-title { color: var(--err); }
 .approval-title {
   font-weight: 600;
   font-size: calc(13 * var(--ui-unit));
-  color: var(--info);
+  color: var(--muted);
 }
 .approval-summary {
   font-family: var(--mono);
@@ -3395,6 +3398,22 @@ a.icon-btn {
     opacity: 0.6;
   }
 }
+.notice-actions {
+  display: flex;
+  gap: 14px;
+  margin-left: auto;
+  font-weight: normal;
+}
+.notice-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr));
+  gap: 8px 16px;
+}
+.notice-options .check {
+  min-height: 32px;
+  margin: 0;
+  cursor: pointer;
+}
 .notice-button {
   display: inline-flex;
   flex: none;
@@ -3412,8 +3431,12 @@ a.icon-btn {
   font-variant-numeric: tabular-nums;
 }
 .notice-button.new {
-  color: var(--accent-hover);
-  background: var(--accent-soft);
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 10%, transparent);
+}
+.notice-button.attention {
+  color: var(--err);
+  background: var(--err-soft);
 }
 .notice-button:hover,
 .notice-button:focus-visible {
@@ -3467,9 +3490,8 @@ dialog.ws-notices {
   border-top: 1px solid var(--border);
   padding: 12px 0;
 }
-.ws-notices li b {
-  color: var(--accent-hover);
-}
+.ws-notices li b { color: var(--ok); }
+.ws-notices li.attention b { color: var(--err); }
 .ws-rename {
   display: flex;
   align-items: center;
@@ -3506,8 +3528,8 @@ dialog.ws-notices {
   font-weight: 700;
 }
 .ws-item.unread .status-dot.idle {
-  background: var(--info);
-  box-shadow: 0 0 0 2px var(--side), 0 0 0 3px var(--info);
+  background: var(--ok);
+  box-shadow: 0 0 0 2px var(--side), 0 0 0 3px var(--ok);
 }
 .ws-unread {
   flex: none;
@@ -3515,7 +3537,7 @@ dialog.ws-notices {
   padding: 1px 6px;
   font-size: calc(11 * var(--ui-unit));
   font-weight: 650;
-  background: var(--info);
+  background: var(--ok);
   color: var(--card);
 }
 .ws-row:has(.ws-reads) .ws-item {
@@ -3576,9 +3598,7 @@ dialog.ws-notices {
 .ws-status.waiting {
   color: var(--warn);
 }
-.ws-status.approval {
-  color: var(--info);
-}
+.ws-status.approval,
 .ws-status.error {
   color: var(--err);
 }
@@ -3684,6 +3704,17 @@ dialog.ws-notices {
 }
 
 /* A file the agent attached to the conversation */
+.chat-downloads {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.chat-downloads h3 {
+  margin: 0;
+  font-size: calc(14 * var(--ui-unit));
+  font-weight: 600;
+}
 .attach-card {
   border: 1px solid var(--border);
   background: var(--card);

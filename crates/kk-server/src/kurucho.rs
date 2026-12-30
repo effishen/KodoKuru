@@ -31,6 +31,9 @@ use tokio_util::sync::CancellationToken;
 mod actions;
 #[path = "approval_watch.rs"]
 mod approvals;
+#[path = "kurucho_notifications.rs"]
+mod notifications;
+use notifications::AlertKind;
 #[path = "kurucho_review.rs"]
 mod review;
 
@@ -38,6 +41,10 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/kurucho", post(open).get(report))
         .route("/kurucho/badge", get(badge))
+        .route(
+            "/kurucho/notifications",
+            axum::routing::put(notifications::update),
+        )
         .route("/kurucho/sources/{id}/{seq}", get(source))
         .route(
             "/kurucho/settings",
@@ -80,6 +87,10 @@ struct Desk {
     pending: Option<Pending>,
     jobs: Vec<Job>,
     alerts: Vec<Alert>,
+    #[serde(default)]
+    last_alert_id: u64,
+    #[serde(default)]
+    hidden_alerts: std::collections::BTreeSet<AlertKind>,
     #[serde(default)]
     unread_reply: Option<u64>,
     observed: BTreeMap<String, String>,
@@ -330,6 +341,10 @@ struct Alert {
     id: u64,
     #[serde(default)]
     source: AlertSource,
+    #[serde(default)]
+    kind: AlertKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approval_id: Option<String>,
     at: i64,
     target: String,
     text: String,
@@ -375,21 +390,6 @@ impl Signal {
 
     fn passed(&self, condition: &Condition) -> bool {
         self.state == "verified" || (*condition == Condition::Reply && self.state == "replied")
-    }
-
-    fn attention(&self) -> bool {
-        self.quiet
-            || matches!(
-                self.state,
-                "approval"
-                    | "error"
-                    | "needs input"
-                    | "failed check"
-                    | "inconclusive"
-                    | "check unavailable"
-                    | "interrupted"
-                    | "unavailable"
-            )
     }
 }
 
@@ -501,9 +501,13 @@ fn load(conn: &Connection, uid: &str) -> Result<Desk> {
         None => Desk::default(),
     };
     for (i, item) in d.alerts.iter_mut().enumerate() {
+        if item.kind == AlertKind::Older {
+            item.kind = AlertKind::legacy(item);
+        }
         if item.id == 0 {
             item.id = i as u64 + 1;
         }
+        d.last_alert_id = d.last_alert_id.max(item.id);
     }
     if d.pending
         .as_ref()
@@ -529,15 +533,20 @@ fn save(conn: &Connection, uid: &str, d: &Desk) -> Result<()> {
     Ok(())
 }
 
-fn alert(d: &mut Desk, source: AlertSource, target: &str, text: String) {
+fn alert<'a>(d: &'a mut Desk, kind: AlertKind, target: &str, text: String) -> &'a mut Alert {
+    // A closed card may have been the last notice. Never reuse its ID.
+    d.last_alert_id += 1;
     d.alerts.push(Alert {
-        id: d.alerts.last().map_or(1, |a| a.id + 1),
-        source,
+        id: d.last_alert_id,
+        source: kind.source(),
+        kind,
+        approval_id: None,
         at: now(),
         target: target.into(),
         text,
         read: false,
     });
+    d.alerts.last_mut().unwrap()
 }
 
 fn watch(d: &mut Desk, list: &[Signal]) -> bool {
@@ -547,31 +556,26 @@ fn watch(d: &mut Desk, list: &[Signal]) -> bool {
         if d.observed.get(&s.id) == Some(&key) {
             continue;
         }
-        let known = d.observed.insert(s.id.clone(), key).is_some();
+        let previous = d.observed.insert(s.id.clone(), key);
+        let known = previous.is_some();
+        if let Some(last) = previous {
+            let new_request = s.request > 0 && !last.starts_with(&format!("{}:", s.request));
+            d.resolve_reminders(s, new_request);
+        }
         changed = true;
-        if s.quiet {
-            alert(
-                d,
-                AlertSource::Workspace,
-                &s.id,
-                format!(
+        if let Some(kind) = AlertKind::from_signal(s, known) {
+            let text = match kind {
+                AlertKind::Inactivity => format!(
                     "{} has had no recorded activity for {} minutes.",
                     s.name, d.settings.quiet_minutes
                 ),
-            );
-        } else if s.attention()
-            || (known
-                && (matches!(s.state, "stopped" | "paused")
-                    || (s.agent && matches!(s.state, "verified" | "replied"))))
-        {
-            // Workspace replies have their own per-user marker.
-            let text = if s.state == "approval" {
-                format!("{} requested approval.", s.name)
-            } else {
-                describe(s)
+                _ => describe(s),
             };
-            alert(d, AlertSource::Workspace, &s.id, text);
+            alert(d, kind, &s.id, text);
         }
+    }
+    if changed {
+        d.trim_read_history();
     }
     let count = d.observed.len();
     d.observed.retain(|id, _| list.iter().any(|s| &s.id == id));
@@ -703,12 +707,17 @@ fn run_jobs(rt: &Runtime, crew: &Crew, d: &mut Desk) -> bool {
                 let name = member(crew, id)
                     .map(|w| w.name())
                     .unwrap_or_else(|_| "Missing target".into());
-                updates.push((id.clone(), format!("{name} · {}", j.detail)));
+                let kind = if status == "sent" {
+                    AlertKind::TaskSent
+                } else {
+                    AlertKind::TaskBlocked
+                };
+                updates.push((id.clone(), kind, format!("{name} · {}", j.detail)));
             }
         }
     }
-    for (id, text) in updates {
-        alert(d, AlertSource::KuruCho, &id, text);
+    for (id, kind, text) in updates {
+        alert(d, kind, &id, text);
     }
     changed
 }
@@ -742,7 +751,8 @@ fn tick(rt: &Runtime, crew: &Crew) -> Result<()> {
         let approvals = approvals::process(&mut d, crew, &uid, rt);
         let changed = run_jobs(rt, crew, &mut d) || approvals;
         let list = signals(crew, d.settings.quiet_minutes);
-        if watch(&mut d, &list) || changed {
+        let cards_changed = d.sync_approvals(crew);
+        if watch(&mut d, &list) || cards_changed || changed {
             save(&conn, &uid, &d)?;
         }
     }
@@ -808,6 +818,7 @@ async fn open(State(st): State<AppState>, Admin(a): Admin) -> R {
         approvals::process(d, crew, &uid, rt);
         let list = signals(crew, d.settings.quiet_minutes);
         watch(d, &list);
+        d.sync_approvals(crew);
         Ok(())
     })
     .await
@@ -818,23 +829,42 @@ async fn badge(State(st): State<AppState>, Admin(a): Admin) -> R {
         let conn = db(rt)?;
         let mut d = load(&conn, &a.user.id)?;
         // The sidebar can observe workspaces before the first KuruCho chat.
+        let mut changed = d.sync_approvals(crew);
         if d.observed.is_empty() && !crew.is_empty() {
             let list = signals(crew, d.settings.quiet_minutes);
-            watch(&mut d, &list);
+            changed |= watch(&mut d, &list);
+        }
+        if changed {
             save(&conn, &a.user.id, &d)?;
         }
         let mut workspaces = BTreeMap::new();
+        let mut completed = BTreeMap::new();
+        let mut attention = std::collections::BTreeSet::new();
         let mut count = 0;
-        for item in &d.alerts {
+        for item in d.visible_alerts() {
             if let Some(id) = item.workspace() {
+                if member(crew, id).is_err() {
+                    continue;
+                }
                 *workspaces.entry(id).or_insert(0usize) += usize::from(!item.read);
             } else if !item.read {
                 count += 1;
             }
+            if !item.read {
+                // An empty key represents KuruCho. Workspace IDs are nonempty.
+                let scope = item.workspace().unwrap_or_default();
+                if item.kind.read_on_open() {
+                    completed.insert(scope, item.id);
+                } else if item.kind != AlertKind::Older {
+                    attention.insert(scope);
+                }
+            }
         }
-        workspaces.retain(|id, _| member(crew, id).is_ok());
         Ok(json!({
             "count":count, "workspaces":workspaces, "unread_reply":d.unread_reply,
+            "hidden_alerts":d.hidden_alerts,
+            "completed":completed, "attention":attention,
+            "has_older_alerts":d.alerts.iter().any(|item| item.kind == AlertKind::Older),
             "waiting":d.pending.is_some(), "queued":d.pending.as_ref().is_some_and(|p| p.queued),
             "generation":d.generation
         }))
@@ -850,10 +880,13 @@ async fn workspace_alerts(
 ) -> R {
     let data = access(st.rt, move |rt, crew| {
         let w = member(crew, &id)?;
-        let d = load(&db(rt)?, &a.user.id)?;
+        let conn = db(rt)?;
+        let mut d = load(&conn, &a.user.id)?;
+        if d.sync_approvals(crew) {
+            save(&conn, &a.user.id, &d)?;
+        }
         let alerts: Vec<_> = d
-            .alerts
-            .iter()
+            .visible_alerts()
             .filter(|item| item.workspace() == Some(w.id()))
             .collect();
         Ok(json!({"alerts":alerts}))
@@ -886,7 +919,7 @@ async fn report(State(st): State<AppState>, Admin(a): Admin) -> R {
         let list = signals(crew, d.settings.quiet_minutes);
         Ok(
             json!({"settings":d.settings,"chat":d.chat,"jobs":d.jobs,
-            "alerts":d.alerts.iter().filter(|a| a.workspace().is_none()).collect::<Vec<_>>(),
+            "alerts":d.visible_alerts().filter(|a| a.workspace().is_none()).collect::<Vec<_>>(),
             "unread_reply":d.unread_reply,
             "generation":d.generation,"pending":d.pending.map(|p|json!({"at":p.at,"question":p.question,"queued":p.queued})),
             "watches":d.watches.iter().filter(|w| w.current(crew).is_some()).map(|w| w.view()).collect::<Vec<_>>(),
@@ -949,33 +982,36 @@ async fn source(
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Seen {
-    ids: std::collections::BTreeSet<u64>,
+#[serde(untagged, deny_unknown_fields)]
+enum Seen {
+    Selected {
+        ids: std::collections::BTreeSet<u64>,
+    },
+    Chat {
+        completed_through: u64,
+    },
 }
 
 impl Seen {
+    fn includes(&self, item: &Alert) -> bool {
+        match self {
+            Self::Selected { ids } => ids.contains(&item.id),
+            Self::Chat { completed_through } => {
+                item.id <= *completed_through && item.kind.read_on_open()
+            }
+        }
+    }
     fn apply(self, d: &mut Desk, workspace: Option<&str>) {
         // A new notice can arrive while the user reads the list.
         for item in &mut d.alerts {
-            if item.workspace() == workspace && self.ids.contains(&item.id) {
+            if item.workspace() == workspace
+                && !d.hidden_alerts.contains(&item.kind)
+                && self.includes(item)
+            {
                 item.read = true;
             }
         }
-        // Keep all unread notices and the latest 100 read notices.
-        let mut excess = d
-            .alerts
-            .iter()
-            .filter(|a| a.read)
-            .count()
-            .saturating_sub(100);
-        d.alerts.retain(|item| {
-            if item.read && excess > 0 {
-                excess -= 1;
-                return false;
-            }
-            true
-        });
+        d.trim_read_history();
     }
 }
 
@@ -2711,6 +2747,7 @@ async fn run_chat(
         kk_agent::Live::Reply {
             nonce: format!("{:032x}", rand::random::<u128>()),
             admin: Some(admin),
+            standing: false,
         },
     );
     Ok(Json(result))

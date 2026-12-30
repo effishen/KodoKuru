@@ -70,7 +70,7 @@ impl Tool for AttachFile {
         "fs"
     }
     fn description(&self) -> String {
-        "Show a file (or folder) to the user as a card in the conversation, which they can open, preview or download. Use it for the results they asked for — a report, a document, an image, a build, a dataset — usually once the work is done and checked, just before your final report; not for scratch or intermediate files. A folder is offered as a .zip. Give a one-line caption when it helps (what it is, or what to look at first).".into()
+        "Offer a finished workspace file or folder for download after the full reply. Choose the files the user needs for this request. Check each file first. Call once per selection. A folder downloads as a ZIP. An optional short caption explains its use.".into()
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "required": ["path"], "properties": {
@@ -118,7 +118,7 @@ impl Tool for AttachFile {
             },
         )?;
         Ok(format!(
-            "Attached {rel} ({}) to the conversation; the user sees it as a card they can open or download.",
+            "Attached {rel} ({}). KodoKuru will show the download card after your full reply.",
             human(size)
         ))
     }
