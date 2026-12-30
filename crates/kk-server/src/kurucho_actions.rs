@@ -13,8 +13,8 @@ enum Intent {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Choice {
-    id: String,
+pub(super) struct Choice {
+    pub(super) id: String,
     owner: String,
     created: kk_core::Timestamp,
     task: Option<u64>,
@@ -264,6 +264,30 @@ fn choice(w: &Workspace, s: &Signal) -> Choice {
     }
 }
 
+impl Choice {
+    pub(super) fn check(&self, crew: &Crew, uid: &str, rt: &Runtime) -> Result<()> {
+        let w = self.workspace(crew, uid, rt)?;
+        ensure!(
+            observe(w, 30)?.request == self.request,
+            "The target request changed. Review the new request first."
+        );
+        Ok(())
+    }
+
+    fn workspace<'a>(&self, crew: &'a Crew, uid: &str, rt: &Runtime) -> Result<&'a Arc<Workspace>> {
+        let w = member(crew, &self.id)?;
+        ensure!(
+            w.owner() == self.owner
+                && w.name() == self.name
+                && w.created_at() == self.created
+                && w.armed_here()
+                && rt.user(uid).is_some_and(|u| u.is_admin()),
+            "The workspace or permissions changed. Please ask again."
+        );
+        Ok(w)
+    }
+}
+
 fn apply(
     d: &mut Desk,
     crew: &Crew,
@@ -274,15 +298,7 @@ fn apply(
     c: Choice,
     proposal: bool,
 ) -> Result<String> {
-    let w = member(crew, &c.id)?;
-    ensure!(
-        w.owner() == c.owner
-            && w.name() == c.name
-            && w.created_at() == c.created
-            && w.armed_here()
-            && rt.user(uid).is_some_and(|u| u.is_admin()),
-        "The workspace or permissions changed. Please ask again."
-    );
+    let w = c.workspace(crew, uid, rt)?;
     if let Intent::Task(message) = intent {
         let task = draft(
             list,
@@ -366,6 +382,27 @@ fn apply(
 }
 
 // Persist the same job and receipt used by the older manual endpoint.
+pub(super) fn send_accepted(
+    d: &mut Desk,
+    crew: &Crew,
+    uid: &str,
+    rt: &Runtime,
+    target: Choice,
+    drafts: &mut Vec<Draft>,
+) -> Result<String> {
+    let [draft] = drafts.as_slice() else {
+        return Ok("Which single task should I send?".into());
+    };
+    let turn = proposed_turn(d).context("The proposal is no longer available.")?;
+    ensure!(now() - turn.at <= TASK_TTL, "The proposal expired.");
+    ensure!(
+        draft.plan.target == target.id && draft.plan.condition == Condition::Now,
+        "The workspace or timing differs from the proposal. Which task should I send?"
+    );
+    target.check(crew, uid, rt)?;
+    send(d, crew, uid, rt, drafts.remove(0))
+}
+
 pub(super) fn send(
     d: &mut Desk,
     crew: &Crew,
@@ -383,6 +420,7 @@ pub(super) fn send(
         .iter()
         .find(|j| j.draft.id == id)
         .context("Check the task history.")?;
+    d.handoff = Some(Handoff::Recorded(id));
     Ok(match job.status.as_str() {
         "sent" => format!("I sent the task to {name}."),
         "waiting" => format!("I queued the task for {name}. {}", job.detail),
@@ -572,6 +610,253 @@ pub(super) fn explicit_assignment(q: &str) -> bool {
                     .any(|v| body.contains(v))))
 }
 
+// A reply can accept a particular task. It cannot approve a card or start a watch.
+pub(super) enum Action {
+    Answer(String),
+    Interpret,
+    Prepare(Choice),
+}
+
+// Keep a reference to the last offer or delivery for one conversational follow-up.
+#[derive(Serialize, Deserialize)]
+pub(super) enum Handoff {
+    Offered(Choice),
+    Recorded(String),
+}
+
+const TASK_TTL: i64 = 600;
+pub(super) const AMBIGUOUS: &str = "Do you want a review or an assignment? I did not send a task.";
+
+pub(super) fn proposed_turn(d: &Desk) -> Option<&Turn> {
+    let mut turns = d.chat.iter().rev();
+    let last = turns.next()?;
+    if last.answer == AMBIGUOUS && assent(strip_request(&words(&last.question))) {
+        turns.next()
+    } else {
+        Some(last)
+    }
+}
+
+fn assent(s: &str) -> bool {
+    matches!(
+        s,
+        "yes"
+            | "ok"
+            | "okay"
+            | "sure"
+            | "please do"
+            | "go"
+            | "go ahead"
+            | "proceed"
+            | "confirm"
+            | "confirmed"
+            | "do this for me"
+            | "do it"
+            | "do that"
+            | "go for it"
+            | "do it for me"
+            | "do that for me"
+            | "sounds good"
+            | "send"
+            | "yes please"
+            | "send it"
+            | "send that"
+            | "send the task"
+            | "assign it"
+            | "start it"
+    )
+}
+
+// In a correction, resolve the instruction after “I mean” or “means”.
+// Require the whole instruction to refer to starting the same task.
+fn accepts_task(q: &str, target: Option<&Signal>) -> bool {
+    if q.contains(['?', '"', '“', '”', '\u{0060}', '\'', '‘', '’']) {
+        return false;
+    }
+    let text = words(q);
+    let mut body = strip_request(&text);
+    for prefix in ["yes ", "go ahead and ", "i mean "] {
+        body = body.strip_prefix(prefix).unwrap_or(body);
+    }
+    if let Some((reply, action)) = body.split_once(" means ") {
+        if !assent(reply) {
+            return false;
+        }
+        body = action;
+    }
+    let body = strip_request(body);
+    if assent(body) {
+        return true;
+    }
+    for verb in ["tell ", "ask ", "instruct ", "get "] {
+        if let Some((who, task)) = body.strip_prefix(verb).and_then(|s| s.split_once(" to ")) {
+            let who = who
+                .trim_start_matches("workspace ")
+                .trim_end_matches(" workspace");
+            return target.is_some_and(|t| who == words(&t.name) || who == words(&t.id))
+                && matches!(task, "start" | "begin" | "proceed" | "go ahead" | "do it");
+        }
+    }
+    false
+}
+
+pub(super) fn task_offer(crew: &Crew, list: &[Signal], turn: &Turn) -> Option<Choice> {
+    if let [draft] = turn.drafts.as_slice() {
+        let id = &draft.plan.target;
+        let target = list.iter().find(|s| s.id == *id)?;
+        return Some(choice(member(crew, id).ok()?, target));
+    }
+    if !turn.drafts.is_empty() {
+        return None;
+    }
+    // Some models offer an assignment in prose without calling draft_task.
+    // Bind the offer to the administrator's project, never to a name from model output.
+    let last = turn.answer.trim().lines().next_back()?.trim();
+    if last.starts_with(['>', '"', '“', '\u{0060}']) {
+        return None;
+    }
+    let invitation = words(
+        last.rsplit(['.', '!', '?'])
+            .find(|s| !s.trim().is_empty())?,
+    );
+    let has = |options: &[&str]| invitation.split_whitespace().any(|w| options.contains(&w));
+    if !has(&["send", "assign", "delegate", "dispatch"])
+        || !(invitation.starts_with("confirm ")
+            || invitation.starts_with("please confirm ")
+            || invitation.starts_with("say ")
+            || (last.ends_with('?')
+                && [
+                    "shall i ",
+                    "should i ",
+                    "do you want me ",
+                    "would you like me ",
+                    "ready to ",
+                ]
+                .iter()
+                .any(|prefix| invitation.starts_with(prefix))))
+        || has(&[
+            "never", "not", "unless", "approve", "watch", "or", "after", "when", "once", "if",
+        ])
+    {
+        return None;
+    }
+    let mut ids = named_chats(list, &turn.question).ok()?;
+    for source in &turn.sources {
+        if !ids.contains(&source.id) {
+            ids.push(source.id.clone());
+        }
+    }
+    let [id] = ids.as_slice() else {
+        return None;
+    };
+    let target = list.iter().find(|s| s.id == *id)?;
+    if named_chats(list, &turn.answer)
+        .ok()?
+        .iter()
+        .any(|other| other != id)
+    {
+        return None;
+    }
+    let w = member(crew, id).ok()?;
+    Some(choice(w, target))
+}
+
+// Only a single, complete block immediately above the invitation is a
+// verbatim message. Never select a quote from elsewhere in a report.
+fn quoted_message(answer: &str) -> Result<Option<String>> {
+    let Some((text, _)) = answer.trim().rsplit_once('\n') else {
+        return Ok(None);
+    };
+    let mut lines = text.trim_end().lines().rev().peekable();
+    let mut message = Vec::new();
+    while let Some(line) = lines.peek().and_then(|s| s.trim_start().strip_prefix('>')) {
+        message.push(line.strip_prefix(' ').unwrap_or(line));
+        lines.next();
+    }
+    if message.is_empty() {
+        return Ok(None);
+    }
+    ensure!(
+        !lines.any(|line| line.trim_start().starts_with('>')),
+        "Which message should I send?"
+    );
+    message.reverse();
+    Ok(Some(message.join("\n")))
+}
+
+fn accept(
+    d: &mut Desk,
+    crew: &Crew,
+    list: &[Signal],
+    uid: &str,
+    rt: &Runtime,
+    handoff: Option<Handoff>,
+    named: Option<&Signal>,
+) -> Result<Option<Action>> {
+    let matches_target = |id: &str| named.is_none_or(|s| s.id == id);
+    if let Some(Handoff::Recorded(id)) = handoff.as_ref() {
+        if let Some(job) = d.jobs.iter().find(|j| &j.draft.id == id) {
+            let target = &job.draft.plan.target;
+            if matches_target(target) && now() - job.at <= TASK_TTL {
+                let name = member(crew, target)?.name();
+                let answer = match job.status.as_str() {
+                    "sent" => format!("I already sent the task to {name}."),
+                    "waiting" => format!("The task for {name} is already queued. {}", job.detail),
+                    _ => format!("I did not send another task to {name}. {}", job.detail),
+                };
+                d.handoff = handoff;
+                return Ok(Some(Action::Answer(answer)));
+            }
+        }
+    }
+    let Some(prev) = proposed_turn(d) else {
+        return Ok(None);
+    };
+    let offer = match handoff {
+        Some(Handoff::Offered(target)) => Some(target),
+        // Older versions lost the offer on a short reply. Recover it only
+        // when the user names the unchanged workspace in a correction.
+        None if d.chat.last().is_some_and(|last| last.answer == AMBIGUOUS)
+            && named.is_some_and(|s| s.last <= prev.at) =>
+        {
+            task_offer(crew, list, prev)
+        }
+        _ => None,
+    };
+    if prev.drafts.is_empty() && offer.is_none() {
+        return Ok(None);
+    }
+    ensure!(
+        now() - prev.at <= TASK_TTL,
+        "The proposal expired. Which task should I send?"
+    );
+    if let Some(target) = &offer {
+        ensure!(
+            matches_target(&target.id),
+            "Which task should I send to that workspace?"
+        );
+        target.check(crew, uid, rt)?;
+    }
+    let action = if let [draft] = prev.drafts.as_slice() {
+        let original = named_chats(list, &prev.question)?;
+        ensure!(
+            matches_target(&draft.plan.target)
+                && (original.is_empty() || original.contains(&draft.plan.target)),
+            "Which task should I send to that workspace?"
+        );
+        Action::Answer(send(d, crew, uid, rt, draft.clone())?)
+    } else if let Some(target) = offer {
+        if let Some(message) = quoted_message(&prev.answer)? {
+            return apply(d, crew, list, uid, rt, Intent::Task(message), target, false)
+                .map(|answer| Some(Action::Answer(answer)));
+        }
+        Action::Prepare(target)
+    } else {
+        Action::Answer("Which proposed task should I send?".into())
+    };
+    Ok(Some(action))
+}
+
 pub(super) fn handle(
     d: &mut Desk,
     crew: &Crew,
@@ -579,18 +864,19 @@ pub(super) fn handle(
     uid: &str,
     rt: &Runtime,
     question: &str,
-) -> Result<Option<String>> {
+) -> Result<Action> {
+    let handoff = d.handoff.take();
     d.proposal = None;
     let clarification = d.clarification.take();
     if d.settings.plan_first {
-        return Ok(None);
+        return Ok(Action::Interpret);
     }
     if let Some(mut pending) = clarification {
         if matches!(
             words(question).as_str(),
             "cancel" | "never mind" | "no" | "stop" | "no thanks"
         ) {
-            return Ok(Some("I cancelled that request.".into()));
+            return Ok(Action::Answer("I cancelled that request.".into()));
         }
         let yes = matches!(
             words(question).as_str(),
@@ -601,7 +887,7 @@ pub(super) fn handle(
         let chosen = if pending.choices.len() == 1 && matches!(pending.intent, Intent::Pending) {
             if !yes && target_reply(question, list).is_some() {
                 d.clarification = Some(pending);
-                return Ok(Some(
+                return Ok(Action::Answer(
                     "Should I approve all the pending requests there?".into(),
                 ));
             }
@@ -620,47 +906,32 @@ pub(super) fn handle(
                 .position(|c| c.id == id)
                 .context("That workspace was not part of your request.")?;
             let c = pending.choices.remove(pos);
-            return apply(d, crew, list, uid, rt, pending.intent, c, false).map(Some);
+            return apply(d, crew, list, uid, rt, pending.intent, c, false).map(Action::Answer);
         }
     }
     let (q, proposal) = match question.strip_prefix("Draft a watch: ") {
         Some(q) => (q, true),
         None => (question, false),
     };
-    if matches!(
-        strip_request(&words(q)),
-        "yes send it"
-            | "send it"
-            | "send the task"
-            | "go ahead"
-            | "do this for me"
-            | "do it"
-            | "go ahead and send it"
-    ) {
-        if let Some(prev) = d.chat.last() {
-            if let [draft] = prev.drafts.as_slice() {
-                ensure!(
-                    now() - prev.at <= 600,
-                    "The draft expired. Please tell me the task again."
-                );
-                return send(d, crew, uid, rt, draft.clone()).map(Some);
-            }
-        }
-    }
     let ids = named_chats(list, q)?;
     let named = if let [id] = ids.as_slice() {
         list.iter().find(|s| s.id == *id)
     } else {
         None
     };
+    if !proposal && ids.len() <= 1 && accepts_task(q, named) {
+        if let Some(action) = accept(d, crew, list, uid, rt, handoff, named)? {
+            return Ok(action);
+        }
+    }
     let intent = if let Some(i) = approval(q, named)? {
         i
     } else if proposal {
-        return Ok(Some("Which workspace should I watch?".into()));
+        return Ok(Action::Answer("Which workspace should I watch?".into()));
     } else if let Some(message) = assignment(d, q, named)? {
         Intent::Task(message)
     } else {
-        return Ok(None);
+        return Ok(Action::Interpret);
     };
     ensure!(ids.len() <= 1, "Which single workspace should I use?");
     let selected = named.map(|s| s.id.clone()).or_else(|| subject(d, list));
@@ -688,7 +959,7 @@ pub(super) fn handle(
         choices.push(choice(w, s));
     }
     if choices.is_empty() {
-        return Ok(Some(
+        return Ok(Action::Answer(
             match intent {
                 Intent::Task(_) => "Which workspace should receive the task?",
                 Intent::Stop => "There is no active approval watch.",
@@ -699,7 +970,8 @@ pub(super) fn handle(
         ));
     }
     if choices.len() == 1 {
-        return apply(d, crew, list, uid, rt, intent, choices.remove(0), proposal).map(Some);
+        return apply(d, crew, list, uid, rt, intent, choices.remove(0), proposal)
+            .map(Action::Answer);
     }
     let names = choices
         .iter()
@@ -714,5 +986,7 @@ pub(super) fn handle(
             at: now(),
         });
     }
-    Ok(Some(format!("Which workspace do you mean? {names}")))
+    Ok(Action::Answer(format!(
+        "Which workspace do you mean? {names}"
+    )))
 }

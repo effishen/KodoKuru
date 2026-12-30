@@ -24,6 +24,13 @@ Do not require a task form, approval form or inspection mode.
   Save the watch before processing approvals. Retain the stop control, expiry, ownership, current task and history checks.
 - Schedule an assignment through the existing job queue. Recheck the target request before delivery. Keep execution and verification in the target.
   Never let the review tools run commands, edit files or instruct the agent.
+- In Auto, accept a short reply to one recent task proposal. A workspace name in the reply must match the target.
+  Send a saved draft unchanged. If the model offered to send a task in words, remember the workspace and its request.
+  On acceptance, keep a single quoted message intact. For prose, ask the same model for one assignment to that workspace.
+  Check the target and the request before delivery. Use the job record to answer a repeated confirmation.
+  Keep the ten-minute limit. Ask for the missing detail if the proposal is ambiguous, stale or unavailable.
+  A review, a quote or a model call alone cannot authorize work. Task confirmations give no approval or watch permissions.
+  Test the two paths in the development VM with a local test engine. Check replay, changed targets and Plan first.
 - For a requested review, bind the selected model to the chat request. Keep the old API permissions for older clients.
   Read public history, including tool activity and approvals. Exclude private reasoning and rewound records.
   List folders and read current text through file descriptors inside the selected workspace. Skip links, protected files and binary contents.

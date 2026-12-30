@@ -525,6 +525,9 @@ If it needs a workspace name, answer in chat. **Plan first** keeps new requests 
 - “Tell Shop to review the checkout page” sends a task to Shop.
 - “When Backend is complete, ask Shop to test checkout” waits for verification of the current Backend request.
 - “Do this for me” can send a proposed task or ask the agent to address findings from a project review.
+- When KuruCho offers to send one task, reply “go” within 10 minutes. You can also say “Tell Shop to start”.
+  KuruCho keeps the proposed message and checks the workspace before delivery. A repeated confirmation shows the delivery status.
+  This confirms only that task. Workspace approvals stay separate.
 
 The target agent does the work. Each workspace keeps its own permissions and verification.
 **Sent** means the task reached the agent. **Verified** means the latest request passed its check and has no open checklist items.

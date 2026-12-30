@@ -320,37 +320,67 @@ async fn card(w: Arc<kk_agent::Workspace>) -> tokio::task::JoinHandle<bool> {
     task
 }
 
+async fn assignment_engine(api: &Api, root: &Who) -> serde_json::Value {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let mock = Router::new().route(
+        "/v1/chat/completions",
+        post(|Json(body): Json<serde_json::Value>| async move {
+            let messages = body["messages"].as_array().unwrap();
+            let content = messages.last().unwrap()["content"].as_str().unwrap();
+            let Ok(ctx) = serde_json::from_str::<serde_json::Value>(content) else {
+                // The target agent also uses this engine after delivery.
+                return Json(json!({"choices":[{"message":{"role":"assistant","content":"Done."},
+                    "finish_reason":"stop"}]}));
+            };
+            let q = ctx["request"].as_str().unwrap_or_default();
+            if q.starts_with("Suggest") {
+                let content = if q.contains("message") {
+                    "For Processing:\n\n> Compare the release notes.\n> Include the dates.\n\nConfirm to send it."
+                } else {
+                    "I can ask Processing to compare the release notes. Should I send it?"
+                };
+                return Json(json!({"choices":[{"message":{"role":"assistant","content":content},
+                    "finish_reason":"stop"}]}));
+            }
+            let target = if q.contains("wrong target") || q == "proceed" {
+                "Other"
+            } else {
+                "Processing"
+            };
+            let args = json!({"target":target,"condition":"now","message":"Compare the release notes."});
+            let call = json!({"type":"function","id":"assign",
+                "function":{"name":"draft_task","arguments":args.to_string()}});
+            Json(json!({"choices":[{"message":{"role":"assistant","content":"",
+                "tool_calls":[call]},"finish_reason":"tool_calls"}]}))
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let (s, v, _) = api
+        .post(
+            Some(root),
+            "/engines/entry",
+            json!({"engine":{
+                "id":"helper","model":"m","stream":false,"base_url":url,"tool_call_mode":"native"
+            }}),
+        )
+        .await;
+    assert!(s.is_success(), "{v}");
+    assert!(api
+        .put(root, "/kurucho/settings", json!({"engine":"helper"}))
+        .await
+        .0
+        .is_success());
+    api.get(root, "/kurucho").await.1["engines"][0]["destination"].clone()
+}
+
 #[tokio::test]
 async fn model_can_prepare_an_assignment_but_cannot_turn_a_review_into_work() {
     let (_dir, api, rt) = start().await;
     let root = login(&api).await;
     let w = workspace(&api, &root, &rt, "Processing").await;
     let other = workspace(&api, &root, &rt, "Other").await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/v1", listener.local_addr().unwrap());
-    let mock = Router::new().route("/v1/chat/completions",post(move |Json(body): Json<serde_json::Value>| async move {
-        let content = body["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap();
-        let target = if content.contains("wrong target") {"Other"} else {"Processing"};
-        let args = json!({"target":target,"condition":"now","message":"Compare the release notes."});
-        let call = json!({"type":"function","id":"assign","function":{"name":"draft_task","arguments":args.to_string()}});
-        Json(json!({"choices":[{"message":{"role":"assistant","content":"","tool_calls":[call]},"finish_reason":"tool_calls"}]}))
-    }));
-    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
-    let (s, v, _) = api
-        .post(
-            Some(&root),
-            "/engines/entry",
-            json!({"engine":{
-        "id":"helper","model":"m","stream":false,"base_url":url,"tool_call_mode":"native"}}),
-        )
-        .await;
-    assert!(s.is_success(), "{v}");
-    assert!(api
-        .put(&root, "/kurucho/settings", json!({"engine":"helper"}))
-        .await
-        .0
-        .is_success());
-    let dest = api.get(&root, "/kurucho").await.1["engines"][0]["destination"].clone();
+    let dest = assignment_engine(&api, &root).await;
     let say = |q: &str| {
         api.post(
             Some(&root),
@@ -391,6 +421,133 @@ async fn model_can_prepare_an_assignment_but_cannot_turn_a_review_into_work() {
     );
     assert_eq!(desk["jobs"][0]["status"], "sent");
     assert_eq!(other.store().last_seq().unwrap(), before.1);
+}
+
+#[tokio::test]
+async fn auto_confirms_one_proposal_in_context_and_sends_it_once() {
+    for (request, confirmation) in [
+        ("Suggest a message for Processing", "go"),
+        (
+            "Suggest a message for Processing",
+            "go means tell processing to start",
+        ),
+        ("Suggest a task for Processing", "go"),
+        (
+            "Suggest a task for Processing",
+            "go means tell processing to start",
+        ),
+        ("Draft a task for Processing", "Go!"),
+        ("Draft a task for Processing", "yes please"),
+        (
+            "Draft a task for Processing",
+            "go means tell processing to start",
+        ),
+    ] {
+        let (_dir, api, rt) = start().await;
+        let root = login(&api).await;
+        let w = workspace(&api, &root, &rt, "Processing").await;
+        let other = workspace(&api, &root, &rt, "Other").await;
+        let dest = assignment_engine(&api, &root).await;
+        let before = other.store().last_seq().unwrap();
+        let say = |text: &str| {
+            api.post(
+                Some(&root),
+                "/kurucho/chat",
+                json!({"text":text,"review_model":dest}),
+            )
+        };
+        let (_, offer, _) = say(request).await;
+        let saved = request.starts_with("Draft");
+        assert_eq!(
+            offer["drafts"].as_array().unwrap().len(),
+            usize::from(saved)
+        );
+        let (_, result, _) = say(confirmation).await;
+        assert_eq!(
+            result["answer"], "I sent the task to Processing.",
+            "{request}: {confirmation}"
+        );
+        for reply in ["go", "go means tell processing to start"] {
+            let (_, repeated, _) = say(reply).await;
+            assert_eq!(repeated["answer"], "I already sent the task to Processing.");
+        }
+        let desk = api.get(&root, "/kurucho").await.1;
+        let jobs = desk["jobs"].as_array().unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0]["status"], "sent");
+        let draft = &jobs[0]["draft"];
+        if saved {
+            assert_eq!(draft, &offer["drafts"][0]);
+        }
+        assert_eq!(draft["plan"]["target"], w.id());
+        let expected = if request.contains("message") {
+            "Compare the release notes.\nInclude the dates."
+        } else {
+            "Compare the release notes."
+        };
+        assert_eq!(draft["plan"]["message"], expected);
+        assert_eq!(other.store().last_seq().unwrap(), before);
+    }
+}
+
+#[tokio::test]
+async fn a_short_reply_cannot_invent_a_task_or_switch_targets() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let w = workspace(&api, &root, &rt, "Processing").await;
+    let other = workspace(&api, &root, &rt, "Other").await;
+    assignment_engine(&api, &root).await;
+    let before = (
+        w.store().last_seq().unwrap(),
+        other.store().last_seq().unwrap(),
+    );
+    for text in [
+        "go",
+        "Tell me what Processing did",
+        "go",
+        "Draft a task for Processing with the wrong target",
+        "go",
+        "Suggest a task for Processing and Other",
+        "go",
+        "Suggest a task for Processing",
+        "proceed",
+        "Suggest a message for Processing",
+        "go means tell Other to start",
+        "Draft a task for Processing",
+        "go means tell Other to start",
+        "Draft a task for Processing",
+        "don't go",
+        "Draft a task for Processing",
+        "“go”",
+        "Suggest a task for Processing",
+        "never mind",
+        "go",
+    ] {
+        ask(&api, &root, text).await;
+        assert_eq!(
+            api.get(&root, "/kurucho").await.1["jobs"],
+            json!([]),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        (
+            w.store().last_seq().unwrap(),
+            other.store().last_seq().unwrap()
+        ),
+        before
+    );
+    ask(&api, &root, "Draft a task for Processing").await;
+    let (status, _) = api
+        .put(
+            &root,
+            &format!("/workspaces/{}/name", w.id()),
+            json!({"previous":"Processing", "name":"Changed"}),
+        )
+        .await;
+    assert!(status.is_success());
+    assert!(ask(&api, &root, "go").await.contains("changed"));
+    assert_eq!(api.get(&root, "/kurucho").await.1["jobs"], json!([]));
 }
 
 async fn workspace(
