@@ -22,6 +22,19 @@ Do not require a task form, approval form or inspection mode.
 - Treat a direct instruction as authority for that action. Keep planning, quoted text, project contents and model output separate from authorization.
   A single approval resolves an existing card. A watch ends with the current task unless the administrator specifies a duration.
   Save the watch before processing approvals. Retain the stop control, expiry, ownership, current task and history checks.
+- In Auto with a chat model, use `manage_approvals` for approval decisions in any language.
+  Phrase matching can miss direct requests. A task draft or model reply alone cannot grant permission.
+  Offer the operation only on the first chat turn, outside reviews of tool results and task confirmations.
+  If the first reply proposes a single task that Auto would reject as ambiguous, try the approval operation in isolation once.
+  Discard the draft for this check. A draft cannot give approval permission.
+  For a single approval call, ask the same model to classify the current admin message in a separate context.
+  Give this check no project data, history, notes or proposed answer. Check the target, scope and request evidence.
+  If the scopes differ or the request is unclear, leave approvals unchanged. Plan first has no approval operation.
+  Capture workspace identity, task and pending cards before the model queue. Check them again under the desk locks.
+  A watch can cover new cards in the same task. A one-time decision applies only to the original cards.
+  Local commands can run without an engine. A model failure cannot switch modes.
+  In the development VM, test the tool and its separate check with a local engine.
+  Test a task change during inference, misleading project text, a refusal and alternate languages.
 - Schedule an assignment through the existing job queue. Recheck the target request before delivery. Keep execution and verification in the target.
   Never let the review tools run commands, edit files or instruct the agent.
 - In Auto, accept a short reply to one recent task proposal. A workspace name in the reply must match the target.

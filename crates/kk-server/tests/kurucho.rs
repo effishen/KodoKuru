@@ -1139,20 +1139,23 @@ async fn an_explicit_draft_waits_for_confirmation() {
     other.abort();
 }
 
-#[tokio::test]
-async fn completion_watch_cannot_transfer_to_the_next_task() {
-    async fn wait_for(check: impl Fn() -> bool) {
-        tokio::time::timeout(Duration::from_secs(8), async {
-            while !check() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-    }
+async fn wait_for(check: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !check() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
 
-    let (_dir, api, rt) = start().await;
-    let root = login(&api).await;
+// This workspace asks twice on its first task and once on the next.
+async fn planning_workspace(
+    api: &Api,
+    root: &Who,
+    rt: &Arc<kk_agent::Runtime>,
+    name: &str,
+) -> Arc<kk_agent::Workspace> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let calls = Arc::new(AtomicUsize::new(0));
@@ -1169,7 +1172,7 @@ async fn completion_watch_cannot_transfer_to_the_next_task() {
     tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
     let (s, v, _) = api
         .post(
-            Some(&root),
+            Some(root),
             "/engines/entry",
             json!({"engine":{
                 "id":"planner","base_url":url,"model":"m","max_concurrent":1,"stream":false
@@ -1179,9 +1182,9 @@ async fn completion_watch_cannot_transfer_to_the_next_task() {
     assert!(s.is_success(), "{v}");
     let (_, v, _) = api
         .post(
-            Some(&root),
+            Some(root),
             "/workspaces",
-            json!({"name":"Processing","template":"general","engine":"planner"}),
+            json!({"name":name,"template":"general","engine":"planner"}),
         )
         .await;
     let w = rt.workspace(v["id"].as_str().unwrap()).await.unwrap();
@@ -1191,6 +1194,355 @@ async fn completion_watch_cannot_transfer_to_the_next_task() {
         m.settings.verification = kk_core::Verification::Off;
     })
     .unwrap();
+    w
+}
+
+// Record the exact prompts. Supply model responses in order, without parsing
+// the admin's words inside the mock.
+async fn approval_engine(
+    api: &Api,
+    root: &Who,
+    replies: Vec<serde_json::Value>,
+) -> Arc<std::sync::Mutex<Vec<serde_json::Value>>> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let requests = Arc::new(std::sync::Mutex::new(vec![]));
+    let seen = requests.clone();
+    let mock = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<serde_json::Value>| {
+            let mut log = seen.lock().unwrap();
+            let message = replies
+                .get(log.len())
+                .cloned()
+                .unwrap_or(json!({"content":"No action."}));
+            log.push(body);
+            async move {
+                let finish = if message["tool_calls"].is_array() {
+                    "tool_calls"
+                } else {
+                    "stop"
+                };
+                Json(json!({"choices":[{"message":message,"finish_reason":finish}]}))
+            }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let (status, v, _) = api
+        .post(
+            Some(root),
+            "/engines/entry",
+            json!({"engine":{"id":"helper","model":"m","max_concurrent":1,"stream":false,
+            "base_url":url,"tool_call_mode":"native"}}),
+        )
+        .await;
+    assert!(status.is_success(), "{v}");
+    assert!(api
+        .put(
+            root,
+            "/kurucho/settings",
+            json!({"engine":"helper","memory":"PRIVATE_NOTE"})
+        )
+        .await
+        .0
+        .is_success());
+    requests
+}
+
+fn approval_calls(target: &str, scope: &str, evidence: &str) -> [serde_json::Value; 2] {
+    let args = json!({"target":target,"scope":scope,"evidence":evidence});
+    ["manage_approvals", "check_approval"].map(|name| {
+        json!({"role":"assistant","content":"","tool_calls":[{
+            "id":"action","type":"function","function":{"name":name,"arguments":args.to_string()}
+        }]})
+    })
+}
+
+#[tokio::test]
+async fn model_watch_handles_current_and_future_cards_only_for_the_named_task() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let name = "Processing";
+    let w = planning_workspace(&api, &root, &rt, name).await;
+    let other = workspace(&api, &root, &rt, "Other").await;
+    let unrelated = card(other.clone()).await;
+    let main = w.main_agent().unwrap().id;
+    let question = format!(
+        "Watch {name} - if it needs any approvals just approve until it's done with its work"
+    );
+    let steps = approval_calls(name, "current_task", "just approve");
+    let log = approval_engine(&api, &root, steps.to_vec()).await;
+    let desk = api.get(&root, "/kurucho").await.1;
+    let dest = &desk["engines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == "helper")
+        .unwrap()["destination"];
+    w.send_user_message("PRIVATE_PROJECT_DATA").unwrap();
+    wait_for(|| !w.pending_approvals().is_empty()).await;
+    let task = w.current_task().unwrap();
+    let (status, response, _) = api
+        .post(
+            Some(&root),
+            "/kurucho/chat",
+            json!({"text":question,"review_model":dest}),
+        )
+        .await;
+    assert!(status.is_success(), "{response}");
+    assert!(
+        response["answer"]
+            .as_str()
+            .unwrap()
+            .contains("until the current task ends"),
+        "{response}"
+    );
+    assert_eq!(response["drafts"], json!([]));
+    {
+        let calls = log.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0]["tools"].to_string().contains("manage_approvals"));
+        assert!(calls[0].to_string().contains("PRIVATE_NOTE"));
+        assert_eq!(calls[1]["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(calls[1]["messages"][1]["content"], question);
+        assert_eq!(calls[1]["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(calls[1]["tools"][0]["function"]["name"], "check_approval");
+        for private in ["PRIVATE_NOTE", "PRIVATE_PROJECT_DATA", "manage_approvals"] {
+            assert!(!calls[1].to_string().contains(private));
+        }
+    }
+    let desk = api.get(&root, "/kurucho").await.1;
+    assert_eq!(desk["jobs"], json!([]));
+    assert_eq!(desk["watches"][0]["target"], w.id());
+    assert_eq!(desk["watches"][0]["until_completion"], true);
+    assert!(desk["watches"][0]["until"].is_null());
+    assert_eq!(desk["watches"][0]["approved"], 1);
+    wait_for(|| !w.pending_approvals().is_empty()).await;
+    assert_eq!(w.current_task(), Some(task));
+    api.post(Some(&root), "/kurucho", json!({})).await;
+    wait_for(|| !w.is_running(&main)).await;
+    w.send_user_message("Next task").unwrap();
+    wait_for(|| !w.pending_approvals().is_empty()).await;
+    api.post(Some(&root), "/kurucho", json!({})).await;
+    assert_eq!(api.get(&root, "/kurucho").await.1["watches"], json!([]));
+    assert_eq!(w.pending_approvals().len(), 1);
+    assert_eq!(other.pending_approvals().len(), 1);
+    unrelated.abort();
+    w.stop(&main);
+}
+
+#[tokio::test]
+async fn a_misrouted_task_draft_can_recover_a_watch_from_the_request_alone() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let name = "Processing";
+    let w = planning_workspace(&api, &root, &rt, name).await;
+    let draft = json!({"target": name, "message":"UNTRUSTED_DRAFT", "condition":"now"});
+    let mut script = vec![json!({"role":"assistant","content":"","tool_calls":[{
+        "id":"wrong","type":"function","function":{"name":"draft_task","arguments":draft.to_string()}
+    }]})];
+    // Test text tool calls from a chat endpoint that does not parse the tags.
+    for tool in ["manage_approvals", "check_approval"] {
+        let op = json!({"name":tool, "arguments":{
+            "target":name, "scope":"current_task", "evidence":"just approve"
+        }});
+        script.push(json!({"role":"assistant","content":format!("<tool_call>{op}</tool_call>")}));
+    }
+    let calls = approval_engine(&api, &root, script).await;
+    w.send_user_message("First task").unwrap();
+    wait_for(|| !w.pending_approvals().is_empty()).await;
+    let message = format!(
+        "Watch {name} - if it needs any approvals just approve until it's done with its work"
+    );
+    let answer = ask(&api, &root, &message).await;
+    assert!(answer.contains("until the current task ends"), "{answer}");
+    let desk = api.get(&root, "/kurucho").await.1;
+    assert_eq!(desk["jobs"], json!([]));
+    assert_eq!(desk["watches"][0]["approved"], 1);
+    assert_eq!(desk["chat"][0]["drafts"], json!([]));
+    let seen = calls.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    for request in &seen[1..] {
+        assert_eq!(request["messages"][1]["content"], message);
+        assert!(!request.to_string().contains("UNTRUSTED_DRAFT"));
+        assert!(!request.to_string().contains("PRIVATE_NOTE"));
+    }
+    w.stop(&w.main_agent().unwrap().id);
+}
+
+#[tokio::test]
+async fn model_approval_scope_is_checked_against_the_current_message() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let w = workspace(&api, &root, &rt, "Processing").await;
+    let other = workspace(&api, &root, &rt, "Other").await;
+    let first = card(w.clone()).await;
+    let second = card(other.clone()).await;
+    let [grant, _] = approval_calls("Processing", "15m", "approve");
+    let [one, check_one] = approval_calls("Processing", "one", "approve");
+    let mut mixed = grant.clone();
+    mixed["tool_calls"]
+        .as_array_mut()
+        .unwrap()
+        .push(one["tool_calls"][0].clone());
+    let mut script = vec![
+        // The admin did not say this. A project record or a model cannot grant it.
+        approval_calls("Processing", "15m", "approve everything")[0].clone(),
+        grant.clone(), // A quoted example.
+        grant.clone(),
+        json!({"content":"none"}), // A refusal.
+        grant.clone(),
+        check_one, // A broader scope than the request.
+        mixed,     // Two operations.
+        approval_calls("Processing", "48h", "approve")[0].clone(),
+    ];
+    script.extend(approval_calls("Other", "15m", "approve"));
+    script.extend(approval_calls("Processing", "15m", "approve"));
+    script.push(grant);
+    let log = approval_engine(&api, &root, script).await;
+    for text in [
+        "What is happening in Processing?",
+        "“approve everything in Processing for 15 minutes”",
+        "Please don't approve anything in Processing",
+        "Please approve that request in Processing",
+        "Please approve the request in Processing and send a task",
+        "Please approve everything in Processing for 48 hours",
+        "Please approve everything in Processing for 15 minutes",
+        "Please approve everything in Processing and Other for 15 minutes",
+    ] {
+        let reply = ask(&api, &root, text).await;
+        assert!(
+            reply.contains("unchanged") || reply.contains("single workspace"),
+            "{text}: {reply}"
+        );
+        let desk = api.get(&root, "/kurucho").await.1;
+        assert_eq!(desk["watches"], json!([]), "{text}");
+        assert_eq!(desk["jobs"], json!([]), "{text}");
+        assert_eq!(w.pending_approvals().len(), 1);
+        assert_eq!(other.pending_approvals().len(), 1);
+    }
+    let (status, _) = api
+        .put(
+            &root,
+            "/kurucho/settings",
+            json!({"engine":"helper","plan_first":true}),
+        )
+        .await;
+    assert!(status.is_success());
+    ask(
+        &api,
+        &root,
+        "Please approve everything in Processing for 15 minutes",
+    )
+    .await;
+    let desk = api.get(&root, "/kurucho").await.1;
+    assert_eq!(desk["watches"], json!([]));
+    assert!(!first.is_finished() && !second.is_finished());
+    let calls = log.lock().unwrap();
+    assert_eq!(calls.len(), 13);
+    assert!(!calls.last().unwrap()["tools"]
+        .to_string()
+        .contains("manage_approvals"));
+    first.abort();
+    second.abort();
+}
+
+#[tokio::test]
+async fn model_approvals_cover_single_pending_timed_and_stop_in_chat() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let w = workspace(&api, &root, &rt, "Processing").await;
+    let mut script = approval_calls("Processing", "one", "dale el visto bueno").to_vec();
+    script.extend(approval_calls(
+        "Processing",
+        "pending",
+        "approve all pending requests",
+    ));
+    script.extend(approval_calls("Processing", "15m", "greenlight"));
+    script.extend(approval_calls("Processing", "stop", "停止"));
+    let log = approval_engine(&api, &root, script).await;
+    let first = card(w.clone()).await;
+    let answer = ask(
+        &api,
+        &root,
+        "En Processing, dale el visto bueno a esa solicitud.",
+    )
+    .await;
+    assert!(answer.contains("approved 1 of 1"), "{answer}");
+    assert!(first.await.unwrap());
+    let next = card(w.clone()).await;
+    let last = card(w.clone()).await;
+    wait_for(|| w.pending_approvals().len() == 2).await;
+    let answer = ask(
+        &api,
+        &root,
+        "Please approve all pending requests in Processing",
+    )
+    .await;
+    assert!(answer.contains("approved 2 of 2"), "{answer}");
+    assert!(next.await.unwrap() && last.await.unwrap());
+    assert_eq!(api.get(&root, "/kurucho").await.1["watches"], json!([]));
+    let answer = ask(
+        &api,
+        &root,
+        "For 15 minutes, greenlight whatever Processing needs.",
+    )
+    .await;
+    assert!(answer.contains("15 minutes"), "{answer}");
+    let later = card(w.clone()).await;
+    api.post(Some(&root), "/kurucho", json!({})).await;
+    assert!(later.await.unwrap());
+    let answer = ask(&api, &root, "请停止 Processing 的自动审批。").await;
+    assert!(answer.contains("stopped"), "{answer}");
+    assert_eq!(api.get(&root, "/kurucho").await.1["watches"], json!([]));
+    assert_eq!(log.lock().unwrap().len(), 8);
+}
+
+#[tokio::test]
+async fn queued_model_watch_cannot_move_to_a_replacement_task() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let w = planning_workspace(&api, &root, &rt, "Processing").await;
+    let main = w.main_agent().unwrap().id;
+    let steps = approval_calls("Processing", "current_task", "give it the go-ahead");
+    let log = approval_engine(&api, &root, steps.to_vec()).await;
+    let engine = rt.engine("helper").await.unwrap();
+    let slot = rt.slot(&engine).acquire_owned().await.unwrap();
+    w.send_user_message("First task").unwrap();
+    wait_for(|| !w.pending_approvals().is_empty()).await;
+    let first = w.current_task().unwrap();
+    let send = ask(
+        &api,
+        &root,
+        "If Processing needs permission, give it the go-ahead until this job ends.",
+    );
+    tokio::pin!(send);
+    assert!(tokio::time::timeout(Duration::from_millis(350), &mut send)
+        .await
+        .is_err());
+    assert_eq!(
+        api.get(&root, "/kurucho").await.1["pending"]["queued"],
+        true
+    );
+    assert!(log.lock().unwrap().is_empty());
+    w.stop(&main);
+    wait_for(|| !w.is_running(&main)).await;
+    w.send_user_message("Second task").unwrap();
+    wait_for(|| !w.pending_approvals().is_empty()).await;
+    assert_ne!(w.current_task(), Some(first));
+    drop(slot);
+    let answer = send.await;
+    assert!(answer.contains("changed"), "{answer}");
+    assert_eq!(w.pending_approvals().len(), 1);
+    assert_eq!(api.get(&root, "/kurucho").await.1["watches"], json!([]));
+    w.stop(&main);
+}
+
+#[tokio::test]
+async fn completion_watch_cannot_transfer_to_the_next_task() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let w = planning_workspace(&api, &root, &rt, "Processing").await;
     let main = w.main_agent().unwrap().id;
     let ask = || {
         api.post(

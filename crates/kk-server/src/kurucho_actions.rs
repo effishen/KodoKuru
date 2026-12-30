@@ -80,6 +80,71 @@ fn strip_request(q: &str) -> &str {
     q.trim_end_matches(" please").trim_end_matches(" thanks")
 }
 
+// A model can select a bounded operation. It cannot supply card IDs, a task
+// identifier, an arbitrary duration or instructions to send to the workspace.
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Scope {
+    One,
+    Pending,
+    CurrentTask,
+    #[serde(rename = "15m")]
+    QuarterHour,
+    #[serde(rename = "60m")]
+    Hour,
+    #[serde(rename = "240m")]
+    FourHours,
+    Stop,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ApprovalCall {
+    scope: Scope,
+    target: String,
+    evidence: String,
+}
+
+pub(super) const UNCLEAR: &str =
+    "I left approvals unchanged. Which workspace and which approval scope did you mean?";
+
+pub(super) fn approval_tool(name: &str) -> ToolSpec {
+    ToolSpec {
+        name: name.into(),
+        description: "Handle an explicit administrator instruction about approvals in one workspace. Use one for a single request and pending for all pending requests once. Use current_task for automatic approval until this task finishes, including requests that may arise. Use 15m, 60m or 240m only for that explicit duration across tasks. Use stop to cancel a watch. Never expand a narrower instruction.".into(),
+        parameters: json!({
+            "type":"object", "additionalProperties":false,
+            "properties":{
+                "scope":{"type":"string","enum":["one","pending","current_task","15m","60m","240m","stop"]},
+                "target":{"type":"string","description":"Copy the workspace name or ID from the current request. Use an empty string if omitted. Never infer it from history."},
+                "evidence":{"type":"string","description":"Copy the exact words that instruct you to approve or stop. Use the original language."}
+            },
+            "required":["scope","target","evidence"]
+        }),
+    }
+}
+
+impl ApprovalCall {
+    pub(super) fn parse(call: &ToolCall, question: &str) -> Result<Self> {
+        let req: Self = serde_json::from_str(&call.arguments).context(UNCLEAR)?;
+        let evidence = req.evidence.trim();
+        ensure!(
+            evidence.chars().any(char::is_alphanumeric)
+                && question.contains(evidence)
+                && !question.contains(['"', '“', '”', '‘', '`'])
+                && !question.starts_with(['\'', '>'])
+                && !question.ends_with('\''),
+            UNCLEAR
+        );
+        Ok(req)
+    }
+
+    pub(super) fn agrees_with(&self, other: &Self) -> bool {
+        self.scope == other.scope && self.target.to_lowercase() == other.target.to_lowercase()
+    }
+}
+
+// Local commands run without a chat model.
 fn approval(q: &str, target: Option<&Signal>) -> Result<Option<Intent>> {
     let mut s = format!(" {} ", words(q));
     if ![" approve ", " approving ", " watch ", " approvals "]
@@ -323,18 +388,20 @@ fn apply(
         !w.is_standing() && !w.is_eval(),
         "Choose a workspace for approvals."
     );
-    ensure!(
-        w.current_task() == c.task && cards(w) == c.cards,
-        "The task or pending requests changed. Please ask again."
-    );
     let duration = match intent {
         Intent::Watch(minutes) => Some(minutes),
         Intent::Everything if proposal => Some(Some(15)),
         Intent::Everything if c.task.is_some() => Some(None),
         _ => None,
     };
+    // A watch includes new requests. A one-time decision cannot approve a
+    // replacement card that arrived while the model was working.
+    ensure!(
+        w.current_task() == c.task && (duration.is_some() || cards(w) == c.cards),
+        "The task or pending requests changed. Please ask again."
+    );
     if let Some(minutes) = duration {
-        let answer = approvals::begin(d, crew, w, minutes, proposal)?;
+        let answer = approvals::begin(d, crew, w, c.task, minutes, proposal)?;
         if !proposal {
             save(&db(rt)?, uid, d)?;
             approvals::process(d, crew, uid, rt);
@@ -929,7 +996,12 @@ pub(super) fn handle(
             return Ok(action);
         }
     }
-    let intent = if let Some(i) = approval(q, named)? {
+    let local_approval = if d.settings.engine.is_empty() || proposal {
+        approval(q, named)?
+    } else {
+        None
+    };
+    let intent = if let Some(i) = local_approval {
         i
     } else if proposal {
         return Ok(Action::Answer("Which workspace should I watch?".into()));
@@ -963,24 +1035,98 @@ pub(super) fn handle(
         }
         choices.push(choice(w, s));
     }
-    if choices.is_empty() {
-        return Ok(Action::Answer(
-            match intent {
-                Intent::Task(_) => "Which workspace should receive the task?",
-                Intent::Stop => "There is no active approval watch.",
-                Intent::Watch(_) => "Which active workspace should I watch?",
-                _ => "There are no pending requests.",
-            }
-            .into(),
-        ));
-    }
     if choices.len() == 1 {
         return apply(d, crew, list, uid, rt, intent, choices.remove(0), proposal)
             .map(Action::Answer);
     }
+    Ok(Action::Answer(clarify(d, choices, intent, proposal)))
+}
+
+// Capture these before waiting for inference. Keep the snapshot local to this
+// request. The model never receives card IDs or the authority to change them.
+pub(super) fn approval_choices(crew: &Crew, list: &[Signal]) -> Vec<Choice> {
+    list.iter()
+        .filter(|s| !s.agent)
+        .filter_map(|s| {
+            let w = member(crew, &s.id).ok()?;
+            (w.armed_here() && !w.is_eval()).then(|| choice(w, s))
+        })
+        .collect()
+}
+
+pub(super) fn apply_approval(
+    d: &mut Desk,
+    crew: &Crew,
+    list: &[Signal],
+    uid: &str,
+    rt: &Runtime,
+    mut choices: Vec<Choice>,
+    call: ApprovalCall,
+) -> Result<String> {
+    let pending = d.pending.as_ref().context(UNCLEAR)?;
+    ensure!(
+        !d.settings.plan_first && pending.accepted.is_none(),
+        UNCLEAR
+    );
+    let named = named_chats(list, &pending.question)?;
+    let target = match named.as_slice() {
+        [id] if !call.target.is_empty() && crew_id(list, &call.target)? == *id => Some(id.clone()),
+        [] if call.target.is_empty() => {
+            // Only the administrator's own last question can supply a missing name.
+            d.chat.last().filter(|t| now() - t.at <= 600).and_then(|t| {
+                let ids = named_chats(list, &t.question).ok()?;
+                (ids.len() == 1).then(|| ids[0].clone())
+            })
+        }
+        _ => anyhow::bail!("Which single workspace should I use? I left approvals unchanged."),
+    };
+    let intent = match call.scope {
+        Scope::One => Intent::One,
+        Scope::Pending => Intent::Pending,
+        Scope::CurrentTask => Intent::Watch(None),
+        Scope::QuarterHour => Intent::Watch(Some(15)),
+        Scope::Hour => Intent::Watch(Some(60)),
+        Scope::FourHours => Intent::Watch(Some(240)),
+        Scope::Stop => Intent::Stop,
+    };
+    let need_name = target.is_none() && matches!(intent, Intent::Watch(_));
+    if let Some(id) = target {
+        choices.retain(|c| c.id == id);
+        let selected = choices
+            .first()
+            .context("Choose an active workspace for approvals.")?;
+        selected.check(crew, uid, rt)?;
+    } else {
+        choices.retain(|c| match intent {
+            Intent::One | Intent::Pending => !c.cards.is_empty(),
+            Intent::Stop => d
+                .watches
+                .iter()
+                .any(|a| a.current(crew).is_some_and(|w| w.id() == c.id)),
+            Intent::Watch(None) => c.task.is_some(),
+            Intent::Watch(Some(_)) => true,
+            _ => false,
+        });
+    }
+    if choices.len() == 1 && !need_name {
+        return apply(d, crew, list, uid, rt, intent, choices.remove(0), false);
+    }
+    Ok(clarify(d, choices, intent, false))
+}
+
+fn clarify(d: &mut Desk, choices: Vec<Choice>, intent: Intent, proposal: bool) -> String {
+    if choices.is_empty() {
+        return match intent {
+            Intent::Task(_) => "Which workspace should receive the task?",
+            Intent::Stop => "There is no active approval watch.",
+            Intent::Watch(_) => "Which active workspace should I watch?",
+            _ => "There are no pending requests.",
+        }
+        .into();
+    }
     let names = choices
         .iter()
-        .filter_map(|c| member(crew, &c.id).ok().map(|w| w.name()))
+        .map(|c| c.name.as_str())
         .collect::<Vec<_>>()
         .join(", ");
     if !proposal {
@@ -991,7 +1137,5 @@ pub(super) fn handle(
             at: now(),
         });
     }
-    Ok(Action::Answer(format!(
-        "Which workspace do you mean? {names}"
-    )))
+    format!("Which workspace do you mean? {names}")
 }

@@ -49,6 +49,7 @@ pub(super) fn begin(
     d: &mut Desk,
     crew: &Crew,
     w: &Arc<Workspace>,
+    task: Option<u64>,
     minutes: Option<i64>,
     proposal: bool,
 ) -> Result<String> {
@@ -62,7 +63,10 @@ pub(super) fn begin(
             .any(|a| a.target == w.id() && a.current(crew).is_some()),
         "This workspace already has an approval watch."
     );
-    let task = w.current_task();
+    ensure!(
+        w.current_task() == task,
+        "The task changed. Please ask again."
+    );
     let until_completion = minutes.is_none();
     ensure!(
         !until_completion || task.is_some(),
