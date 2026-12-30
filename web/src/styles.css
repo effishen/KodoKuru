@@ -1800,6 +1800,78 @@ textarea.code {
 .global-instructions h3 {
   margin: 0;
 }
+.skill-transfer {
+  overflow-wrap: anywhere;
+}
+.skill-transfer p {
+  margin: 6px 0 0;
+}
+.skill-transfer .btn,
+.transfer-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.transfer-title {
+  flex-wrap: wrap;
+}
+.transfer-title .inline-help-text {
+  flex: 1 0 100%;
+}
+.skill-transfer .transfer-file,
+.transfer-preview {
+  margin-top: 14px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.transfer-modes {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr));
+  gap: 8px;
+}
+.transfer-modes label {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.transfer-modes input {
+  margin: 3px 0 0;
+  accent-color: var(--accent);
+}
+.transfer-modes .selected {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.transfer-modes .small {
+  display: block;
+  margin-top: 4px;
+}
+.transfer-details {
+  margin-top: 8px;
+  font-size: calc(13 * var(--ui-unit));
+}
+.transfer-details details {
+  padding-left: 12px;
+  border-top: 1px solid var(--border);
+}
+.transfer-details summary {
+  padding: 8px 0;
+  cursor: pointer;
+}
+.transfer-details pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--code-bg);
+  border-radius: 8px;
+  padding: 10px;
+  max-height: 16rem;
+  overflow: auto;
+}
 .skill-activation {
   margin: 4px 0;
   cursor: default;

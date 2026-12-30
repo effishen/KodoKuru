@@ -16,6 +16,7 @@ pub mod refs;
 pub mod remote;
 pub mod runtime;
 pub mod screen;
+pub mod skill_transfer;
 pub mod skills;
 pub mod timing;
 pub mod tools;

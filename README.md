@@ -510,6 +510,25 @@ KodoKuru checks for vault values, configured model keys and common credential fo
 
 The default library is `~/KodoKuruData/skills/<name>/SKILL.md`. Each workspace keeps its own copy in `~/KodoKuruData/workspaces/<folder>/skills/<name>/SKILL.md`. Edits keep earlier copies in the skill's `history/` folder. These paths follow the configured data home.
 
+### Transfer all skills
+
+Open **Settings → Skills** as an administrator. Select **Export all** to download one `kodokuru-skills-YYYY-MM-DD.json` file.
+It includes the current version of each library skill, its tool groups and its activation setting.
+It includes built-ins, overrides and disabled skills. It excludes global instructions, workspace copies, history and evals.
+Keep the file private. Check the instructions before you share it.
+
+On the destination server, open **Settings → Skills**. Select **Import skills** and choose the JSON file.
+Use a file up to 16 MiB. The diagnostics ZIP from **Settings → Export** has a different format.
+Check the preview and open **Review skills and tool groups**. Always-active skills affect every run.
+
+- **Merge** adds new names and replaces matching names, including their activation settings. It keeps other skills.
+- **Replace all** also deletes missing custom skills and their library history. It resets and disables missing built-ins.
+  Export the destination library first if you want a copy of its current skills.
+
+Select **Import and merge** or **Import and replace all**. Confirm a full replacement with **Replace library**.
+If the library changes before you apply the import, review the new preview.
+Both modes keep workspace copies, permissions and global instructions. To update a workspace copy, select **Use library version** in its Skills panel.
+
 ### Global standing instructions
 
 Open **Settings → Skills** as an admin. Write the instructions for everyone and choose **Save instructions**. Clear the box and save to remove them. Keep the text short. All workspace and Agent prompts, including helper prompts, can send it to the selected model.

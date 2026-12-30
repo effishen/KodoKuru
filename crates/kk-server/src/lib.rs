@@ -115,6 +115,13 @@ pub fn router(state: AppState) -> Router {
         .route("/secrets", get(list_secrets))
         .route("/secrets/{name}", put(put_secret).delete(delete_secret))
         .route("/skills", get(list_skills))
+        .route("/skill-library/export", get(export_skills))
+        .route(
+            "/skill-library/import",
+            post(import_skills).layer(axum::extract::DefaultBodyLimit::max(
+                kk_agent::skill_transfer::MAX_BYTES + 1024,
+            )),
+        )
         .route("/skill-rules", put(put_skill_rules))
         .route("/prompts", get(list_prompts))
         .route("/prompts/{name}", put(save_prompt).delete(delete_prompt))

@@ -683,6 +683,24 @@ Check the catalog and templates first. Test discovery and loading with a clean d
 Check both skills for the one-time decision and direct push instructions.
 Then check disabled skills, custom instructions and the return to built-in defaults.
 
+**Transfer the skill library.** An administrator can move all skills between installations from Settings → Skills.
+The server exports a versioned JSON file. Each name has one entry with its description, tool groups, body and activation.
+It includes built-ins, overrides and disabled skills. It excludes earlier versions, evals, global instructions and workspace copies.
+The diagnostics archive has a different purpose. It can contain private data and cannot serve as an import file.
+
+Merge updates matching names and adds new names. Replace all also removes absent custom skills and their library history.
+The app cannot remove compiled skills. Restore the default and disable it if the file omits that name.
+Use the installed built-in when its content matches the file. This keeps future app updates effective.
+Show the affected names, instructions and tool groups before the administrator applies the import.
+A change to the file, mode, library or rules invalidates that preview.
+
+Use the existing admin checks, skill lock, credential checks and size limits.
+Prepare the library in a temporary folder in the same data home. Reject links and invalid records.
+Exchange the folders on Linux only after validation. Restore the original folder if the activation settings cannot be saved.
+Use the existing SkillsChanged event to refresh connected clients.
+Check both modes in a disposable home, including stale previews, access restrictions, recovery and workspace isolation.
+Check the downloaded file in desktop and mobile browsers.
+
 **Tool groups.** An ordinary workspace agent has `fs`, `shell`, `checklist`, `tasks` (a simple task list), `core` (`use_skill`, `list_engines`…) and `delegate`. Helpers get `fs`, `shell`, `checklist` and `core`. Skills enable `env`, `state` (structured records), `media` and `skills` (`save_skill`).
 
 **Helpers (`delegate`).** The main agent gives a title, a self-contained task, context, and optionally a skill and an engine. The helper starts with an empty context and works with its own checklist. Its final reply is the tool result. Many `delegate` calls in one reply run in parallel. Helpers cannot give work to more helpers. Use helpers for:

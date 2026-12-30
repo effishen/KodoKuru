@@ -953,6 +953,36 @@ pub async fn delete_secret(State(st): State<AppState>, _a: Admin, Path(name): Pa
 
 // ------------------------------------------------- skills & templates
 
+pub async fn export_skills(State(st): State<AppState>, _a: Admin) -> R<Response> {
+    let data = st.rt.export_skills().await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"kodokuru-skills.json\"",
+            ),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        data,
+    )
+        .into_response())
+}
+
+pub async fn import_skills(
+    State(st): State<AppState>,
+    _a: Admin,
+    Json(request): Json<kk_agent::skill_transfer::Import>,
+) -> R<Json<kk_agent::skill_transfer::Preview>> {
+    let preview = st.rt.import_skills(request).await?.ok_or_else(|| {
+        err(
+            StatusCode::CONFLICT,
+            "The library or file changed. Preview the import again.",
+        )
+    })?;
+    Ok(Json(preview))
+}
+
 pub async fn list_skills(State(st): State<AppState>, a: Authed) -> R {
     let report = kk_agent::skills::library_report(&st.rt).await?;
     Ok(Json(

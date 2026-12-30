@@ -10,6 +10,7 @@ import { Download, Menu, Pencil } from "./Icons";
 import { confirmDialog } from "./Dialog";
 import { WorkspaceReferences } from "./References";
 import { WorkspaceExport } from "./WorkspaceExport";
+import { SkillTransfer } from "./SkillTransfer";
 import { ReplySettings, type NotificationSettings } from "./ReplyNotifications";
 import { Appearance, type AppearanceProps } from "./Appearance";
 import { GitHub } from "./GitHub";
@@ -712,6 +713,7 @@ function Skills() {
   }
   return (
     <div>
+      {rules && <SkillTransfer busy={saving} refresh={load} />}
       {rules && (
         <StandingInstructions
           busy={saving}
