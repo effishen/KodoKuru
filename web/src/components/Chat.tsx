@@ -1833,7 +1833,7 @@ function sizeDraft(el: HTMLTextAreaElement) {
 
 export function ChatComposer({
   input, value, setValue, placeholder, label, onPaste, disabled, readOnly,
-  send, sendDisabled, title = "Send (Enter)", sendLabel, children,
+  send, sendDisabled, sendLabel = "Send", title = sendLabel, children,
 }: {
   input: React.RefObject<HTMLTextAreaElement>;
   value: string;
@@ -1872,6 +1872,7 @@ export function ChatComposer({
       <textarea
         ref={input}
         aria-label={label}
+        enterKeyHint="enter"
         rows={1}
         value={value}
         placeholder={placeholder}
@@ -1879,16 +1880,10 @@ export function ChatComposer({
         disabled={disabled}
         onPaste={onPaste}
         onChange={e => setValue(e.target.value)}
-        onKeyDown={e => {
-          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-            e.preventDefault();
-            if (!sendDisabled && !disabled && !readOnly) send();
-          }
-        }}
       />
       <div className="composer-actions">
         {children}
-        <button className="send" title={title} aria-label={sendLabel}
+        <button type="button" className="send" title={title} aria-label={sendLabel}
           disabled={disabled || readOnly || sendDisabled} onClick={send}>
           <Send size={16} />
         </button>
@@ -2579,7 +2574,7 @@ export function Chat({
           placeholder={suspended ? "Review Agent settings to resume" :
             monitoring ? "Ask about these machines…" : `Message ${main.agent.name}…`}
           disabled={suspended} sendDisabled={(!text.trim() && !ready.length) || sending || uploading}
-          send={send} title={uploading ? "Waiting for uploads to finish" : "Send (Enter)"}
+          send={send} title={uploading ? "Waiting for uploads to finish" : undefined}
           onPaste={(e) => {
             const fs = Array.from(e.clipboardData.files);
             if (!fs.length) return;

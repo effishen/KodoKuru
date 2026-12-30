@@ -179,6 +179,8 @@ A sandbox limits Claude Code to its workspace, and Claude Code has no shell of i
 All engine options (timeouts, context and output limits, reasoning settings, voice engines and image engines) are in **Advanced: edit engines.toml** on the same page. When you use the form, the comments in that file stay.
 
 Make a workspace from a template and start to talk to its agent.
+In workspace chat and KuruCho, press **Enter** to start a new line.
+Click or tap **Send** to send your message.
 
 ## Commands
 
