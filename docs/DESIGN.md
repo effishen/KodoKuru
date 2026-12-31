@@ -22,26 +22,30 @@ Do not require a task form, approval form or inspection mode.
 - Treat a direct instruction as authority for that action. Keep planning, quoted text, project contents and model output separate from authorization.
   A single approval resolves an existing card. A watch ends with the current task unless the administrator specifies a duration.
   Save the watch before processing approvals. Retain the stop control, expiry, ownership, current task and history checks.
-- In Auto with a chat model, use `manage_approvals` for approval decisions in any language.
-  Phrase matching can miss direct requests. A task draft or model reply alone cannot grant permission.
-  Offer the operation only on the first chat turn, outside reviews of tool results and task confirmations.
-  If the first reply proposes a single task that Auto would reject as ambiguous, try the approval operation in isolation once.
-  Discard the draft for this check. A draft cannot give approval permission.
-  For a single approval call, ask the same model to classify the current admin message in a separate context.
-  Give this check no project data, history, notes or proposed answer. Check the target, scope and request evidence.
-  Use the same scope definitions for both calls. A watch until task completion includes outstanding and new requests.
-  A request for outstanding approvals alone covers the current requests once.
-  Compare workspace IDs after resolving names against the original list. Require both calls to match the administrator's target.
-  Match each copied phrase in the current message. Ignore case, spacing and commas. Never infer permission from a paraphrase.
-  If the scopes differ or the request is unclear, leave approvals unchanged. Plan first has no approval operation.
-  If only a one-time check and a task watch conflict, ask about the watch for the named task.
-  Accept an explicit yes for that choice only. Check the original task, workspace, administrator and ten-minute limit again.
-  Capture workspace identity, task and pending cards before the model queue. Check them again under the desk locks.
-  A watch can cover new cards in the same task. A one-time decision applies only to the original cards.
+- In Auto, give the selected model one approval decision before it sees any project data.
+  Use the existing model queue. Skip this step in Plan first, for a task confirmation or without an eligible workspace.
+  Send only the current administrator message and the `manage_approvals` tool.
+  An explicit instruction gives one structured action. A watch through task completion includes existing and new requests.
+  A one-time approval covers only the original cards. Ask about duration only if the request leaves it open.
+  For other messages, the model returns `none`. Continue the conversation with history and the usual review and task tools.
+  This can cost one extra call for other chats. A combined call would expose the decision to untrusted project text.
+  A second interpretation of an approval could disagree with the first. Never retry a draft as an approval.
+  The model interprets language. The server checks the action and scope against copied phrases from the message.
+  Require a separate limit for a group or watch. Reject unsupported times, refusals, quotes and mixed operations.
+  Never let a tool call from a review, a project, a previous reply or a task draft approve anything.
+  Resolve the workspace name or ID against the list from before the wait. Check the administrator and model again.
+  Check the same workspace, owner, request, task and applicable cards under the desk locks before acting.
+  Tie a duration question to one named workspace and its active task for ten minutes. Check the task again on confirmation.
+  A model can still misunderstand natural language. Save the failed check and a specific explanation in the private turn.
+  Exclude raw tool arguments and model output from diagnostics. Clearing the chat also clears these records.
   Local commands can run without an engine. A model failure cannot switch modes.
-  In the development VM, test the tool and its separate check with a local engine.
-  Test equivalent names and IDs, evidence formatting, scope conflicts, refusals, misleading project text and multiple languages.
-  Change the task during model inference and before an answer to a clarification. Check that the new task needs its own permission.
+  In the development VM, test the isolated call, then the server checks and saved reasons.
+  Use a test engine for repeatable failures. Test varied requests with the configured model when its endpoint is available.
+  Check the browser, changes during the queue, stale confirmations, multiple languages, refusals, reviews and task handoffs.
+  For the optional live test, set `KK_TEST_CHAT_URL` to an OpenAI-compatible base URL and `KK_TEST_CHAT_MODEL` to its model name.
+  Use an endpoint that accepts test requests without credentials. Use only an endpoint you trust with the test messages.
+  Run `cargo test --locked -p kk-server --test kurucho live_model_distinguishes -- --ignored`.
+  The test creates disposable workspaces. Only the selected chat model receives the sample messages. A local test worker supplies the approval requests.
 - Schedule an assignment through the existing job queue. Recheck the target request before delivery. Keep execution and verification in the target.
   Never let the review tools run commands, edit files or instruct the agent.
 - In Auto, accept a short reply to one recent task proposal. A workspace name in the reply must match the target.

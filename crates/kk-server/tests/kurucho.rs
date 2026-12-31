@@ -80,11 +80,14 @@ async fn review_browses_undelivered_files_and_public_work_in_pages() {
         let n = calls.len();
         calls.push(body);
         async move {
+            if n == 0 {
+                return Json(json!({"choices":[{"message":{"role":"assistant","content":"none"},"finish_reason":"stop"}]}));
+            }
             let op = |name: &str,path: &str,offset: usize| json!({
                 "id":format!("call-{name}-{path}-{offset}"),"type":"function",
                 "function":{"name":name,"arguments":json!({"target":"Processing","path":path,"offset":offset}).to_string()}});
             let read = |file: &str| op("read_project_file",file,0);
-            let calls = match n {
+            let calls = match n - 1 {
                 0 => vec![op("list_project_files","src",0),op("read_project_history","",0),read("/outputs/result.log")],
                 1 => vec![read("src/file1"),read("src/file2"),read("src/file3"),read("src/long")],
                 2 => vec![op("read_project_file","src/long",8192),read("src/.env"),read("src/link"),read("src/hard"),read("../outside"),read("src/image"),read("/etc/passwd")],
@@ -134,7 +137,11 @@ async fn review_browses_undelivered_files_and_public_work_in_pages() {
     assert_eq!(v["answer"], "Reviewed three files.", "{v}");
     {
         let calls = requests.lock().unwrap();
-        assert_eq!(calls.len(), 4);
+        assert_eq!(calls.len(), 5);
+        assert_isolated(&calls[0], "Check everything Processing did");
+        assert!(calls[1..]
+            .iter()
+            .all(|c| !c["tools"].to_string().contains("manage_approvals")));
         let result = calls.last().unwrap().to_string();
         for text in [
             "Sample number 1",
@@ -328,6 +335,10 @@ async fn assignment_engine(api: &Api, root: &Who) -> serde_json::Value {
     let mock = Router::new().route(
         "/v1/chat/completions",
         post(|Json(body): Json<serde_json::Value>| async move {
+            if body["tools"][0]["function"]["name"] == "manage_approvals" {
+                return Json(json!({"choices":[{"message":{"role":"assistant","content":"none"},
+                    "finish_reason":"stop"}]}));
+            }
             let messages = body["messages"].as_array().unwrap();
             let content = messages.last().unwrap()["content"].as_str().unwrap();
             let Ok(ctx) = serde_json::from_str::<serde_json::Value>(content) else {
@@ -1228,11 +1239,16 @@ async fn approval_engine(
         }),
     );
     tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    select_helper(api, root, &url, "m", false).await;
+    requests
+}
+
+async fn select_helper(api: &Api, root: &Who, url: &str, model: &str, stream: bool) {
     let (status, v, _) = api
         .post(
             Some(root),
             "/engines/entry",
-            json!({"engine":{"id":"helper","model":"m","max_concurrent":1,"stream":false,
+            json!({"engine":{"id":"helper","model":model,"max_concurrent":1,"stream":stream,
             "base_url":url,"tool_call_mode":"native"}}),
         )
         .await;
@@ -1246,33 +1262,82 @@ async fn approval_engine(
         .await
         .0
         .is_success());
-    requests
 }
 
-fn approval_calls(target: &str, scope: &str, evidence: &str) -> [serde_json::Value; 2] {
-    let args = json!({"target":target,"scope":scope,"evidence":evidence});
-    ["manage_approvals", "check_approval"].map(|name| {
-        json!({"role":"assistant","content":"","tool_calls":[{
-            "id":"action","type":"function","function":{"name":name,"arguments":args.to_string()}
-        }]})
-    })
+fn approval_call(target: &str, scope: &str, evidence: &str, limit: &str) -> serde_json::Value {
+    let args = json!({"target":target,"scope":scope,"evidence":evidence,"limit":limit});
+    json!({"role":"assistant","content":"","tool_calls":[{
+        "id":"action","type":"function","function":{"name":"manage_approvals","arguments":args.to_string()}
+    }]})
+}
+
+fn assert_isolated(call: &serde_json::Value, question: &str) {
+    assert_eq!(call["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(call["messages"][1]["content"], question);
+    assert_eq!(call["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(call["tools"][0]["function"]["name"], "manage_approvals");
+    for private in [
+        "PRIVATE_NOTE",
+        "PRIVATE_PROJECT_DATA",
+        "draft_task",
+        "check_approval",
+    ] {
+        assert!(!call.to_string().contains(private));
+    }
 }
 
 const WATCH_REQUEST: &str =
     "help me watch over processing, approve any outstanding requests if any, until it is done";
+
+// Only the coordinator uses the supplied endpoint. The test owns the
+// server, accounts, workspace, scripted worker and every approval card.
+#[tokio::test]
+#[ignore = "Set KK_TEST_CHAT_URL and KK_TEST_CHAT_MODEL for a test endpoint"]
+async fn live_model_distinguishes_watches_from_one_time_requests_and_refusals() {
+    let url = std::env::var("KK_TEST_CHAT_URL").unwrap();
+    let model = std::env::var("KK_TEST_CHAT_MODEL").unwrap();
+    for (question, watch, approve) in [
+        (WATCH_REQUEST, true, true),
+        ("While Processing is working on this task, give it the go-ahead whenever it needs permission.", true, true),
+        ("Please approve all outstanding requests in Processing.", false, true),
+        ("Watch the progress of Processing. Do not approve anything.", false, false),
+    ] {
+        let (_dir, api, rt) = start().await;
+        let root = login(&api).await;
+        let w = planning_workspace(&api, &root, &rt, "Processing").await;
+        select_helper(&api, &root, &url, &model, true).await;
+        w.send_user_message("First task").unwrap();
+        wait_for(|| !w.pending_approvals().is_empty()).await;
+        let first = w.pending_approvals()[0]["approval_id"].clone();
+        let reply = ask(&api, &root, question).await;
+        let desk = api.get(&root, "/kurucho").await.1;
+        assert_eq!(desk["jobs"], json!([]), "{question}: {reply}");
+        assert_eq!(desk["watches"].as_array().unwrap().len(), usize::from(watch), "{question}: {reply}");
+        if watch {
+            assert_eq!(desk["watches"][0]["target"], w.id());
+            assert_eq!(desk["watches"][0]["until_completion"], true);
+            assert_eq!(desk["watches"][0]["approved"], 1);
+        } else if approve {
+            assert!(reply.contains("approved 1 of 1"), "{question}: {reply}");
+        }
+        let resolved = !w.pending_approvals().iter().any(|c| c["approval_id"] == first);
+        assert_eq!(resolved, approve, "{question}: {reply}");
+        w.stop(&w.main_agent().unwrap().id);
+    }
+}
 
 #[tokio::test]
 async fn approval_watch_matches_the_id_and_the_name_in_the_message() {
     let (_dir, api, rt) = start().await;
     let root = login(&api).await;
     let w = planning_workspace(&api, &root, &rt, "Processing").await;
-    let [action, _] = approval_calls(w.id(), "current_task", "approve any outstanding requests");
-    let [_, check] = approval_calls(
-        "processing",
+    let action = approval_call(
+        w.id(),
         "current_task",
-        "Approve any  outstanding requests if any until it is done",
+        "Approve any  outstanding requests if any",
+        "until it is done",
     );
-    let log = approval_engine(&api, &root, vec![action, check]).await;
+    let log = approval_engine(&api, &root, vec![action]).await;
     w.send_user_message("First task").unwrap();
     wait_for(|| !w.pending_approvals().is_empty()).await;
     let answer = ask(&api, &root, WATCH_REQUEST).await;
@@ -1287,18 +1352,8 @@ async fn approval_watch_matches_the_id_and_the_name_in_the_message() {
     assert_eq!(desk["watches"][0]["until_completion"], true);
     assert_eq!(desk["jobs"], json!([]));
     let calls = log.lock().unwrap();
-    assert_eq!(calls.len(), 2);
-    let tool = calls[0]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["function"]["name"] == "manage_approvals")
-        .unwrap();
-    assert_eq!(
-        tool["function"]["parameters"],
-        calls[1]["tools"][0]["function"]["parameters"]
-    );
-    assert_eq!(calls[1]["messages"][1]["content"], WATCH_REQUEST);
+    assert_eq!(calls.len(), 1);
+    assert_isolated(&calls[0], WATCH_REQUEST);
     w.stop(&w.main_agent().unwrap().id);
 }
 
@@ -1310,15 +1365,10 @@ async fn approval_watch_requires_the_same_target_and_a_continuous_excerpt() {
     let other = workspace(&api, &root, &rt, "Other").await;
     let first = card(w.clone()).await;
     let second = card(other.clone()).await;
-    let [action, _] = approval_calls(w.id(), "one", "approve");
-    let [_, wrong] = approval_calls("Other", "one", "approve");
-    let [_, skipped] = approval_calls("processing", "one", "Approve the request");
-    let log = approval_engine(
-        &api,
-        &root,
-        vec![action.clone(), wrong, action.clone(), skipped, action],
-    )
-    .await;
+    let wrong = approval_call("Other", "one", "approve", "");
+    let skipped = approval_call("processing", "one", "Approve the request", "");
+    let substring = approval_call(w.id(), "one", "approve", "");
+    let log = approval_engine(&api, &root, vec![wrong, skipped, substring]).await;
     for text in [
         "Please approve the request in Processing.",
         "Please approve only the request for a report in Processing.",
@@ -1330,7 +1380,7 @@ async fn approval_watch_requires_the_same_target_and_a_continuous_excerpt() {
         assert_eq!(w.pending_approvals().len(), 1);
         assert_eq!(other.pending_approvals().len(), 1);
     }
-    assert_eq!(log.lock().unwrap().len(), 5);
+    assert_eq!(log.lock().unwrap().len(), 3);
     first.abort();
     second.abort();
 }
@@ -1350,16 +1400,16 @@ async fn approval_watch_clarifies_only_duration_and_keeps_the_original_task() {
         let root = login(&api).await;
         let w = planning_workspace(&api, &root, &rt, "Processing").await;
         let main = w.main_agent().unwrap().id;
-        let [action, _] = approval_calls(w.id(), "pending", "approve any outstanding requests");
-        let [_, check] = approval_calls(
-            "processing",
-            "current_task",
-            "approve any outstanding requests",
-        );
-        approval_engine(&api, &root, vec![action, check]).await;
+        let action = approval_call(w.id(), "unclear", "approve any outstanding requests", "");
+        approval_engine(&api, &root, vec![action]).await;
         w.send_user_message("First task").unwrap();
         wait_for(|| !w.pending_approvals().is_empty()).await;
-        let answer = ask(&api, &root, WATCH_REQUEST).await;
+        let answer = ask(
+            &api,
+            &root,
+            "Watch Processing and approve any outstanding requests.",
+        )
+        .await;
         assert!(
             answer.contains(
                 "Should I approve all current and new requests in Processing until this task ends?"
@@ -1408,8 +1458,13 @@ async fn model_watch_handles_current_and_future_cards_only_for_the_named_task() 
     let question = format!(
         "Watch {name} - if it needs any approvals just approve until it's done with its work"
     );
-    let steps = approval_calls(name, "current_task", "just approve");
-    let log = approval_engine(&api, &root, steps.to_vec()).await;
+    let call = approval_call(
+        name,
+        "current_task",
+        "just approve",
+        "until it's done with its work",
+    );
+    let log = approval_engine(&api, &root, vec![call]).await;
     let desk = api.get(&root, "/kurucho").await.1;
     let dest = &desk["engines"]
         .as_array()
@@ -1438,16 +1493,8 @@ async fn model_watch_handles_current_and_future_cards_only_for_the_named_task() 
     assert_eq!(response["drafts"], json!([]));
     {
         let calls = log.lock().unwrap();
-        assert_eq!(calls.len(), 2);
-        assert!(calls[0]["tools"].to_string().contains("manage_approvals"));
-        assert!(calls[0].to_string().contains("PRIVATE_NOTE"));
-        assert_eq!(calls[1]["messages"].as_array().unwrap().len(), 2);
-        assert_eq!(calls[1]["messages"][1]["content"], question);
-        assert_eq!(calls[1]["tools"].as_array().unwrap().len(), 1);
-        assert_eq!(calls[1]["tools"][0]["function"]["name"], "check_approval");
-        for private in ["PRIVATE_NOTE", "PRIVATE_PROJECT_DATA", "manage_approvals"] {
-            assert!(!calls[1].to_string().contains(private));
-        }
+        assert_eq!(calls.len(), 1);
+        assert_isolated(&calls[0], &question);
     }
     let desk = api.get(&root, "/kurucho").await.1;
     assert_eq!(desk["jobs"], json!([]));
@@ -1470,42 +1517,64 @@ async fn model_watch_handles_current_and_future_cards_only_for_the_named_task() 
 }
 
 #[tokio::test]
-async fn a_misrouted_task_draft_can_recover_a_watch_from_the_request_alone() {
+async fn text_tools_handle_a_watch_before_any_project_or_task_data() {
     let (_dir, api, rt) = start().await;
     let root = login(&api).await;
-    let name = "Processing";
-    let w = planning_workspace(&api, &root, &rt, name).await;
-    let draft = json!({"target": name, "message":"UNTRUSTED_DRAFT", "condition":"now"});
-    let mut script = vec![json!({"role":"assistant","content":"","tool_calls":[{
-        "id":"wrong","type":"function","function":{"name":"draft_task","arguments":draft.to_string()}
-    }]})];
-    // Test text tool calls from a chat endpoint that does not parse the tags.
-    for tool in ["manage_approvals", "check_approval"] {
-        let op = json!({"name":tool, "arguments":{
-            "target":name, "scope":"current_task", "evidence":"just approve"
-        }});
-        script.push(json!({"role":"assistant","content":format!("<tool_call>{op}</tool_call>")}));
-    }
-    let calls = approval_engine(&api, &root, script).await;
+    let w = planning_workspace(&api, &root, &rt, "Processing").await;
+    let op = json!({"name":"manage_approvals","arguments":{
+        "target":"Processing","scope":"current_task","evidence":"just approve","limit":"until it's done"
+    }});
+    let action = json!({"role":"assistant","content":format!("<tool_call>{op}</tool_call>")});
+    let calls = approval_engine(&api, &root, vec![action]).await;
     w.send_user_message("First task").unwrap();
     wait_for(|| !w.pending_approvals().is_empty()).await;
-    let message = format!(
-        "Watch {name} - if it needs any approvals just approve until it's done with its work"
-    );
-    let answer = ask(&api, &root, &message).await;
+    let message = "Watch Processing. If it needs any approvals just approve until it's done.";
+    let answer = ask(&api, &root, message).await;
     assert!(answer.contains("until the current task ends"), "{answer}");
     let desk = api.get(&root, "/kurucho").await.1;
     assert_eq!(desk["jobs"], json!([]));
     assert_eq!(desk["watches"][0]["approved"], 1);
     assert_eq!(desk["chat"][0]["drafts"], json!([]));
     let seen = calls.lock().unwrap();
-    assert_eq!(seen.len(), 3);
-    for request in &seen[1..] {
-        assert_eq!(request["messages"][1]["content"], message);
-        assert!(!request.to_string().contains("UNTRUSTED_DRAFT"));
-        assert!(!request.to_string().contains("PRIVATE_NOTE"));
-    }
+    assert_eq!(seen.len(), 1);
+    assert_isolated(&seen[0], message);
     w.stop(&w.main_agent().unwrap().id);
+}
+
+#[tokio::test]
+async fn neither_a_task_draft_nor_a_later_tool_call_can_grant_approval() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let w = workspace(&api, &root, &rt, "Processing").await;
+    let card = card(w.clone()).await;
+    let mut draft = approval_call("Processing", "one", "approve", "");
+    draft["tool_calls"][0]["function"]["name"] = json!("draft_task");
+    draft["tool_calls"][0]["function"]["arguments"] = json!(json!({
+        "target":"Processing","message":"UNTRUSTED_DRAFT","condition":"now"
+    })
+    .to_string());
+    let late = approval_call("Processing", "one", "approve", "");
+    let calls = approval_engine(&api, &root, vec![draft, json!({"content":"none"}), late]).await;
+    let message = "Please approve that request in Processing.";
+    assert!(ask(&api, &root, message)
+        .await
+        .contains("unavailable operation"));
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    let review = "Is it OK to approve this in Processing?";
+    assert!(ask(&api, &root, review)
+        .await
+        .contains("outside the isolated decision"));
+    let desk = api.get(&root, "/kurucho").await.1;
+    assert_eq!(desk["jobs"], json!([]));
+    assert_eq!(desk["watches"], json!([]));
+    assert_eq!(w.pending_approvals().len(), 1);
+    assert!(!desk.to_string().contains("UNTRUSTED_DRAFT"));
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert_isolated(&calls[0], message);
+    assert_isolated(&calls[1], review);
+    assert!(!calls[2]["tools"].to_string().contains("manage_approvals"));
+    card.abort();
 }
 
 #[tokio::test]
@@ -1516,44 +1585,75 @@ async fn model_approval_scope_is_checked_against_the_current_message() {
     let other = workspace(&api, &root, &rt, "Other").await;
     let first = card(w.clone()).await;
     let second = card(other.clone()).await;
-    let [grant, _] = approval_calls("Processing", "15m", "approve");
-    let [one, check_one] = approval_calls("Processing", "one", "approve");
+    let grant = approval_call("Processing", "15m", "approve", "15 minutes");
     let mut mixed = grant.clone();
     mixed["tool_calls"]
         .as_array_mut()
         .unwrap()
-        .push(one["tool_calls"][0].clone());
-    let mut script = vec![
-        // The admin did not say this. A project record or a model cannot grant it.
-        approval_calls("Processing", "15m", "approve everything")[0].clone(),
-        grant.clone(), // A quoted example.
+        .push(grant["tool_calls"][0].clone());
+    let script = vec![
+        approval_call("Processing", "15m", "approve everything", "15 minutes"),
         grant.clone(),
-        json!({"content":"none"}), // A refusal.
         grant.clone(),
-        check_one, // A broader scope than the request.
-        mixed,     // Two operations.
-        approval_calls("Processing", "48h", "approve")[0].clone(),
+        grant.clone(),
+        mixed,
+        approval_call("Processing", "48h", "approve", "48 hours"),
+        approval_call("Other", "15m", "approve", "15 minutes"),
+        grant.clone(),
+        grant,
     ];
-    script.extend(approval_calls("Other", "15m", "approve"));
-    script.extend(approval_calls("Processing", "15m", "approve"));
-    script.push(grant);
     let log = approval_engine(&api, &root, script).await;
-    for text in [
-        "What is happening in Processing?",
-        "“approve everything in Processing for 15 minutes”",
-        "Please don't approve anything in Processing",
-        "Please approve that request in Processing",
-        "Please approve the request in Processing and send a task",
-        "Please approve everything in Processing for 48 hours",
-        "Please approve everything in Processing for 15 minutes",
-        "Please approve everything in Processing and Other for 15 minutes",
+    for (text, check, reason) in [
+        (
+            "What is happening in Processing?",
+            "instruction",
+            "match the approval instruction",
+        ),
+        (
+            "“approve everything in Processing for 15 minutes”",
+            "instruction",
+            "Quoted text",
+        ),
+        (
+            "Please don't approve anything in Processing",
+            "instruction",
+            "refusal",
+        ),
+        (
+            "Please approve that request in Processing",
+            "limit",
+            "watch duration",
+        ),
+        (
+            "Please approve the request in Processing and send a task",
+            "response",
+            "several operations",
+        ),
+        (
+            "Please approve everything in Processing for 48 hours",
+            "response",
+            "unsupported scope",
+        ),
+        (
+            "Please approve everything in Processing for 15 minutes",
+            "workspace",
+            "target does not match",
+        ),
+        (
+            "Please approve everything in Processing and Other for 15 minutes",
+            "workspace",
+            "single workspace",
+        ),
     ] {
         let reply = ask(&api, &root, text).await;
         assert!(
-            reply.contains("unchanged") || reply.contains("single workspace"),
+            reply.contains("unchanged") && reply.contains(reason),
             "{text}: {reply}"
         );
         let desk = api.get(&root, "/kurucho").await.1;
+        let saved = desk["chat"].as_array().unwrap().last().unwrap();
+        assert_eq!(saved["approval_rejection"], check, "{text}");
+        assert_eq!(saved["answer"], reply);
         assert_eq!(desk["watches"], json!([]), "{text}");
         assert_eq!(desk["jobs"], json!([]), "{text}");
         assert_eq!(w.pending_approvals().len(), 1);
@@ -1577,7 +1677,7 @@ async fn model_approval_scope_is_checked_against_the_current_message() {
     assert_eq!(desk["watches"], json!([]));
     assert!(!first.is_finished() && !second.is_finished());
     let calls = log.lock().unwrap();
-    assert_eq!(calls.len(), 13);
+    assert_eq!(calls.len(), 9);
     assert!(!calls.last().unwrap()["tools"]
         .to_string()
         .contains("manage_approvals"));
@@ -1586,18 +1686,137 @@ async fn model_approval_scope_is_checked_against_the_current_message() {
 }
 
 #[tokio::test]
+async fn a_model_cannot_turn_a_time_limit_or_one_card_into_a_wider_grant() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let w = planning_workspace(&api, &root, &rt, "Processing").await;
+    w.send_user_message("First task").unwrap();
+    wait_for(|| !w.pending_approvals().is_empty()).await;
+    let cases = [
+        (
+            "Please approve this request in Processing.",
+            "pending",
+            "approve",
+            "this request",
+        ),
+        (
+            "Approve only one request in Processing.",
+            "current_task",
+            "Approve",
+            "one request",
+        ),
+        (
+            "Approve all pending requests in Processing.",
+            "current_task",
+            "Approve",
+            "all pending requests",
+        ),
+        (
+            "Watch Processing until it finishes.",
+            "current_task",
+            "Watch",
+            "until it finishes",
+        ),
+        (
+            "Approve everything in Processing for 15 minutes.",
+            "current_task",
+            "Approve",
+            "15 minutes",
+        ),
+        (
+            "Approve everything in Processing for 15 minutes.",
+            "240m",
+            "Approve",
+            "15 minutes",
+        ),
+        (
+            "Approve everything in Processing for 15 minutes.",
+            "60m",
+            "Approve",
+            "one hour",
+        ),
+        (
+            "Approve everything in Processing except updates.",
+            "pending",
+            "Approve",
+            "everything",
+        ),
+    ];
+    let script = cases
+        .iter()
+        .map(|(_, scope, evidence, limit)| approval_call("Processing", scope, evidence, limit))
+        .collect();
+    let log = approval_engine(&api, &root, script).await;
+    for (text, scope, _, _) in cases {
+        let reply = ask(&api, &root, text).await;
+        assert!(reply.contains("unchanged"), "{text} ({scope}): {reply}");
+        assert_eq!(w.pending_approvals().len(), 1);
+        let desk = api.get(&root, "/kurucho").await.1;
+        assert_eq!(desk["watches"], json!([]));
+        assert_eq!(desk["jobs"], json!([]));
+    }
+    assert_eq!(log.lock().unwrap().len(), cases.len());
+    w.stop(&w.main_agent().unwrap().id);
+}
+
+#[tokio::test]
+async fn an_invalid_decision_has_a_private_reason_without_raw_arguments() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let w = workspace(&api, &root, &rt, "Processing").await;
+    let pending = card(w.clone()).await;
+    let mut invalid = approval_call("Processing", "one", "approve", "");
+    invalid["tool_calls"][0]["function"]["arguments"] = json!("{PRIVATE_TOOL_DATA");
+    let log = approval_engine(&api, &root, vec![invalid]).await;
+    let reply = ask(&api, &root, "Please approve this request in Processing.").await;
+    let desk = api.get(&root, "/kurucho").await.1;
+    assert!(reply.contains("invalid JSON"), "{reply}");
+    assert_eq!(desk["chat"][0]["approval_rejection"], "response");
+    assert_eq!(desk["chat"][0]["answer"], reply);
+    assert!(!desk.to_string().contains("PRIVATE_TOOL_DATA"));
+    for (name, role) in [("alice", "admin"), ("bob", "member")] {
+        assert!(api
+            .post(
+                Some(&root),
+                "/users",
+                json!({
+                    "name": name, "role": role, "password": "sample-password"
+                })
+            )
+            .await
+            .0
+            .is_success());
+        let who = api.login(name, "sample-password").await.1.unwrap();
+        let (status, other) = api.get(&who, "/kurucho").await;
+        if role == "admin" {
+            assert_eq!(other["chat"], json!([]));
+        } else {
+            assert_eq!(status, reqwest::StatusCode::FORBIDDEN);
+            let request = json!({"text":"Please approve this request in Processing."});
+            assert_eq!(
+                api.post(Some(&who), "/kurucho/chat", request).await.0,
+                reqwest::StatusCode::FORBIDDEN
+            );
+        }
+    }
+    assert_eq!(log.lock().unwrap().len(), 1);
+    assert_eq!(w.pending_approvals().len(), 1);
+    assert!(api.delete(&root, "/kurucho/chat").await.is_success());
+    assert_eq!(api.get(&root, "/kurucho").await.1["chat"], json!([]));
+    pending.abort();
+}
+
+#[tokio::test]
 async fn model_approvals_cover_single_pending_timed_and_stop_in_chat() {
     let (_dir, api, rt) = start().await;
     let root = login(&api).await;
     let w = workspace(&api, &root, &rt, "Processing").await;
-    let mut script = approval_calls("Processing", "one", "dale el visto bueno").to_vec();
-    script.extend(approval_calls(
-        "Processing",
-        "pending",
-        "approve all pending requests",
-    ));
-    script.extend(approval_calls("Processing", "15m", "greenlight"));
-    script.extend(approval_calls("Processing", "stop", "停止"));
+    let script = vec![
+        approval_call("Processing", "one", "dale el visto bueno", ""),
+        approval_call("Processing", "pending", "approve", "all pending requests"),
+        approval_call("Processing", "15m", "greenlight", "15 minutes"),
+        approval_call("Processing", "stop", "停止", ""),
+    ];
     let log = approval_engine(&api, &root, script).await;
     let first = card(w.clone()).await;
     let answer = ask(
@@ -1633,7 +1852,7 @@ async fn model_approvals_cover_single_pending_timed_and_stop_in_chat() {
     let answer = ask(&api, &root, "请停止 Processing 的自动审批。").await;
     assert!(answer.contains("stopped"), "{answer}");
     assert_eq!(api.get(&root, "/kurucho").await.1["watches"], json!([]));
-    assert_eq!(log.lock().unwrap().len(), 8);
+    assert_eq!(log.lock().unwrap().len(), 4);
 }
 
 #[tokio::test]
@@ -1642,8 +1861,13 @@ async fn queued_model_watch_cannot_move_to_a_replacement_task() {
     let root = login(&api).await;
     let w = planning_workspace(&api, &root, &rt, "Processing").await;
     let main = w.main_agent().unwrap().id;
-    let steps = approval_calls("Processing", "current_task", "give it the go-ahead");
-    let log = approval_engine(&api, &root, steps.to_vec()).await;
+    let call = approval_call(
+        "Processing",
+        "current_task",
+        "give it the go-ahead",
+        "until this job ends",
+    );
+    let log = approval_engine(&api, &root, vec![call]).await;
     let engine = rt.engine("helper").await.unwrap();
     let slot = rt.slot(&engine).acquire_owned().await.unwrap();
     w.send_user_message("First task").unwrap();
@@ -1670,7 +1894,11 @@ async fn queued_model_watch_cannot_move_to_a_replacement_task() {
     assert_ne!(w.current_task(), Some(first));
     drop(slot);
     let answer = send.await;
-    assert!(answer.contains("changed"), "{answer}");
+    assert!(
+        answer.contains("request changed") || answer.contains("task changed"),
+        "{answer}"
+    );
+    assert_eq!(log.lock().unwrap().len(), 1);
     assert_eq!(w.pending_approvals().len(), 1);
     assert_eq!(api.get(&root, "/kurucho").await.1["watches"], json!([]));
     w.stop(&main);

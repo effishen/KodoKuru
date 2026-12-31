@@ -8,7 +8,7 @@ enum Intent {
     Pending,
     Everything,
     Watch(Option<i64>),
-    // Only a follow-up to a conflict between a one-time check and a watch.
+    // The administrator delegated approvals but left the end unclear.
     ConfirmWatch,
     Stop,
     Task(String),
@@ -82,8 +82,8 @@ fn strip_request(q: &str) -> &str {
     q.trim_end_matches(" please").trim_end_matches(" thanks")
 }
 
-// A model can select a bounded operation. It cannot supply card IDs, a task
-// identifier, an arbitrary duration or instructions to send to the workspace.
+// The model can request an operation. Only the server can select a task,
+// approval cards and a permitted duration.
 #[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum Scope {
@@ -97,6 +97,7 @@ enum Scope {
     #[serde(rename = "240m")]
     FourHours,
     Stop,
+    Unclear,
 }
 
 #[derive(Deserialize)]
@@ -105,58 +106,244 @@ pub(super) struct ApprovalCall {
     scope: Scope,
     target: String,
     evidence: String,
+    #[serde(default)]
+    limit: String,
 }
 
-pub(super) const UNCLEAR: &str =
-    "I left approvals unchanged. I couldn't verify the approval instruction in your message.";
+// Save the failed check with the explanation in the private chat. Never
+// store the model's arguments, which can include unrelated private text.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Rejection {
+    Response,
+    Instruction,
+    Limit,
+    Workspace,
+    State,
+}
 
-pub(super) fn approval_tool(name: &str) -> ToolSpec {
+pub(super) type ApprovalResult<T> = Result<T, (Rejection, String)>;
+
+pub(super) const APPROVAL_TOOL: &str = "manage_approvals";
+
+pub(super) fn approval_tool() -> ToolSpec {
     ToolSpec {
-        name: name.into(),
-        description: "Use only for an explicit instruction to approve requests or stop a watch in one workspace. Read the whole instruction, including its end condition. Never expand a narrower instruction.".into(),
+        name: APPROVAL_TOOL.into(),
+        description: "Request an explicit approval action for one workspace. Use only words from the current message. Read the whole instruction, including its end condition.".into(),
         parameters: json!({
             "type":"object", "additionalProperties":false,
             "properties":{
-                "scope":{"type":"string","enum":["one","pending","current_task","15m","60m","240m","stop"],
-                    "description":"Use current_task to watch and approve through task completion. This includes outstanding requests, if any, and requests that arrive later. Use pending only for all requests waiting now, with no ongoing watch. Use one for a single request. Use 15m, 60m or 240m across tasks only for that explicit duration. Use stop to cancel a watch."},
-                "target":{"type":"string","description":"Copy the workspace name or ID from the current request. Use an empty string if omitted. Never infer it from history."},
-                "evidence":{"type":"string","description":"Copy one continuous phrase from the current request that directs you to approve or stop. Use the original language. Do not paraphrase."}
+                "scope":{"type":"string","enum":["one","pending","current_task","15m","60m","240m","stop","unclear"],
+                    "description":"one = a single request. pending = all waiting requests once. current_task = approve throughout this task, including later requests. 15m, 60m or 240m = an explicit duration across tasks. stop = cancel a watch. unclear = explicit approval delegation with an unclear end."},
+                "target":{"type":"string","description":"Copy the workspace name or ID. Use an empty string if omitted."},
+                "evidence":{"type":"string","description":"Copy the exact action phrase that instructs you to approve or stop, in the original language."},
+                "limit":{"type":"string","description":"Copy the exact phrase for the task end, explicit duration or group of pending requests. Use an empty string for one, stop or unclear."}
             },
-            "required":["scope","target","evidence"]
+            "required":["scope","target","evidence","limit"]
         }),
     }
 }
 
-impl ApprovalCall {
-    pub(super) fn parse(call: &ToolCall, question: &str) -> Result<Self> {
-        let req: Self = serde_json::from_str(&call.arguments).context(UNCLEAR)?;
-        // Match a continuous excerpt. A model can change the case or omit
-        // a comma, but it cannot insert words or skip a condition.
-        let normalize = |text: &str| {
-            text.to_lowercase()
-                .split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | '，'))
-                .filter(|word| !word.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        let evidence = normalize(&req.evidence);
-        let message = normalize(question);
-        // Do not match "approve" inside "disapprove". Languages without
-        // spaces between words can still supply a continuous excerpt.
-        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-        let copied = message.match_indices(&evidence).any(|(i, text)| {
+// Allow changes in case, spacing and commas in a continuous excerpt.
+fn normalized(text: &str) -> String {
+    text.to_lowercase()
+        .split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | '，'))
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn copied(message: &str, excerpt: &str) -> bool {
+    // Keep "approve" out of "disapprove". Allow scripts without spaces.
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    !excerpt.is_empty()
+        && message.match_indices(excerpt).any(|(i, text)| {
             !(text.starts_with(word) && message[..i].ends_with(word)
                 || text.ends_with(word) && message[i + text.len()..].starts_with(word))
+        })
+}
+
+const DURATIONS: &[(&str, i64)] = &[
+    ("for 15 minutes", 15),
+    ("for fifteen minutes", 15),
+    ("for 15 mins", 15),
+    ("for 15m", 15),
+    ("for 60 minutes", 60),
+    ("for 1 hour", 60),
+    ("for one hour", 60),
+    ("for an hour", 60),
+    ("for 1h", 60),
+    ("for 4 hours", 240),
+    ("for four hours", 240),
+    ("for 240 minutes", 240),
+    ("for 4h", 240),
+];
+
+fn restricted_instruction(body: &str) -> bool {
+    body.split_whitespace().any(|s| {
+        matches!(
+            s,
+            "not" | "never" | "dont" | "except" | "unless" | "explain" | "quote" | "hypothetical"
+        )
+    }) || body.contains("don t ")
+}
+
+impl ApprovalCall {
+    pub(super) fn interpret(text: &str, calls: &[ToolCall]) -> ApprovalResult<Option<Self>> {
+        let invalid = |reason: &str| (Rejection::Response, reason.to_string());
+        if calls.is_empty() && text.trim().eq_ignore_ascii_case("none") {
+            return Ok(None);
+        }
+        let [call] = calls else {
+            return Err(invalid(if calls.is_empty() {
+                "The model did not return an approval decision or a chat selection."
+            } else {
+                "The model requested several operations in one approval decision."
+            }));
+        };
+        if call.name != APPROVAL_TOOL {
+            return Err(invalid(
+                "The model selected an unavailable operation during the approval decision.",
+            ));
+        }
+        if !text.trim().is_empty() {
+            return Err(invalid(
+                "The model mixed an approval action with a written answer.",
+            ));
+        }
+        let request = serde_json::from_str(&call.arguments).map_err(|err| {
+            if !err.is_data() {
+                return invalid("The approval action contained invalid JSON.");
+            }
+            // Do not expose a serde diagnostic. It can include user or model text.
+            let fields = serde_json::from_str::<Value>(&call.arguments).unwrap_or_default();
+            if let Some(scope) = fields.get("scope") {
+                if serde_json::from_value::<Scope>(scope.clone()).is_err() {
+                    return invalid("The model requested an unsupported scope.");
+                }
+            }
+            invalid("The approval action contains missing or invalid fields.")
+        })?;
+        Ok(Some(request))
+    }
+
+    fn validate(&self, question: &str) -> ApprovalResult<()> {
+        let deny = |reason: &str| (Rejection::Instruction, reason.to_string());
+        if question.contains(['"', '“', '”', '‘', '\u{0060}'])
+            || question.starts_with(['\'', '>'])
+            || question.ends_with('\'')
+        {
+            return Err(deny("Quoted text cannot authorize approvals."));
+        }
+        // These checks can only veto a proposed grant. They never select an action.
+        if restricted_instruction(&words(question)) {
+            return Err(deny(
+                "The message contains a refusal, example or restriction.",
+            ));
+        }
+        if self.scope != Scope::Stop
+            && matches!(
+                words(&self.evidence).as_str(),
+                "watch" | "watch over" | "monitor" | "observe" | "track"
+            )
+        {
+            return Err(deny(
+                "A request to monitor progress does not authorize approvals.",
+            ));
+        }
+        let message = normalized(question);
+        let evidence = normalized(&self.evidence);
+        if !evidence.chars().any(char::is_alphabetic)
+            || evidence == normalized(&self.target)
+            || !copied(&message, &evidence)
+        {
+            return Err(deny(
+                "I could not match the approval instruction to your message.",
+            ));
+        }
+        self.validate_limit(&message, &evidence)
+    }
+
+    fn validate_limit(&self, message: &str, evidence: &str) -> ApprovalResult<()> {
+        let limit_error = |reason: &str| (Rejection::Limit, reason.to_string());
+        let limit = normalized(&self.limit);
+        if matches!(self.scope, Scope::One | Scope::Stop | Scope::Unclear) {
+            if !limit.is_empty() {
+                return Err(limit_error(
+                    "The model supplied a limit that conflicts with the action.",
+                ));
+            }
+            return Ok(());
+        }
+        if !limit.chars().any(char::is_alphabetic) {
+            return Err(limit_error(
+                "The model did not supply a limit for this approval.",
+            ));
+        }
+        if !copied(message, &limit) {
+            let reason = match self.scope {
+                Scope::Pending => {
+                    "The model quoted a group of requests that I could not find in your message."
+                }
+                Scope::CurrentTask => {
+                    "The model quoted a task end condition that I could not find in your message."
+                }
+                _ => "The model proposed a watch duration that I could not find in your message.",
+            };
+            return Err(limit_error(reason));
+        }
+        if limit == evidence || limit == normalized(&self.target) {
+            return Err(limit_error(
+                "The model repeated the action or workspace instead of giving a separate limit.",
+            ));
+        }
+        // A copied limit cannot turn a single request into a group,
+        // waiting cards into a watch, or a duration into another duration.
+        let bound = words(&limit);
+        let tokens: Vec<_> = bound.split_whitespace().collect();
+        if tokens.windows(2).any(|p| {
+            matches!(p[0], "one" | "1" | "single" | "this" | "that" | "the" | "a")
+                && matches!(p[1], "request" | "approval" | "card")
+        }) {
+            return Err(limit_error(
+                "The model proposed a group or watch for a single request.",
+            ));
+        }
+        let duration = DURATIONS.iter().find_map(|(phrase, minutes)| {
+            (bound.trim_start_matches("for ") == phrase.trim_start_matches("for "))
+                .then_some(*minutes)
         });
-        ensure!(
-            evidence.chars().any(char::is_alphabetic)
-                && copied
-                && !question.contains(['"', '“', '”', '‘', '`'])
-                && !question.starts_with(['\'', '>'])
-                && !question.ends_with('\''),
-            UNCLEAR
-        );
-        Ok(req)
+        let expected = match self.scope {
+            Scope::QuarterHour => Some(15),
+            Scope::Hour => Some(60),
+            Scope::FourHours => Some(240),
+            _ => None,
+        };
+        if duration != expected {
+            return Err(limit_error(
+                "The requested watch length does not match the approval scope.",
+            ));
+        }
+        if self.scope == Scope::CurrentTask
+            && (matches!(tokens.last(), Some(&("minutes" | "hours")))
+                || tokens.iter().all(|w| {
+                    matches!(
+                        *w,
+                        "all"
+                            | "any"
+                            | "the"
+                            | "pending"
+                            | "outstanding"
+                            | "waiting"
+                            | "requests"
+                            | "approvals"
+                            | "now"
+                    )
+                }))
+        {
+            return Err(limit_error("The model gave no task end condition."));
+        }
+        Ok(())
     }
 }
 
@@ -237,21 +424,7 @@ fn approval(q: &str, target: Option<&Signal>) -> Result<Option<Intent>> {
     );
     let mut duration = None;
     body = body.trim_end_matches(" for me");
-    for (suffix, minutes) in [
-        ("for 15 minutes", 15),
-        ("for fifteen minutes", 15),
-        ("for 15 mins", 15),
-        ("for 15m", 15),
-        ("for 60 minutes", 60),
-        ("for 1 hour", 60),
-        ("for one hour", 60),
-        ("for an hour", 60),
-        ("for 1h", 60),
-        ("for 4 hours", 240),
-        ("for four hours", 240),
-        ("for 240 minutes", 240),
-        ("for 4h", 240),
-    ] {
+    for &(suffix, minutes) in DURATIONS {
         if let Some(prefix) = body.strip_suffix(suffix) {
             duration = Some(Some(minutes));
             body = prefix.trim_end();
@@ -405,7 +578,7 @@ fn apply(
         "Choose a workspace for approvals."
     );
     let duration = match intent {
-        Intent::ConfirmWatch => anyhow::bail!(UNCLEAR),
+        Intent::ConfirmWatch => anyhow::bail!("Confirm the end of the watch first."),
         Intent::Watch(minutes) => Some(minutes),
         Intent::Everything if proposal => Some(Some(15)),
         Intent::Everything if c.task.is_some() => Some(None),
@@ -672,12 +845,7 @@ pub(super) fn explicit_assignment(q: &str) -> bool {
         "pass on ",
         "let ",
     ];
-    !body.split_whitespace().any(|s| {
-        matches!(
-            s,
-            "not" | "never" | "dont" | "except" | "unless" | "explain" | "quote" | "hypothetical"
-        )
-    }) && !body.contains("don t ")
+    !restricted_instruction(body)
         && !q.contains(['"', '“', '”', '\u{0060}'])
         && ![
             "tell me ",
@@ -1097,44 +1265,48 @@ pub(super) fn apply_approval(
     list: &[Signal],
     uid: &str,
     rt: &Runtime,
-    mut choices: Vec<Choice>,
-    [call, check]: [ApprovalCall; 2],
-) -> Result<String> {
-    let pending = d.pending.as_ref().context(UNCLEAR)?;
-    ensure!(
-        !d.settings.plan_first && pending.accepted.is_none(),
-        UNCLEAR
-    );
-    let named = named_chats(list, &pending.question)?;
-    // The first call sees workspace IDs. The isolated check sees only the
-    // user's words. Resolve both against the same list from before the wait.
+    choices: Vec<Choice>,
+    call: ApprovalCall,
+) -> ApprovalResult<String> {
+    let pending = d
+        .pending
+        .as_ref()
+        .filter(|p| !d.settings.plan_first && p.accepted.is_none())
+        .ok_or_else(|| {
+            (
+                Rejection::State,
+                "This turn cannot authorize approvals.".into(),
+            )
+        })?;
+    call.validate(&pending.question)?;
+    let mismatch = |msg: &str| (Rejection::Workspace, msg.to_string());
+    let named = named_chats(list, &pending.question).map_err(|e| mismatch(&e.to_string()))?;
     let target = match named.as_slice() {
-        [id] => {
-            for target in [&call.target, &check.target] {
-                ensure!(
-                    crew_id(list, target.trim()).is_ok_and(|key| key == *id),
-                    "I left approvals unchanged. I couldn't verify the workspace name."
-                );
-            }
-            Some(id.clone())
+        [id] if crew_id(list, call.target.trim()).is_ok_and(|key| key == *id) => Some(id.clone()),
+        [_] => {
+            return Err(mismatch(
+                "The model's target does not match the workspace in your message.",
+            ))
         }
-        [] if call.target.is_empty() && check.target.is_empty() => {
-            // Only the administrator's own last question can supply a missing name.
+        [] if call.target.is_empty() => {
+            // Only the administrator's own recent question can supply an omitted name.
             d.chat.last().filter(|t| now() - t.at <= 600).and_then(|t| {
                 let ids = named_chats(list, &t.question).ok()?;
                 (ids.len() == 1).then(|| ids[0].clone())
             })
         }
-        _ => anyhow::bail!("Which single workspace should I use? I left approvals unchanged."),
+        [] => {
+            return Err(mismatch(
+                "I could not find that workspace in your message. Which workspace did you mean?",
+            ))
+        }
+        _ => return Err(mismatch("Which single workspace should I use?")),
     };
-    let confirm_watch = matches!(
-        (&call.scope, &check.scope),
-        (Scope::Pending, Scope::CurrentTask) | (Scope::CurrentTask, Scope::Pending)
-    ) && named.len() == 1;
-    ensure!(
-        call.scope == check.scope || confirm_watch,
-        "I left approvals unchanged. I couldn't verify which requests to approve or when to stop."
-    );
+    if call.scope == Scope::Unclear && named.len() != 1 {
+        return Err(mismatch(
+            "Which workspace should I watch, and when should I stop?",
+        ));
+    }
     let intent = match call.scope {
         Scope::One => Intent::One,
         Scope::Pending => Intent::Pending,
@@ -1143,7 +1315,22 @@ pub(super) fn apply_approval(
         Scope::Hour => Intent::Watch(Some(60)),
         Scope::FourHours => Intent::Watch(Some(240)),
         Scope::Stop => Intent::Stop,
+        Scope::Unclear => Intent::ConfirmWatch,
     };
+    apply_request(d, crew, list, uid, rt, choices, target, intent)
+        .map_err(|e| (Rejection::State, e.to_string()))
+}
+
+fn apply_request(
+    d: &mut Desk,
+    crew: &Crew,
+    list: &[Signal],
+    uid: &str,
+    rt: &Runtime,
+    mut choices: Vec<Choice>,
+    target: Option<String>,
+    intent: Intent,
+) -> Result<String> {
     let need_name = target.is_none() && matches!(intent, Intent::Watch(_));
     if let Some(id) = target {
         choices.retain(|c| c.id == id);
@@ -1151,10 +1338,10 @@ pub(super) fn apply_approval(
             .first()
             .context("Choose an active workspace for approvals.")?;
         selected.check(crew, uid, rt)?;
-        if confirm_watch {
+        if matches!(intent, Intent::ConfirmWatch) {
             ensure!(
                 selected.task.is_some() && member(crew, &id)?.current_task() == selected.task,
-                "I left approvals unchanged. The original task is no longer active."
+                "The original task is no longer active."
             );
             let answer = format!(
                 "I left approvals unchanged. Should I approve all current and new requests in {} until this task ends?",
