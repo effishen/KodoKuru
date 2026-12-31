@@ -10,6 +10,8 @@ enum Intent {
     Watch(Option<i64>),
     // The administrator delegated approvals but left the end unclear.
     ConfirmWatch,
+    // The action and limit already passed validation. Only the name is missing.
+    SelectWorkspace(Scope),
     Stop,
     Task(String),
 }
@@ -31,6 +33,26 @@ pub(super) struct Clarification {
     at: i64,
     instance: u64,
     choices: Vec<Choice>,
+}
+
+impl Clarification {
+    // An unsolicited draft is not an answer to a workspace question.
+    // Only repeat the question if the reply still refers to an original choice.
+    pub(super) fn still_selecting(&self, list: &[Signal], question: &str) -> bool {
+        matches!(self.intent, Intent::SelectWorkspace(_))
+            && self.check_age().is_ok()
+            && validate_selection(question, "").is_ok()
+            && approval_targets(list, question, "")
+                .is_ok_and(|ids| self.choices.iter().any(|c| ids.contains(&c.id)))
+    }
+
+    fn check_age(&self) -> Result<()> {
+        ensure!(
+            self.instance == *INSTANCE && now() - self.at <= 600,
+            "That request expired. Please tell me what you want again."
+        );
+        Ok(())
+    }
 }
 
 fn words(q: &str) -> String {
@@ -84,7 +106,7 @@ fn strip_request(q: &str) -> &str {
 
 // The model can request an operation. Only the server can select a task,
 // approval cards and a permitted duration.
-#[derive(Deserialize, PartialEq)]
+#[derive(Serialize, Deserialize, Copy, Clone, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum Scope {
     One,
@@ -126,6 +148,25 @@ pub(super) type ApprovalResult<T> = Result<T, (Rejection, String)>;
 
 pub(super) const APPROVAL_TOOL: &str = "manage_approvals";
 
+pub(super) const SELECT_TOOL: &str = "select_approval_workspace";
+
+pub(super) enum ApprovalDecision {
+    Request(ApprovalCall),
+    Select(String),
+}
+
+pub(super) fn selection_tool() -> ToolSpec {
+    ToolSpec {
+        name: SELECT_TOOL.into(),
+        description: "Answer the pending workspace question. Select only the name from the administrator's reply. This cannot change the action or its limit.".into(),
+        parameters: json!({
+            "type":"object", "additionalProperties":false,
+            "properties":{"target":{"type":"string","description":"Copy the name, short name or ID exactly as written."}},
+            "required":["target"]
+        }),
+    }
+}
+
 pub(super) fn approval_tool() -> ToolSpec {
     ToolSpec {
         name: APPROVAL_TOOL.into(),
@@ -135,7 +176,7 @@ pub(super) fn approval_tool() -> ToolSpec {
             "properties":{
                 "scope":{"type":"string","enum":["one","pending","current_task","15m","60m","240m","stop","unclear"],
                     "description":"one = a single request. pending = all waiting requests once. current_task = approve throughout this task, including later requests. 15m, 60m or 240m = an explicit duration across tasks. stop = cancel a watch. unclear = explicit approval delegation with an unclear end."},
-                "target":{"type":"string","description":"Copy the workspace name or ID. Use an empty string if omitted."},
+                "target":{"type":"string","description":"Copy the workspace name, short name or ID exactly as written. Omit the label workspace. Use an empty string only for an unnamed workspace."},
                 "evidence":{"type":"string","description":"Copy the exact action phrase that instructs you to approve or stop, in the original language."},
                 "limit":{"type":"string","description":"Copy the exact phrase for the task end, explicit duration or group of pending requests. Use an empty string for one, stop or unclear."}
             },
@@ -188,8 +229,12 @@ fn restricted_instruction(body: &str) -> bool {
     }) || body.contains("don t ")
 }
 
-impl ApprovalCall {
-    pub(super) fn interpret(text: &str, calls: &[ToolCall]) -> ApprovalResult<Option<Self>> {
+impl ApprovalDecision {
+    pub(super) fn interpret(
+        text: &str,
+        calls: &[ToolCall],
+        selecting: bool,
+    ) -> ApprovalResult<Option<Self>> {
         let invalid = |reason: &str| (Rejection::Response, reason.to_string());
         if calls.is_empty() && text.trim().eq_ignore_ascii_case("none") {
             return Ok(None);
@@ -201,7 +246,7 @@ impl ApprovalCall {
                 "The model requested several operations in one approval decision."
             }));
         };
-        if call.name != APPROVAL_TOOL {
+        if call.name != APPROVAL_TOOL && !(selecting && call.name == SELECT_TOOL) {
             return Err(invalid(
                 "The model selected an unavailable operation during the approval decision.",
             ));
@@ -210,6 +255,16 @@ impl ApprovalCall {
             return Err(invalid(
                 "The model mixed an approval action with a written answer.",
             ));
+        }
+        if call.name == SELECT_TOOL {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Selection {
+                target: String,
+            }
+            let selection: Selection = serde_json::from_str(&call.arguments)
+                .map_err(|_| invalid("The workspace selection must contain only a name or ID."))?;
+            return Ok(Some(Self::Select(selection.target)));
         }
         let request = serde_json::from_str(&call.arguments).map_err(|err| {
             if !err.is_data() {
@@ -224,10 +279,12 @@ impl ApprovalCall {
             }
             invalid("The approval action contains missing or invalid fields.")
         })?;
-        Ok(Some(request))
+        Ok(Some(Self::Request(request)))
     }
+}
 
-    fn validate(&self, question: &str) -> ApprovalResult<()> {
+impl ApprovalCall {
+    fn validate_message(question: &str) -> ApprovalResult<()> {
         let deny = |reason: &str| (Rejection::Instruction, reason.to_string());
         if question.contains(['"', '“', '”', '‘', '\u{0060}'])
             || question.starts_with(['\'', '>'])
@@ -241,6 +298,12 @@ impl ApprovalCall {
                 "The message contains a refusal, example or restriction.",
             ));
         }
+        Ok(())
+    }
+
+    fn validate(&self, question: &str) -> ApprovalResult<()> {
+        Self::validate_message(question)?;
+        let deny = |reason: &str| (Rejection::Instruction, reason.to_string());
         if self.scope != Scope::Stop
             && matches!(
                 words(&self.evidence).as_str(),
@@ -578,6 +641,7 @@ fn apply(
         "Choose a workspace for approvals."
     );
     let duration = match intent {
+        Intent::SelectWorkspace(_) => anyhow::bail!("Choose a workspace first."),
         Intent::ConfirmWatch => anyhow::bail!("Confirm the end of the watch first."),
         Intent::Watch(minutes) => Some(minutes),
         Intent::Everything if proposal => Some(Some(15)),
@@ -1139,6 +1203,22 @@ pub(super) fn handle(
             words(question).as_str(),
             "yes" | "yes please" | "all of them" | "please do" | "yes all of them"
         );
+        if let Intent::SelectWorkspace(scope) = pending.intent {
+            pending.check_age()?;
+            // A bare name needs no inference. For a sentence, let the isolated
+            // model identify the name without seeing the original request.
+            if !yes
+                && !question.contains(['?', '？'])
+                && ApprovalCall::validate_message(question).is_ok()
+            {
+                if let Some(id) = target_reply(question, list) {
+                    return apply_request(d, crew, list, uid, rt, pending.choices, Some(id), scope)
+                        .map(Action::Answer);
+                }
+            }
+            d.clarification = Some(pending);
+            return Ok(Action::Interpret);
+        }
         // A workspace name only selects a target. It cannot widen a request
         // to approve one card into permission to approve several cards.
         let confirm_watch = matches!(pending.intent, Intent::ConfirmWatch);
@@ -1168,10 +1248,7 @@ pub(super) fn handle(
             target_reply(question, list)
         };
         if let Some(id) = chosen {
-            ensure!(
-                pending.instance == *INSTANCE && now() - pending.at <= 600,
-                "That request expired. Please tell me what you want again."
-            );
+            pending.check_age()?;
             let pos = pending
                 .choices
                 .iter()
@@ -1225,7 +1302,7 @@ pub(super) fn handle(
         if selected.is_none()
             && !match intent {
                 Intent::Task(_) => true,
-                Intent::ConfirmWatch => false,
+                Intent::ConfirmWatch | Intent::SelectWorkspace(_) => false,
                 Intent::Stop => d
                     .watches
                     .iter()
@@ -1259,66 +1336,199 @@ pub(super) fn approval_choices(crew: &Crew, list: &[Signal]) -> Vec<Choice> {
         .collect()
 }
 
+// A selection only fills in the missing name. Reject changes of instruction
+// even if the model mistakes one for a reply to the workspace question.
+fn validate_selection(question: &str, label: &str) -> ApprovalResult<()> {
+    ApprovalCall::validate_message(question)?;
+    let rest = format!(" {} ", words(question)).replace(&format!(" {} ", words(label)), " ");
+    const CHANGES: &[&str] = &[
+        "no", "stop", "cancel", "wait", "hold", "deny", "skip", "approve", "watch", "until",
+        "minutes", "hours", "if", "but",
+    ];
+    if question.contains(['?', '？'])
+        || explicit_assignment(question)
+        || rest.split_whitespace().any(|word| CHANGES.contains(&word))
+    {
+        return Err((
+            Rejection::Instruction,
+            "The reply did not clearly select just a workspace.".into(),
+        ));
+    }
+    Ok(())
+}
+
+// An approval may use a short name. Do not broaden the lookup that
+// determines which projects a model can read or which agent gets a job.
+fn approval_targets(list: &[Signal], question: &str, target: &str) -> Result<Vec<String>> {
+    let named = named_chats(list, question)?;
+    ensure!(named.len() <= 1, "Which single workspace should I use?");
+    if let [id] = named.as_slice() {
+        if target.is_empty() || crew_id(list, target).is_ok_and(|key| key == *id) {
+            return Ok(named);
+        }
+    }
+
+    let mismatch = "The model's target does not match the workspace in your message.";
+    let phrase = words(target);
+    let key = phrase
+        .trim_start_matches("workspace ")
+        .trim_end_matches(" workspace");
+    let message = format!(" {} ", words(question));
+    ensure!(
+        target.is_empty() || !key.is_empty() && message.contains(&format!(" {key} ")),
+        mismatch
+    );
+    // Do not expand a pronoun, an operation or a fragment of a word.
+    const GENERIC: &[&str] = &[
+        "this",
+        "that",
+        "there",
+        "its",
+        "they",
+        "them",
+        "any",
+        "all",
+        "the",
+        "workspace",
+        "project",
+        "chat",
+        "agent",
+        "watch",
+        "approve",
+        "approval",
+        "approvals",
+        "request",
+        "requests",
+        "pending",
+        "task",
+    ];
+    let distinct = |s: &str| {
+        !(s.is_ascii() && s.len() <= 2)
+            && s.chars().any(char::is_alphabetic)
+            && !GENERIC.contains(&s)
+    };
+    let mut ids = vec![];
+    if key.split_whitespace().any(distinct) {
+        let needle = format!(" {key} ");
+        for s in list.iter().filter(|s| !s.agent) {
+            if format!(" {} ", words(&s.name)).contains(&needle) {
+                ids.push(s.id.clone());
+            }
+        }
+    }
+    if let [id] = named.as_slice() {
+        ensure!(ids.contains(id), mismatch);
+        return Ok(named);
+    }
+    // Another name word can block a guess, but never select a workspace.
+    // This also prevents an omitted label from falling back to a different chat.
+    if target.is_empty() || ids.len() == 1 {
+        let rest = message.replace(&format!(" {key} "), " ");
+        for s in list.iter().filter(|s| !s.agent) {
+            if !ids.contains(&s.id)
+                && words(&s.name)
+                    .split_whitespace()
+                    .any(|word| distinct(word) && rest.contains(&format!(" {word} ")))
+            {
+                ensure!(target.is_empty(), "Which single workspace should I use?");
+                ids.push(s.id.clone());
+            }
+        }
+    }
+    ids.sort();
+    Ok(ids)
+}
+
 pub(super) fn apply_approval(
     d: &mut Desk,
     crew: &Crew,
     list: &[Signal],
     uid: &str,
     rt: &Runtime,
-    choices: Vec<Choice>,
-    call: ApprovalCall,
+    mut choices: Vec<Choice>,
+    clarification: Option<Clarification>,
+    decision: ApprovalDecision,
 ) -> ApprovalResult<String> {
+    let state = |reason: &str| (Rejection::State, reason.to_string());
+    let mismatch = |msg: &str| (Rejection::Workspace, msg.to_string());
     let pending = d
         .pending
         .as_ref()
         .filter(|p| !d.settings.plan_first && p.accepted.is_none())
-        .ok_or_else(|| {
-            (
-                Rejection::State,
-                "This turn cannot authorize approvals.".into(),
-            )
-        })?;
-    call.validate(&pending.question)?;
-    let mismatch = |msg: &str| (Rejection::Workspace, msg.to_string());
-    let named = named_chats(list, &pending.question).map_err(|e| mismatch(&e.to_string()))?;
-    let target = match named.as_slice() {
-        [id] if crew_id(list, call.target.trim()).is_ok_and(|key| key == *id) => Some(id.clone()),
-        [_] => {
-            return Err(mismatch(
-                "The model's target does not match the workspace in your message.",
-            ))
+        .ok_or_else(|| state("This turn cannot authorize approvals."))?;
+    let question = &pending.question;
+    let (scope, label, at) = match decision {
+        ApprovalDecision::Request(call) => {
+            call.validate(question)?;
+            (call.scope, call.target, now())
         }
-        [] if call.target.is_empty() => {
+        ApprovalDecision::Select(label) => {
+            let saved = clarification.ok_or_else(|| state("No workspace question is open."))?;
+            saved.check_age().map_err(|e| state(&e.to_string()))?;
+            let Intent::SelectWorkspace(scope) = saved.intent else {
+                return Err(state("No workspace question is open."));
+            };
+            if label.trim().is_empty() {
+                return Err(mismatch("The model did not supply a workspace name."));
+            }
+            validate_selection(question, &label)?;
+            choices = saved.choices;
+            (scope, label, saved.at)
+        }
+    };
+    let label = label.trim();
+    let resolve = |items: &[Signal]| {
+        approval_targets(items, question, label).map_err(|e| mismatch(&e.to_string()))
+    };
+    let ids = resolve(list)?;
+    // A new or renamed workspace can make a previously unique name ambiguous.
+    let names_changed = list.len() != crew.len()
+        || list
+            .iter()
+            .zip(crew)
+            .any(|(s, w)| s.id != w.id() || s.name != w.name());
+    if names_changed && ids != resolve(&signals(crew, d.settings.quiet_minutes))? {
+        return Err(state("The matching workspaces changed. Please ask again."));
+    }
+    let target = match ids.as_slice() {
+        [id] if !label.is_empty() => Some(id.clone()),
+        [] if label.is_empty() && scope != Scope::Unclear => {
             // Only the administrator's own recent question can supply an omitted name.
             d.chat.last().filter(|t| now() - t.at <= 600).and_then(|t| {
                 let ids = named_chats(list, &t.question).ok()?;
                 (ids.len() == 1).then(|| ids[0].clone())
             })
         }
-        [] => {
-            return Err(mismatch(
-                "I could not find that workspace in your message. Which workspace did you mean?",
-            ))
+        _ => {
+            if !ids.is_empty() {
+                choices.retain(|c| ids.contains(&c.id));
+            }
+            if choices.is_empty() {
+                return Err(mismatch(
+                    "No matching workspace is available for this request.",
+                ));
+            }
+            let reason = if label.is_empty() {
+                format!("Which workspace did you mean? {}", choice_names(&choices))
+            } else if ids.is_empty() {
+                "I could not match that name. Which workspace did you mean? Give its name or ID."
+                    .into()
+            } else {
+                format!(
+                    "Several workspaces match. Which workspace did you mean? {}",
+                    choice_names(&choices)
+                )
+            };
+            d.clarification = Some(Clarification {
+                intent: Intent::SelectWorkspace(scope),
+                at,
+                instance: *INSTANCE,
+                choices,
+            });
+            return Err((Rejection::Workspace, reason));
         }
-        _ => return Err(mismatch("Which single workspace should I use?")),
     };
-    if call.scope == Scope::Unclear && named.len() != 1 {
-        return Err(mismatch(
-            "Which workspace should I watch, and when should I stop?",
-        ));
-    }
-    let intent = match call.scope {
-        Scope::One => Intent::One,
-        Scope::Pending => Intent::Pending,
-        Scope::CurrentTask => Intent::Watch(None),
-        Scope::QuarterHour => Intent::Watch(Some(15)),
-        Scope::Hour => Intent::Watch(Some(60)),
-        Scope::FourHours => Intent::Watch(Some(240)),
-        Scope::Stop => Intent::Stop,
-        Scope::Unclear => Intent::ConfirmWatch,
-    };
-    apply_request(d, crew, list, uid, rt, choices, target, intent)
-        .map_err(|e| (Rejection::State, e.to_string()))
+    apply_request(d, crew, list, uid, rt, choices, target, scope).map_err(|e| state(&e.to_string()))
 }
 
 fn apply_request(
@@ -1329,14 +1539,24 @@ fn apply_request(
     rt: &Runtime,
     mut choices: Vec<Choice>,
     target: Option<String>,
-    intent: Intent,
+    scope: Scope,
 ) -> Result<String> {
+    let intent = match scope {
+        Scope::One => Intent::One,
+        Scope::Pending => Intent::Pending,
+        Scope::CurrentTask => Intent::Watch(None),
+        Scope::QuarterHour => Intent::Watch(Some(15)),
+        Scope::Hour => Intent::Watch(Some(60)),
+        Scope::FourHours => Intent::Watch(Some(240)),
+        Scope::Stop => Intent::Stop,
+        Scope::Unclear => Intent::ConfirmWatch,
+    };
     let need_name = target.is_none() && matches!(intent, Intent::Watch(_));
     if let Some(id) = target {
         choices.retain(|c| c.id == id);
-        let selected = choices
-            .first()
-            .context("Choose an active workspace for approvals.")?;
+        let selected = choices.first().context(
+            "That workspace was not available for the original request. Please ask again.",
+        )?;
         selected.check(crew, uid, rt)?;
         if matches!(intent, Intent::ConfirmWatch) {
             ensure!(
@@ -1370,7 +1590,29 @@ fn apply_request(
     if choices.len() == 1 && !need_name {
         return apply(d, crew, list, uid, rt, intent, choices.remove(0), false);
     }
-    Ok(clarify(d, choices, intent, false))
+    let question = if choices.is_empty() {
+        intent
+    } else {
+        Intent::SelectWorkspace(scope)
+    };
+    Ok(clarify(d, choices, question, false))
+}
+
+fn choice_names(choices: &[Choice]) -> String {
+    choices
+        .iter()
+        .map(|c| {
+            if choices
+                .iter()
+                .any(|other| c.id != other.id && c.name.eq_ignore_ascii_case(&other.name))
+            {
+                format!("{} ({})", c.name, c.id)
+            } else {
+                c.name.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn clarify(d: &mut Desk, choices: Vec<Choice>, intent: Intent, proposal: bool) -> String {
@@ -1383,11 +1625,7 @@ fn clarify(d: &mut Desk, choices: Vec<Choice>, intent: Intent, proposal: bool) -
         }
         .into();
     }
-    let names = choices
-        .iter()
-        .map(|c| c.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
+    let names = choice_names(&choices);
     if !proposal {
         d.clarification = Some(Clarification {
             intent,

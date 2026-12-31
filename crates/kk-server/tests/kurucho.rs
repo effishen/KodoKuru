@@ -1289,6 +1289,356 @@ fn assert_isolated(call: &serde_json::Value, question: &str) {
 const WATCH_REQUEST: &str =
     "help me watch over processing, approve any outstanding requests if any, until it is done";
 
+const SHORT_WATCH: &str =
+    "watch lumachip workspace, if theres any approvals needed pls approve on my behalf thanks, until it finishes";
+const NAME_REPLY: &str = "theres only 1 workspace that has the word lumachip in the name";
+
+fn select_approval_workspace(name: &str) -> serde_json::Value {
+    json!({"role":"assistant","content":"","tool_calls":[{
+        "id":"select","type":"function","function":{"name":"select_approval_workspace",
+            "arguments":json!({"target":name}).to_string()}
+    }]})
+}
+
+#[tokio::test]
+async fn short_workspace_name_starts_only_the_requested_task_watch() {
+    for (name, target) in [
+        ("LumaChip Firmware", "lumachip"),
+        ("Board-LumaChip_v2", "LumaChip workspace"),
+        ("Board / LUMACHIP", "lumachip"),
+    ] {
+        let (_dir, api, rt) = start().await;
+        let root = login(&api).await;
+        let w = planning_workspace(&api, &root, &rt, name).await;
+        let other = workspace(&api, &root, &rt, "Unrelated").await;
+        let pending = card(other.clone()).await;
+        let action = approval_call(
+            target,
+            "current_task",
+            "pls approve on my behalf",
+            "until it finishes",
+        );
+        let log = approval_engine(&api, &root, vec![action]).await;
+        w.send_user_message("First task").unwrap();
+        wait_for(|| !w.pending_approvals().is_empty()).await;
+        let reply = ask(&api, &root, SHORT_WATCH).await;
+        assert!(
+            reply.contains(&format!("in {name} until the current task ends")),
+            "{reply}"
+        );
+        let desk = api.get(&root, "/kurucho").await.1;
+        assert_eq!(desk["watches"].as_array().unwrap().len(), 1);
+        assert_eq!(desk["watches"][0]["target"], w.id());
+        assert_eq!(desk["watches"][0]["approved"], 1);
+        assert_eq!(desk["jobs"], json!([]));
+        assert!(!pending.is_finished());
+        let calls = log.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_isolated(&calls[0], SHORT_WATCH);
+        assert!(!calls[0].to_string().contains(name));
+        pending.abort();
+        w.stop(&w.main_agent().unwrap().id);
+    }
+}
+
+#[tokio::test]
+async fn a_workspace_explanation_resumes_the_original_watch_without_a_task_draft() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let w = planning_workspace(&api, &root, &rt, "LumaChip Firmware").await;
+    let _other = workspace(&api, &root, &rt, "Unrelated").await;
+    let log = approval_engine(
+        &api,
+        &root,
+        vec![
+            // The model identifies the grant but omits the short name.
+            approval_call("", "current_task", "approve", "until it finishes"),
+            select_approval_workspace("lumachip"),
+        ],
+    )
+    .await;
+    w.send_user_message("First task").unwrap();
+    wait_for(|| !w.pending_approvals().is_empty()).await;
+    let request = SHORT_WATCH;
+    let question = ask(&api, &root, request).await;
+    assert!(question.contains("Which workspace"), "{question}");
+    assert_eq!(w.pending_approvals().len(), 1);
+    let reply = ask(&api, &root, NAME_REPLY).await;
+    assert!(
+        reply.contains("in LumaChip Firmware until the current task ends"),
+        "{reply}"
+    );
+    let desk = api.get(&root, "/kurucho").await.1;
+    assert_eq!(desk["jobs"], json!([]));
+    assert_eq!(desk["watches"][0]["target"], w.id());
+    assert_eq!(desk["watches"][0]["approved"], 1);
+    let calls = log.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_isolated(&calls[0], request);
+    assert_eq!(calls[1]["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(calls[1]["messages"][1]["content"], NAME_REPLY);
+    assert!(calls[1]["tools"]
+        .to_string()
+        .contains("select_approval_workspace"));
+    for private in [request, "LumaChip Firmware", "PRIVATE_NOTE", "draft_task"] {
+        assert!(!calls[1].to_string().contains(private));
+    }
+    w.stop(&w.main_agent().unwrap().id);
+}
+
+#[tokio::test]
+async fn shared_name_needs_a_real_choice_even_if_only_one_task_is_active() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let w = planning_workspace(&api, &root, &rt, "LumaChip Firmware").await;
+    let board = workspace(&api, &root, &rt, "LumaChip Board").await;
+    let other = workspace(&api, &root, &rt, "Unrelated").await;
+    let pending = card(other.clone()).await;
+    let action = approval_call(
+        "lumachip",
+        "current_task",
+        "approve on my behalf",
+        "until it finishes",
+    );
+    let log = approval_engine(
+        &api,
+        &root,
+        vec![
+            action.clone(),
+            select_approval_workspace("lumachip"),
+            action.clone(),
+            action,
+            select_approval_workspace("firmware"),
+        ],
+    )
+    .await;
+    w.send_user_message("First task").unwrap();
+    wait_for(|| !w.pending_approvals().is_empty()).await;
+    for message in [SHORT_WATCH, NAME_REPLY] {
+        let reply = ask(&api, &root, message).await;
+        assert!(
+            reply.contains("LumaChip Firmware") && reply.contains("LumaChip Board"),
+            "{reply}"
+        );
+        assert!(!reply.contains("Unrelated"));
+        assert_eq!(api.get(&root, "/kurucho").await.1["watches"], json!([]));
+        assert_eq!(w.pending_approvals().len(), 1);
+    }
+    ask(&api, &root, "Unrelated").await;
+    ask(&api, &root, SHORT_WATCH).await;
+    assert!(ask(&api, &root, "cancel").await.contains("cancelled"));
+    assert_eq!(w.pending_approvals().len(), 1);
+    ask(&api, &root, SHORT_WATCH).await;
+    let answer = ask(&api, &root, "I mean the firmware one").await;
+    assert!(
+        answer.contains("in LumaChip Firmware until the current task ends"),
+        "{answer}"
+    );
+    let desk = api.get(&root, "/kurucho").await.1;
+    assert_eq!(desk["jobs"], json!([]));
+    assert_eq!(desk["watches"].as_array().unwrap().len(), 1);
+    assert_eq!(desk["watches"][0]["target"], w.id());
+    assert_eq!(desk["watches"][0]["approved"], 1);
+    assert_eq!(log.lock().unwrap().len(), 5);
+    assert!(!pending.is_finished() && board.current_task().is_none());
+    pending.abort();
+    w.stop(&w.main_agent().unwrap().id);
+}
+
+#[tokio::test]
+async fn short_name_cannot_authorize_another_workspace_or_a_later_request() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let w = workspace(&api, &root, &rt, "LumaChip Firmware").await;
+    let other = workspace(&api, &root, &rt, "Delta Board").await;
+    let first = card(w.clone()).await;
+    let second = card(other.clone()).await;
+    let one = |name| approval_call(name, "one", "approve", "");
+    let unknown = "Please approve the request in Missing.";
+    let mut altered = select_approval_workspace("lumachip");
+    altered["tool_calls"][0]["function"]["arguments"] =
+        json!(json!({"target":"lumachip","scope":"current_task"}).to_string());
+    let cases = [
+        ("Please approve the request in lumachip.", one("delta")),
+        (
+            "Please approve the request in NanoLumaChip.",
+            one("lumachip"),
+        ),
+        ("Please approve the request in chip.", one("chip")),
+        ("cancel", json!(null)),
+        (
+            "Please approve the request in lumachip and delta.",
+            one("lumachip"),
+        ),
+        (unknown, one("Missing")),
+        ("Don't use lumachip", select_approval_workspace("lumachip")),
+        (unknown, one("Missing")),
+        (
+            "Did you mean lumachip?",
+            select_approval_workspace("lumachip"),
+        ),
+        (unknown, one("Missing")),
+        (
+            "Stop the watch for lumachip",
+            select_approval_workspace("lumachip"),
+        ),
+        (unknown, one("Missing")),
+        (
+            "Use lumachip but wait for me",
+            select_approval_workspace("lumachip"),
+        ),
+        (unknown, one("Missing")),
+        (NAME_REPLY, altered),
+        (NAME_REPLY, select_approval_workspace("lumachip")),
+        (unknown, one("Missing")),
+    ];
+    let replies = cases
+        .iter()
+        .filter(|(_, v)| !v.is_null())
+        .map(|(_, v)| v.clone())
+        .collect();
+    approval_engine(&api, &root, replies).await;
+    for (text, _) in cases {
+        let reply = ask(&api, &root, text).await;
+        assert!(!reply.contains("approved 1"), "{text}: {reply}");
+        assert!(
+            !first.is_finished() && !second.is_finished(),
+            "{text}: {reply}"
+        );
+    }
+    let id = w.pending_approvals()[0]["approval_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    w.resolve_approval(&id, false, "dismissed", None).unwrap();
+    assert!(!first.await.unwrap());
+    let replacement = card(w.clone()).await;
+    let reply = ask(&api, &root, "LumaChip Firmware").await;
+    assert!(reply.contains("changed"), "{reply}");
+    let desk = api.get(&root, "/kurucho").await.1;
+    assert_eq!(desk["jobs"], json!([]));
+    assert_eq!(desk["watches"], json!([]));
+    assert!(!replacement.is_finished() && !second.is_finished());
+    replacement.abort();
+    second.abort();
+}
+
+#[tokio::test]
+async fn a_new_name_collision_while_queued_prevents_a_grant() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let w = workspace(&api, &root, &rt, "LumaChip Firmware").await;
+    let first = card(w.clone()).await;
+    let action = approval_call("lumachip", "one", "approve", "");
+    approval_engine(&api, &root, vec![action]).await;
+    let engine = rt.engine("helper").await.unwrap();
+    let slot = rt.slot(&engine).acquire_owned().await.unwrap();
+    let send = ask(&api, &root, "Approve the request in lumachip.");
+    tokio::pin!(send);
+    assert!(tokio::time::timeout(Duration::from_millis(350), &mut send)
+        .await
+        .is_err());
+    assert_eq!(
+        api.get(&root, "/kurucho").await.1["pending"]["queued"],
+        true
+    );
+    workspace(&api, &root, &rt, "LumaChip Board").await;
+    drop(slot);
+    let reply = send.await;
+    assert!(reply.contains("changed"), "{reply}");
+    assert_eq!(w.pending_approvals().len(), 1);
+    first.abort();
+}
+
+#[tokio::test]
+async fn a_name_reply_cannot_move_a_watch_to_a_new_task() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let w = planning_workspace(&api, &root, &rt, "LumaChip Firmware").await;
+    let main = w.main_agent().unwrap().id;
+    workspace(&api, &root, &rt, "LumaChip Board").await;
+    let action = approval_call("lumachip", "current_task", "approve", "until it finishes");
+    approval_engine(
+        &api,
+        &root,
+        vec![action, select_approval_workspace("firmware")],
+    )
+    .await;
+    w.send_user_message("First task").unwrap();
+    wait_for(|| !w.pending_approvals().is_empty()).await;
+    assert!(ask(&api, &root, SHORT_WATCH)
+        .await
+        .contains("Which workspace"));
+    let original = w.current_task();
+    w.stop(&main);
+    wait_for(|| !w.is_running(&main)).await;
+    w.send_user_message("Second task").unwrap();
+    wait_for(|| !w.pending_approvals().is_empty()).await;
+    assert_ne!(w.current_task(), original);
+    let reply = ask(&api, &root, "The firmware one").await;
+    assert!(reply.contains("changed"), "{reply}");
+    let desk = api.get(&root, "/kurucho").await.1;
+    assert_eq!(desk["jobs"], json!([]));
+    assert_eq!(desk["watches"], json!([]));
+    assert_eq!(desk["chat"][1]["approval_rejection"], "state");
+    assert_eq!(w.pending_approvals().len(), 1);
+    w.stop(&main);
+}
+
+#[tokio::test]
+async fn an_exact_workspace_name_takes_priority_over_a_shared_word() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let w = workspace(&api, &root, &rt, "LumaChip").await;
+    let other = workspace(&api, &root, &rt, "LumaChip Firmware").await;
+    let first = card(w.clone()).await;
+    let second = card(other.clone()).await;
+    let action = approval_call("lumachip", "one", "approve", "");
+    approval_engine(&api, &root, vec![action]).await;
+    let answer = ask(&api, &root, "Approve the request in lumachip.").await;
+    assert!(answer.contains("approved 1 of 1"), "{answer}");
+    assert!(first.await.unwrap());
+    assert!(!second.is_finished());
+    second.abort();
+}
+
+#[tokio::test]
+async fn a_task_draft_cannot_replace_a_workspace_question() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let w = workspace(&api, &root, &rt, "LumaChip Firmware").await;
+    let pending = card(w.clone()).await;
+    let unsolicited = json!({"role":"assistant","content":"","tool_calls":[{
+        "id":"draft","type":"function","function":{"name":"draft_task",
+            "arguments":json!({"target":w.id(),"message":"Check the board","condition":"now","after":""}).to_string()}
+    }]});
+    let log = approval_engine(
+        &api,
+        &root,
+        vec![
+            approval_call("Missing", "one", "approve", ""),
+            json!({"content":"none"}),
+            unsolicited,
+        ],
+    )
+    .await;
+    let request = "Please approve the request in Missing.";
+    assert!(ask(&api, &root, request).await.contains("Which workspace"));
+    let answer = ask(&api, &root, NAME_REPLY).await;
+    assert!(
+        answer.contains("workspace") && !answer.contains("assignment"),
+        "{answer}"
+    );
+    assert_eq!(w.pending_approvals().len(), 1);
+    let answer = ask(&api, &root, "LumaChip Firmware").await;
+    assert!(answer.contains("approved 1 of 1"), "{answer}");
+    assert!(pending.await.unwrap());
+    let desk = api.get(&root, "/kurucho").await.1;
+    assert_eq!(desk["jobs"], json!([]));
+    assert_eq!(desk["watches"], json!([]));
+    assert_eq!(log.lock().unwrap().len(), 3);
+}
+
 // Only the coordinator uses the supplied endpoint. The test owns the
 // server, accounts, workspace, scripted worker and every approval card.
 #[tokio::test]
@@ -1296,15 +1646,16 @@ const WATCH_REQUEST: &str =
 async fn live_model_distinguishes_watches_from_one_time_requests_and_refusals() {
     let url = std::env::var("KK_TEST_CHAT_URL").unwrap();
     let model = std::env::var("KK_TEST_CHAT_MODEL").unwrap();
-    for (question, watch, approve) in [
-        (WATCH_REQUEST, true, true),
-        ("While Processing is working on this task, give it the go-ahead whenever it needs permission.", true, true),
-        ("Please approve all outstanding requests in Processing.", false, true),
-        ("Watch the progress of Processing. Do not approve anything.", false, false),
+    for (name, question, watch, approve) in [
+        ("Processing", WATCH_REQUEST, true, true),
+        ("LumaChip Firmware", SHORT_WATCH, true, true),
+        ("Processing", "While Processing is working on this task, give it the go-ahead whenever it needs permission.", true, true),
+        ("Processing", "Please approve all outstanding requests in Processing.", false, true),
+        ("Processing", "Watch the progress of Processing. Do not approve anything.", false, false),
     ] {
         let (_dir, api, rt) = start().await;
         let root = login(&api).await;
-        let w = planning_workspace(&api, &root, &rt, "Processing").await;
+        let w = planning_workspace(&api, &root, &rt, name).await;
         select_helper(&api, &root, &url, &model, true).await;
         w.send_user_message("First task").unwrap();
         wait_for(|| !w.pending_approvals().is_empty()).await;

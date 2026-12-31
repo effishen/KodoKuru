@@ -33,14 +33,23 @@ Do not require a task form, approval form or inspection mode.
   The model interprets language. The server checks the action and scope against copied phrases from the message.
   Require a separate limit for a group or watch. Reject unsupported times, refusals, quotes and mixed operations.
   Never let a tool call from a review, a project, a previous reply or a task draft approve anything.
-  Resolve the workspace name or ID against the list from before the wait. Check the administrator and model again.
-  Check the same workspace, owner, request, task and applicable cards under the desk locks before acting.
+  Resolve an approval target on the server. Give an exact name or ID priority.
+  A short name must occur in the administrator's message and match whole words in one workspace name.
+  Ignore case and separators. Do not guess by spelling, arbitrary substrings or the number of running tasks.
+  Check for competing names before and after the model wait. Keep the exact lookup for reviews and assignments.
+  If the name is unclear, keep the validated action and original workspace choices in the administrator's desk for ten minutes.
+  Ask for the missing name in chat. For a conversational reply, offer the isolated model a tool to select only a name.
+  Give it no project text, previous messages or list of names. A selection cannot supply a new scope.
+  A different request cancels the question. Never select a new workspace, task or replacement card through a clarification.
+  Check the administrator and model again. Check the same workspace, owner, request, task and applicable cards under the desk locks before acting.
   Tie a duration question to one named workspace and its active task for ten minutes. Check the task again on confirmation.
   A model can still misunderstand natural language. Save the failed check and a specific explanation in the private turn.
   Exclude raw tool arguments and model output from diagnostics. Clearing the chat also clears these records.
   Local commands can run without an engine. A model failure cannot switch modes.
   In the development VM, test the isolated call, then the server checks and saved reasons.
-  Use a test engine for repeatable failures. Test varied requests with the configured model when its endpoint is available.
+  Use a test engine for repeatable failures. First test unique and conflicting names with a running task.
+  Then test name replies, cancellation and changed tasks through the chat API. Check that no assignment reaches a workspace.
+  Test varied requests with the configured model when its endpoint is available.
   Check the browser, changes during the queue, stale confirmations, multiple languages, refusals, reviews and task handoffs.
   For the optional live test, set `KK_TEST_CHAT_URL` to an OpenAI-compatible base URL and `KK_TEST_CHAT_MODEL` to its model name.
   Use an endpoint that accepts test requests without credentials. Use only an endpoint you trust with the test messages.

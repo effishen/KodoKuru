@@ -641,6 +641,13 @@ This covers waiting requests and new requests during the current task. A request
 
 KuruCho makes one approval decision with your selected model. The model sees only your current message during that decision.
 KodoKuru checks the instruction, scope, permissions and workspace. A watch for this task cannot continue into the next task.
+
+Use a full workspace name, its ID or a distinctive word from the name.
+For example, “Watch Atlas and approve requests until it finishes” can select **Atlas Firmware**.
+If **Atlas Board** also matches, KuruCho asks which workspace you mean.
+Reply with the full name or say “I mean the firmware one” within ten minutes.
+KuruCho checks the original task again. A name reply cannot change the approval scope.
+
 If the end is unclear, KuruCho can ask whether to watch this task. Say “yes” to start or “no” to cancel.
 The question expires after ten minutes. A rejected action leaves approvals unchanged. The reply explains why.
 The reason stays in your private chat until you clear it or the turn leaves the chat history.
