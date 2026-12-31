@@ -636,8 +636,12 @@ Save the settings. A model change prevents replay of earlier review answers to a
 ### Delegate approvals
 
 In **Auto** with a chat model, describe the approval work in your own words.
-For example, say “Watch Processing. If it needs any approvals, just approve until it finishes its work.”
+For example, say “Watch Processing and approve any outstanding requests until the work finishes.”
+This covers waiting requests and new requests during the current task. A request for outstanding approvals alone applies once.
 KuruCho asks the model to check the scope again using only your message. This uses one extra model call.
+If the two checks disagree about the duration, KuruCho leaves approvals unchanged.
+If it asks whether to watch the current task, say “yes” to start or “no” to cancel.
+The question expires after ten minutes. The watch ends with the original task.
 If the model first proposes an unrelated task, KuruCho can retry the request once without the draft.
 Check the reply for the workspace name and the end of the watch. **Plan first** leaves approvals unchanged.
 **Local commands** uses the command forms below without a model.

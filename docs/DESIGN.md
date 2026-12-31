@@ -29,12 +29,19 @@ Do not require a task form, approval form or inspection mode.
   Discard the draft for this check. A draft cannot give approval permission.
   For a single approval call, ask the same model to classify the current admin message in a separate context.
   Give this check no project data, history, notes or proposed answer. Check the target, scope and request evidence.
+  Use the same scope definitions for both calls. A watch until task completion includes outstanding and new requests.
+  A request for outstanding approvals alone covers the current requests once.
+  Compare workspace IDs after resolving names against the original list. Require both calls to match the administrator's target.
+  Match each copied phrase in the current message. Ignore case, spacing and commas. Never infer permission from a paraphrase.
   If the scopes differ or the request is unclear, leave approvals unchanged. Plan first has no approval operation.
+  If only a one-time check and a task watch conflict, ask about the watch for the named task.
+  Accept an explicit yes for that choice only. Check the original task, workspace, administrator and ten-minute limit again.
   Capture workspace identity, task and pending cards before the model queue. Check them again under the desk locks.
   A watch can cover new cards in the same task. A one-time decision applies only to the original cards.
   Local commands can run without an engine. A model failure cannot switch modes.
   In the development VM, test the tool and its separate check with a local engine.
-  Test a task change during inference, misleading project text, a refusal and alternate languages.
+  Test equivalent names and IDs, evidence formatting, scope conflicts, refusals, misleading project text and multiple languages.
+  Change the task during model inference and before an answer to a clarification. Check that the new task needs its own permission.
 - Schedule an assignment through the existing job queue. Recheck the target request before delivery. Keep execution and verification in the target.
   Never let the review tools run commands, edit files or instruct the agent.
 - In Auto, accept a short reply to one recent task proposal. A workspace name in the reply must match the target.

@@ -1258,6 +1258,144 @@ fn approval_calls(target: &str, scope: &str, evidence: &str) -> [serde_json::Val
     })
 }
 
+const WATCH_REQUEST: &str =
+    "help me watch over processing, approve any outstanding requests if any, until it is done";
+
+#[tokio::test]
+async fn approval_watch_matches_the_id_and_the_name_in_the_message() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let w = planning_workspace(&api, &root, &rt, "Processing").await;
+    let [action, _] = approval_calls(w.id(), "current_task", "approve any outstanding requests");
+    let [_, check] = approval_calls(
+        "processing",
+        "current_task",
+        "Approve any  outstanding requests if any until it is done",
+    );
+    let log = approval_engine(&api, &root, vec![action, check]).await;
+    w.send_user_message("First task").unwrap();
+    wait_for(|| !w.pending_approvals().is_empty()).await;
+    let answer = ask(&api, &root, WATCH_REQUEST).await;
+    assert!(
+        answer.contains("in Processing until the current task ends"),
+        "{answer}"
+    );
+    let desk = api.get(&root, "/kurucho").await.1;
+    assert_eq!(desk["watches"].as_array().unwrap().len(), 1);
+    assert_eq!(desk["watches"][0]["target"], w.id());
+    assert_eq!(desk["watches"][0]["approved"], 1);
+    assert_eq!(desk["watches"][0]["until_completion"], true);
+    assert_eq!(desk["jobs"], json!([]));
+    let calls = log.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    let tool = calls[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["function"]["name"] == "manage_approvals")
+        .unwrap();
+    assert_eq!(
+        tool["function"]["parameters"],
+        calls[1]["tools"][0]["function"]["parameters"]
+    );
+    assert_eq!(calls[1]["messages"][1]["content"], WATCH_REQUEST);
+    w.stop(&w.main_agent().unwrap().id);
+}
+
+#[tokio::test]
+async fn approval_watch_requires_the_same_target_and_a_continuous_excerpt() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let w = workspace(&api, &root, &rt, "Processing").await;
+    let other = workspace(&api, &root, &rt, "Other").await;
+    let first = card(w.clone()).await;
+    let second = card(other.clone()).await;
+    let [action, _] = approval_calls(w.id(), "one", "approve");
+    let [_, wrong] = approval_calls("Other", "one", "approve");
+    let [_, skipped] = approval_calls("processing", "one", "Approve the request");
+    let log = approval_engine(
+        &api,
+        &root,
+        vec![action.clone(), wrong, action.clone(), skipped, action],
+    )
+    .await;
+    for text in [
+        "Please approve the request in Processing.",
+        "Please approve only the request for a report in Processing.",
+        "Disapprove the request in Processing.",
+    ] {
+        let answer = ask(&api, &root, text).await;
+        assert!(answer.contains("unchanged"), "{answer}");
+        assert!(!answer.contains("No tasks were sent"), "{answer}");
+        assert_eq!(w.pending_approvals().len(), 1);
+        assert_eq!(other.pending_approvals().len(), 1);
+    }
+    assert_eq!(log.lock().unwrap().len(), 5);
+    first.abort();
+    second.abort();
+}
+
+#[tokio::test]
+async fn approval_watch_clarifies_only_duration_and_keeps_the_original_task() {
+    for reply in [
+        "yes",
+        "no",
+        "Processing",
+        "all of them",
+        "“yes”",
+        "yes?",
+        "replacement",
+    ] {
+        let (_dir, api, rt) = start().await;
+        let root = login(&api).await;
+        let w = planning_workspace(&api, &root, &rt, "Processing").await;
+        let main = w.main_agent().unwrap().id;
+        let [action, _] = approval_calls(w.id(), "pending", "approve any outstanding requests");
+        let [_, check] = approval_calls(
+            "processing",
+            "current_task",
+            "approve any outstanding requests",
+        );
+        approval_engine(&api, &root, vec![action, check]).await;
+        w.send_user_message("First task").unwrap();
+        wait_for(|| !w.pending_approvals().is_empty()).await;
+        let answer = ask(&api, &root, WATCH_REQUEST).await;
+        assert!(
+            answer.contains(
+                "Should I approve all current and new requests in Processing until this task ends?"
+            ),
+            "{answer}"
+        );
+        assert!(!answer.contains("No tasks were sent"), "{answer}");
+        assert_eq!(api.get(&root, "/kurucho").await.1["watches"], json!([]));
+        assert_eq!(w.pending_approvals().len(), 1);
+
+        let answer = if reply == "replacement" {
+            let task = w.current_task().unwrap();
+            w.stop(&main);
+            wait_for(|| !w.is_running(&main)).await;
+            w.send_user_message("Second task").unwrap();
+            wait_for(|| !w.pending_approvals().is_empty()).await;
+            assert_ne!(w.current_task(), Some(task));
+            ask(&api, &root, "yes").await
+        } else {
+            ask(&api, &root, reply).await
+        };
+        let desk = api.get(&root, "/kurucho").await.1;
+        assert_eq!(desk["jobs"], json!([]));
+        if reply == "yes" {
+            assert!(answer.contains("until the current task ends"), "{answer}");
+            assert_eq!(desk["watches"][0]["target"], w.id());
+            assert_eq!(desk["watches"][0]["approved"], 1);
+            assert_eq!(desk["watches"][0]["until_completion"], true);
+        } else {
+            assert_eq!(desk["watches"], json!([]), "{reply}: {answer}");
+            assert_eq!(w.pending_approvals().len(), 1);
+        }
+        w.stop(&main);
+    }
+}
+
 #[tokio::test]
 async fn model_watch_handles_current_and_future_cards_only_for_the_named_task() {
     let (_dir, api, rt) = start().await;

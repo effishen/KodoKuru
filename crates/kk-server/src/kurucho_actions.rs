@@ -8,6 +8,8 @@ enum Intent {
     Pending,
     Everything,
     Watch(Option<i64>),
+    // Only a follow-up to a conflict between a one-time check and a watch.
+    ConfirmWatch,
     Stop,
     Task(String),
 }
@@ -106,18 +108,19 @@ pub(super) struct ApprovalCall {
 }
 
 pub(super) const UNCLEAR: &str =
-    "I left approvals unchanged. Which workspace and which approval scope did you mean?";
+    "I left approvals unchanged. I couldn't verify the approval instruction in your message.";
 
 pub(super) fn approval_tool(name: &str) -> ToolSpec {
     ToolSpec {
         name: name.into(),
-        description: "Handle an explicit administrator instruction about approvals in one workspace. Use one for a single request and pending for all pending requests once. Use current_task for automatic approval until this task finishes, including requests that may arise. Use 15m, 60m or 240m only for that explicit duration across tasks. Use stop to cancel a watch. Never expand a narrower instruction.".into(),
+        description: "Use only for an explicit instruction to approve requests or stop a watch in one workspace. Read the whole instruction, including its end condition. Never expand a narrower instruction.".into(),
         parameters: json!({
             "type":"object", "additionalProperties":false,
             "properties":{
-                "scope":{"type":"string","enum":["one","pending","current_task","15m","60m","240m","stop"]},
+                "scope":{"type":"string","enum":["one","pending","current_task","15m","60m","240m","stop"],
+                    "description":"Use current_task to watch and approve through task completion. This includes outstanding requests, if any, and requests that arrive later. Use pending only for all requests waiting now, with no ongoing watch. Use one for a single request. Use 15m, 60m or 240m across tasks only for that explicit duration. Use stop to cancel a watch."},
                 "target":{"type":"string","description":"Copy the workspace name or ID from the current request. Use an empty string if omitted. Never infer it from history."},
-                "evidence":{"type":"string","description":"Copy the exact words that instruct you to approve or stop. Use the original language."}
+                "evidence":{"type":"string","description":"Copy one continuous phrase from the current request that directs you to approve or stop. Use the original language. Do not paraphrase."}
             },
             "required":["scope","target","evidence"]
         }),
@@ -127,20 +130,33 @@ pub(super) fn approval_tool(name: &str) -> ToolSpec {
 impl ApprovalCall {
     pub(super) fn parse(call: &ToolCall, question: &str) -> Result<Self> {
         let req: Self = serde_json::from_str(&call.arguments).context(UNCLEAR)?;
-        let evidence = req.evidence.trim();
+        // Match a continuous excerpt. A model can change the case or omit
+        // a comma, but it cannot insert words or skip a condition.
+        let normalize = |text: &str| {
+            text.to_lowercase()
+                .split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | '，'))
+                .filter(|word| !word.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let evidence = normalize(&req.evidence);
+        let message = normalize(question);
+        // Do not match "approve" inside "disapprove". Languages without
+        // spaces between words can still supply a continuous excerpt.
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let copied = message.match_indices(&evidence).any(|(i, text)| {
+            !(text.starts_with(word) && message[..i].ends_with(word)
+                || text.ends_with(word) && message[i + text.len()..].starts_with(word))
+        });
         ensure!(
-            evidence.chars().any(char::is_alphanumeric)
-                && question.contains(evidence)
+            evidence.chars().any(char::is_alphabetic)
+                && copied
                 && !question.contains(['"', '“', '”', '‘', '`'])
                 && !question.starts_with(['\'', '>'])
                 && !question.ends_with('\''),
             UNCLEAR
         );
         Ok(req)
-    }
-
-    pub(super) fn agrees_with(&self, other: &Self) -> bool {
-        self.scope == other.scope && self.target.to_lowercase() == other.target.to_lowercase()
     }
 }
 
@@ -389,6 +405,7 @@ fn apply(
         "Choose a workspace for approvals."
     );
     let duration = match intent {
+        Intent::ConfirmWatch => anyhow::bail!(UNCLEAR),
         Intent::Watch(minutes) => Some(minutes),
         Intent::Everything if proposal => Some(Some(15)),
         Intent::Everything if c.task.is_some() => Some(None),
@@ -956,7 +973,22 @@ pub(super) fn handle(
         );
         // A workspace name only selects a target. It cannot widen a request
         // to approve one card into permission to approve several cards.
-        let chosen = if pending.choices.len() == 1 && matches!(pending.intent, Intent::Pending) {
+        let confirm_watch = matches!(pending.intent, Intent::ConfirmWatch);
+        let chosen = if confirm_watch {
+            // Neither a workspace name nor "all of them" confirms a duration.
+            let reply = question
+                .trim_end_matches(['.', '!'])
+                .trim_end()
+                .to_ascii_lowercase();
+            let explicit = matches!(
+                reply.as_str(),
+                "yes" | "yes please" | "yes, please" | "please do"
+            );
+            if !explicit && (yes || target_reply(question, list).is_some()) {
+                return Ok(Action::Answer("I left approvals unchanged.".into()));
+            }
+            (explicit && pending.choices.len() == 1).then(|| pending.choices[0].id.clone())
+        } else if pending.choices.len() == 1 && matches!(pending.intent, Intent::Pending) {
             if !yes && target_reply(question, list).is_some() {
                 d.clarification = Some(pending);
                 return Ok(Action::Answer(
@@ -978,6 +1010,10 @@ pub(super) fn handle(
                 .position(|c| c.id == id)
                 .context("That workspace was not part of your request.")?;
             let c = pending.choices.remove(pos);
+            if confirm_watch {
+                c.check(crew, uid, rt)?;
+                pending.intent = Intent::Watch(None);
+            }
             return apply(d, crew, list, uid, rt, pending.intent, c, false).map(Action::Answer);
         }
     }
@@ -1021,6 +1057,7 @@ pub(super) fn handle(
         if selected.is_none()
             && !match intent {
                 Intent::Task(_) => true,
+                Intent::ConfirmWatch => false,
                 Intent::Stop => d
                     .watches
                     .iter()
@@ -1061,7 +1098,7 @@ pub(super) fn apply_approval(
     uid: &str,
     rt: &Runtime,
     mut choices: Vec<Choice>,
-    call: ApprovalCall,
+    [call, check]: [ApprovalCall; 2],
 ) -> Result<String> {
     let pending = d.pending.as_ref().context(UNCLEAR)?;
     ensure!(
@@ -1069,9 +1106,19 @@ pub(super) fn apply_approval(
         UNCLEAR
     );
     let named = named_chats(list, &pending.question)?;
+    // The first call sees workspace IDs. The isolated check sees only the
+    // user's words. Resolve both against the same list from before the wait.
     let target = match named.as_slice() {
-        [id] if !call.target.is_empty() && crew_id(list, &call.target)? == *id => Some(id.clone()),
-        [] if call.target.is_empty() => {
+        [id] => {
+            for target in [&call.target, &check.target] {
+                ensure!(
+                    crew_id(list, target.trim()).is_ok_and(|key| key == *id),
+                    "I left approvals unchanged. I couldn't verify the workspace name."
+                );
+            }
+            Some(id.clone())
+        }
+        [] if call.target.is_empty() && check.target.is_empty() => {
             // Only the administrator's own last question can supply a missing name.
             d.chat.last().filter(|t| now() - t.at <= 600).and_then(|t| {
                 let ids = named_chats(list, &t.question).ok()?;
@@ -1080,6 +1127,14 @@ pub(super) fn apply_approval(
         }
         _ => anyhow::bail!("Which single workspace should I use? I left approvals unchanged."),
     };
+    let confirm_watch = matches!(
+        (&call.scope, &check.scope),
+        (Scope::Pending, Scope::CurrentTask) | (Scope::CurrentTask, Scope::Pending)
+    ) && named.len() == 1;
+    ensure!(
+        call.scope == check.scope || confirm_watch,
+        "I left approvals unchanged. I couldn't verify which requests to approve or when to stop."
+    );
     let intent = match call.scope {
         Scope::One => Intent::One,
         Scope::Pending => Intent::Pending,
@@ -1096,6 +1151,23 @@ pub(super) fn apply_approval(
             .first()
             .context("Choose an active workspace for approvals.")?;
         selected.check(crew, uid, rt)?;
+        if confirm_watch {
+            ensure!(
+                selected.task.is_some() && member(crew, &id)?.current_task() == selected.task,
+                "I left approvals unchanged. The original task is no longer active."
+            );
+            let answer = format!(
+                "I left approvals unchanged. Should I approve all current and new requests in {} until this task ends?",
+                selected.name
+            );
+            d.clarification = Some(Clarification {
+                intent: Intent::ConfirmWatch,
+                choices,
+                at: now(),
+                instance: *INSTANCE,
+            });
+            return Ok(answer);
+        }
     } else {
         choices.retain(|c| match intent {
             Intent::One | Intent::Pending => !c.cards.is_empty(),
