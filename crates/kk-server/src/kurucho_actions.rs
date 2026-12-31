@@ -33,17 +33,41 @@ pub(super) struct Clarification {
     at: i64,
     instance: u64,
     choices: Vec<Choice>,
+    // A later "yes" may refer to an intervening question.
+    #[serde(default)]
+    reconfirm: bool,
 }
 
 impl Clarification {
-    // An unsolicited draft is not an answer to a workspace question.
-    // Only repeat the question if the reply still refers to an original choice.
-    pub(super) fn still_selecting(&self, list: &[Signal], question: &str) -> bool {
-        matches!(self.intent, Intent::SelectWorkspace(_))
-            && self.check_age().is_ok()
-            && validate_selection(question, "").is_ok()
-            && approval_targets(list, question, "")
-                .is_ok_and(|ids| self.choices.iter().any(|c| ids.contains(&c.id)))
+    pub(super) fn context(&self) -> Option<Value> {
+        self.check_age().ok()?;
+        let (missing, scope) = match self.intent {
+            Intent::SelectWorkspace(scope) => ("workspace", scope),
+            Intent::ConfirmWatch => ("end", Scope::Unclear),
+            Intent::Pending => ("all pending requests", Scope::Pending),
+            _ => return None,
+        };
+        let choices: Vec<_> = self
+            .choices
+            .iter()
+            .map(|c| json!({"name":c.name,"id":c.id}))
+            .collect();
+        Some(json!({"missing":missing,"scope":scope,"choices":choices,
+            "expires":self.at+600,"needs_full_instruction":self.reconfirm}))
+    }
+
+    pub(super) fn tools(&self, tools: &mut Vec<ToolSpec>) {
+        if self.check_age().is_err() {
+            return;
+        }
+        if matches!(self.intent, Intent::SelectWorkspace(_)) {
+            tools.push(selection_tool());
+        }
+        tools.push(ToolSpec {
+            name: CANCEL_TOOL.into(),
+            description: "Withdraw the pending approval request when the administrator cancels it. This leaves active watches alone.".into(),
+            parameters: json!({"type":"object","properties":{},"additionalProperties":false}),
+        });
     }
 
     fn check_age(&self) -> Result<()> {
@@ -130,6 +154,8 @@ pub(super) struct ApprovalCall {
     evidence: String,
     #[serde(default)]
     limit: String,
+    #[serde(default)]
+    question: String,
 }
 
 // Save the failed check with the explanation in the private chat. Never
@@ -149,10 +175,19 @@ pub(super) type ApprovalResult<T> = Result<T, (Rejection, String)>;
 pub(super) const APPROVAL_TOOL: &str = "manage_approvals";
 
 pub(super) const SELECT_TOOL: &str = "select_approval_workspace";
+pub(super) const CANCEL_TOOL: &str = "cancel_approval_request";
+
+pub(super) fn approval_operation(call: &ToolCall) -> bool {
+    matches!(
+        call.name.as_str(),
+        APPROVAL_TOOL | SELECT_TOOL | CANCEL_TOOL
+    )
+}
 
 pub(super) enum ApprovalDecision {
     Request(ApprovalCall),
     Select(String),
+    Cancel,
 }
 
 pub(super) fn selection_tool() -> ToolSpec {
@@ -178,7 +213,8 @@ pub(super) fn approval_tool() -> ToolSpec {
                     "description":"one = a single request. pending = all waiting requests once. current_task = approve throughout this task, including later requests. 15m, 60m or 240m = an explicit duration across tasks. stop = cancel a watch. unclear = explicit approval delegation with an unclear end."},
                 "target":{"type":"string","description":"Copy the workspace name, short name or ID exactly as written. Omit the label workspace. Use an empty string only for an unnamed workspace."},
                 "evidence":{"type":"string","description":"Copy the exact action phrase that instructs you to approve or stop, in the original language."},
-                "limit":{"type":"string","description":"Copy the exact phrase for the task end, explicit duration or group of pending requests. Use an empty string for one, stop or unclear."}
+                "limit":{"type":"string","description":"Copy the exact phrase for the task end, explicit duration or group of pending requests. Use an empty string for one, stop or unclear."},
+                "question":{"type":"string","description":"If the workspace is unclear, ask one short question about its name in the user's language. Otherwise leave this empty."}
             },
             "required":["scope","target","evidence","limit"]
         }),
@@ -233,30 +269,25 @@ impl ApprovalDecision {
     pub(super) fn interpret(
         text: &str,
         calls: &[ToolCall],
-        selecting: bool,
-    ) -> ApprovalResult<Option<Self>> {
+        pending: Option<&Clarification>,
+    ) -> ApprovalResult<Self> {
         let invalid = |reason: &str| (Rejection::Response, reason.to_string());
-        if calls.is_empty() && text.trim().eq_ignore_ascii_case("none") {
-            return Ok(None);
-        }
         let [call] = calls else {
-            return Err(invalid(if calls.is_empty() {
-                "The model did not return an approval decision or a chat selection."
-            } else {
-                "The model requested several operations in one approval decision."
-            }));
-        };
-        if call.name != APPROVAL_TOOL && !(selecting && call.name == SELECT_TOOL) {
             return Err(invalid(
-                "The model selected an unavailable operation during the approval decision.",
+                "The model requested several operations in one approval decision.",
             ));
-        }
+        };
         if !text.trim().is_empty() {
             return Err(invalid(
                 "The model mixed an approval action with a written answer.",
             ));
         }
-        if call.name == SELECT_TOOL {
+        if call.name == CANCEL_TOOL && pending.is_some() {
+            return Ok(Self::Cancel);
+        }
+        if call.name == SELECT_TOOL
+            && pending.is_some_and(|p| matches!(p.intent, Intent::SelectWorkspace(_)))
+        {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Selection {
@@ -264,7 +295,12 @@ impl ApprovalDecision {
             }
             let selection: Selection = serde_json::from_str(&call.arguments)
                 .map_err(|_| invalid("The workspace selection must contain only a name or ID."))?;
-            return Ok(Some(Self::Select(selection.target)));
+            return Ok(Self::Select(selection.target));
+        }
+        if call.name != APPROVAL_TOOL {
+            return Err(invalid(
+                "There is no matching approval question. Please give the full instruction.",
+            ));
         }
         let request = serde_json::from_str(&call.arguments).map_err(|err| {
             if !err.is_data() {
@@ -279,7 +315,7 @@ impl ApprovalDecision {
             }
             invalid("The approval action contains missing or invalid fields.")
         })?;
-        Ok(Some(Self::Request(request)))
+        Ok(Self::Request(request))
     }
 }
 
@@ -304,6 +340,11 @@ impl ApprovalCall {
     fn validate(&self, question: &str) -> ApprovalResult<()> {
         Self::validate_message(question)?;
         let deny = |reason: &str| (Rejection::Instruction, reason.to_string());
+        if assent(&words(question)) {
+            return Err(deny(
+                "A short confirmation cannot start a new approval request.",
+            ));
+        }
         if self.scope != Scope::Stop
             && matches!(
                 words(&self.evidence).as_str(),
@@ -677,6 +718,7 @@ fn apply(
             choices: vec![c],
             at: now(),
             instance: *INSTANCE,
+            reconfirm: false,
         });
         return Ok(format!(
             "There are several requests in {}. Should I approve all pending requests there?",
@@ -719,7 +761,10 @@ pub(super) fn send_accepted(
     let [draft] = drafts.as_slice() else {
         return Ok("Which single task should I send?".into());
     };
-    let turn = proposed_turn(d).context("The proposal is no longer available.")?;
+    let turn = d
+        .chat
+        .last()
+        .context("The proposal is no longer available.")?;
     ensure!(now() - turn.at <= TASK_TTL, "The proposal expired.");
     ensure!(
         draft.plan.target == target.id && draft.plan.condition == Condition::Now,
@@ -946,17 +991,6 @@ pub(super) enum Handoff {
 }
 
 const TASK_TTL: i64 = 600;
-pub(super) const AMBIGUOUS: &str = "Do you want a review or an assignment? I did not send a task.";
-
-pub(super) fn proposed_turn(d: &Desk) -> Option<&Turn> {
-    let mut turns = d.chat.iter().rev();
-    let last = turns.next()?;
-    if last.answer == AMBIGUOUS && assent(strip_request(&words(&last.question))) {
-        turns.next()
-    } else {
-        Some(last)
-    }
-}
 
 fn assent(s: &str) -> bool {
     matches!(
@@ -1130,18 +1164,11 @@ fn accept(
             }
         }
     }
-    let Some(prev) = proposed_turn(d) else {
+    let Some(prev) = d.chat.last() else {
         return Ok(None);
     };
     let offer = match handoff {
         Some(Handoff::Offered(target)) => Some(target),
-        // Older versions lost the offer on a short reply. Recover it only
-        // when the user names the unchanged workspace in a correction.
-        None if d.chat.last().is_some_and(|last| last.answer == AMBIGUOUS)
-            && named.is_some_and(|s| s.last <= prev.at) =>
-        {
-            task_offer(crew, list, prev)
-        }
         _ => None,
     };
     if prev.drafts.is_empty() && offer.is_none() {
@@ -1205,8 +1232,7 @@ pub(super) fn handle(
         );
         if let Intent::SelectWorkspace(scope) = pending.intent {
             pending.check_age()?;
-            // A bare name needs no inference. For a sentence, let the isolated
-            // model identify the name without seeing the original request.
+            // A full name is a direct reply. The model can interpret a sentence.
             if !yes
                 && !question.contains(['?', '？'])
                 && ApprovalCall::validate_message(question).is_ok()
@@ -1233,7 +1259,10 @@ pub(super) fn handle(
                 "yes" | "yes please" | "yes, please" | "please do"
             );
             if !explicit && (yes || target_reply(question, list).is_some()) {
-                return Ok(Action::Answer("I left approvals unchanged.".into()));
+                d.clarification = Some(pending);
+                return Ok(Action::Answer(
+                    "I left approvals unchanged. Should the watch end with this task?".into(),
+                ));
             }
             (explicit && pending.choices.len() == 1).then(|| pending.choices[0].id.clone())
         } else if pending.choices.len() == 1 && matches!(pending.intent, Intent::Pending) {
@@ -1243,12 +1272,18 @@ pub(super) fn handle(
                     "Should I approve all the pending requests there?".into(),
                 ));
             }
-            yes.then(|| pending.choices[0].id.clone())
+            (yes && !question.contains(['?', '？'])
+                && ApprovalCall::validate_message(question).is_ok())
+            .then(|| pending.choices[0].id.clone())
         } else {
             target_reply(question, list)
         };
         if let Some(id) = chosen {
             pending.check_age()?;
+            if pending.reconfirm {
+                d.clarification = Some(pending);
+                return Ok(Action::Interpret);
+            }
             let pos = pending
                 .choices
                 .iter()
@@ -1260,6 +1295,14 @@ pub(super) fn handle(
                 pending.intent = Intent::Watch(None);
             }
             return apply(d, crew, list, uid, rt, pending.intent, c, false).map(Action::Answer);
+        }
+        if !d.settings.engine.is_empty()
+            && (confirm_watch || matches!(pending.intent, Intent::Pending))
+            && pending.check_age().is_ok()
+        {
+            pending.reconfirm = true;
+            d.clarification = Some(pending);
+            return Ok(Action::Interpret);
         }
     }
     let (q, proposal) = match question.strip_prefix("Draft a watch: ") {
@@ -1280,6 +1323,11 @@ pub(super) fn handle(
     let local_approval = if d.settings.engine.is_empty() || proposal {
         approval(q, named)?
     } else {
+        // A direct follow-up to a report uses the user's own goal and
+        // references. Let the model handle new conversational requests.
+        if !assent(strip_request(&words(q))) {
+            return Ok(Action::Interpret);
+        }
         None
     };
     let intent = if let Some(i) = local_approval {
@@ -1457,10 +1505,11 @@ pub(super) fn apply_approval(
         .filter(|p| !d.settings.plan_first && p.accepted.is_none())
         .ok_or_else(|| state("This turn cannot authorize approvals."))?;
     let question = &pending.question;
-    let (scope, label, at) = match decision {
+    let (scope, label, at, prompt) = match decision {
+        ApprovalDecision::Cancel => return Ok("I cancelled that request.".into()),
         ApprovalDecision::Request(call) => {
             call.validate(question)?;
-            (call.scope, call.target, now())
+            (call.scope, call.target, now(), call.question)
         }
         ApprovalDecision::Select(label) => {
             let saved = clarification.ok_or_else(|| state("No workspace question is open."))?;
@@ -1473,11 +1522,23 @@ pub(super) fn apply_approval(
             }
             validate_selection(question, &label)?;
             choices = saved.choices;
-            (scope, label, saved.at)
+            (scope, label, saved.at, String::new())
         }
     };
     let label = label.trim();
+    let prompt = prompt.trim();
     let resolve = |items: &[Signal]| {
+        // A model can expand a short name to an ID from the crew list.
+        // Reconstruct the candidates from the user's words before accepting it.
+        if !label.is_empty() && !copied(&normalized(question), &normalized(label)) {
+            if let Ok(id) = crew_id(items, label) {
+                let ids =
+                    approval_targets(items, question, "").map_err(|e| mismatch(&e.to_string()))?;
+                if ids.contains(&id) {
+                    return Ok(ids);
+                }
+            }
+        }
         approval_targets(items, question, label).map_err(|e| mismatch(&e.to_string()))
     };
     let ids = resolve(list)?;
@@ -1491,8 +1552,8 @@ pub(super) fn apply_approval(
         return Err(state("The matching workspaces changed. Please ask again."));
     }
     let target = match ids.as_slice() {
-        [id] if !label.is_empty() => Some(id.clone()),
-        [] if label.is_empty() && scope != Scope::Unclear => {
+        [id] if !label.is_empty() && prompt.is_empty() => Some(id.clone()),
+        [] if label.is_empty() && scope != Scope::Unclear && prompt.is_empty() => {
             // Only the administrator's own recent question can supply an omitted name.
             d.chat.last().filter(|t| now() - t.at <= 600).and_then(|t| {
                 let ids = named_chats(list, &t.question).ok()?;
@@ -1523,8 +1584,12 @@ pub(super) fn apply_approval(
                 intent: Intent::SelectWorkspace(scope),
                 at,
                 instance: *INSTANCE,
+                reconfirm: false,
                 choices,
             });
+            if meaningful(prompt) && prompt.len() <= 1024 {
+                return Ok(prompt.to_owned());
+            }
             return Err((Rejection::Workspace, reason));
         }
     };
@@ -1572,6 +1637,7 @@ fn apply_request(
                 choices,
                 at: now(),
                 instance: *INSTANCE,
+                reconfirm: false,
             });
             return Ok(answer);
         }
@@ -1631,6 +1697,7 @@ fn clarify(d: &mut Desk, choices: Vec<Choice>, intent: Intent, proposal: bool) -
             intent,
             choices,
             instance: *INSTANCE,
+            reconfirm: false,
             at: now(),
         });
     }

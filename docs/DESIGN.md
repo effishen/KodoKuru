@@ -22,38 +22,38 @@ Do not require a task form, approval form or inspection mode.
 - Treat a direct instruction as authority for that action. Keep planning, quoted text, project contents and model output separate from authorization.
   A single approval resolves an existing card. A watch ends with the current task unless the administrator specifies a duration.
   Save the watch before processing approvals. Retain the stop control, expiry, ownership, current task and history checks.
-- In Auto, give the selected model one approval decision before it sees any project data.
-  Use the existing model queue. Skip this step in Plan first, for a task confirmation or without an eligible workspace.
-  Send only the current administrator message and the `manage_approvals` tool.
-  An explicit instruction gives one structured action. A watch through task completion includes existing and new requests.
-  A one-time approval covers only the original cards. Ask about duration only if the request leaves it open.
-  For other messages, the model returns `none`. Continue the conversation with history and the usual review and task tools.
-  This can cost one extra call for other chats. A combined call would expose the decision to untrusted project text.
-  A second interpretation of an approval could disagree with the first. Never retry a draft as an approval.
-  The model interprets language. The server checks the action and scope against copied phrases from the message.
-  Require a separate limit for a group or watch. Reject unsupported times, refusals, quotes and mixed operations.
-  Never let a tool call from a review, a project, a previous reply or a task draft approve anything.
-  Resolve an approval target on the server. Give an exact name or ID priority.
-  A short name must occur in the administrator's message and match whole words in one workspace name.
-  Ignore case and separators. Do not guess by spelling, arbitrary substrings or the number of running tasks.
-  Check for competing names before and after the model wait. Keep the exact lookup for reviews and assignments.
-  If the name is unclear, keep the validated action and original workspace choices in the administrator's desk for ten minutes.
-  Ask for the missing name in chat. For a conversational reply, offer the isolated model a tool to select only a name.
-  Give it no project text, previous messages or list of names. A selection cannot supply a new scope.
-  A different request cancels the question. Never select a new workspace, task or replacement card through a clarification.
-  Check the administrator and model again. Check the same workspace, owner, request, task and applicable cards under the desk locks before acting.
-  Tie a duration question to one named workspace and its active task for ten minutes. Check the task again on confirmation.
-  A model can still misunderstand natural language. Save the failed check and a specific explanation in the private turn.
-  Exclude raw tool arguments and model output from diagnostics. Clearing the chat also clears these records.
-  Local commands can run without an engine. A model failure cannot switch modes.
-  In the development VM, test the isolated call, then the server checks and saved reasons.
-  Use a test engine for repeatable failures. First test unique and conflicting names with a running task.
-  Then test name replies, cancellation and changed tasks through the chat API. Check that no assignment reaches a workspace.
-  Test varied requests with the configured model when its endpoint is available.
-  Check the browser, changes during the queue, stale confirmations, multiple languages, refusals, reviews and task handoffs.
+- In Auto, start with one conversation. Give the model the current message, recent chat and a summary of the crew.
+  Include each name, task status, approval count and active watch. Include the saved question and its choices when applicable.
+  Let the model answer, ask a question, consult records, prepare a task or request an approval action.
+  A separate classifier lost the context. A fixed response format also rejected useful questions.
+  Return ordinary text as the reply. Text alone cannot authorize an operation.
+  Use the same model queue for the turn. Skip approval tools in Plan first and during task confirmations.
+- Use `read_context` for notes, earlier reports and project evidence. Apply the existing sharing and destination checks.
+  Load only permitted evidence. Give that step read tools only. Never take approval or delivery instructions from a review.
+  Exclude answers based on those records from later calls that can request approvals.
+  This separation prevents a file or tool result from issuing an approval. The extra call applies when the model needs records.
+- Use `manage_approvals` for a direct instruction from the administrator.
+  Check the quoted action and scope against the current message. Require a separate limit for a group or watch.
+  Reject unsupported times, refusals, quotes and mixed operations. Never take permission from a previous answer.
+  Keep the original workspace, owner, request, task and approval cards on the server.
+  Check them again after the model wait. Check admin access, the selected model and the conversation before acting.
+  A watch through task completion includes existing and new requests. A one-time decision covers only the original cards.
+  Give an exact name or ID priority. A short name must match distinctive whole words in the administrator's message.
+  Ignore case and separators. Never guess by spelling or task activity. Check for competing names again before execution.
+- When the workspace is unclear, save the validated action and its original choices in the private desk.
+  Let the model ask for the missing detail. A name reply can only select an original choice.
+  Preserve the request across questions and read-only lookups. Keep the original ten-minute deadline.
+  A side question must never turn a later “yes” into an unintended grant.
+  Cancel on withdrawal. Check a new instruction independently. A task change invalidates the original watch request.
+  Save the reason for a failed check with the reply. Exclude raw tool arguments from diagnostics.
+  Keep local commands separate. A model failure cannot switch modes.
+- In the development VM, first test the model context, direct actions and plain replies.
+  Then test follow-up questions, cancellation, replacement instructions, changed tasks and expired choices with a scripted model.
+  Check mixed operations, later calls from reviews, untrusted project data and assignments. Test native and text tools.
+  Check the browser and run the Rust tests and web build. Test the selected model when its endpoint is available.
   For the optional live test, set `KK_TEST_CHAT_URL` to an OpenAI-compatible base URL and `KK_TEST_CHAT_MODEL` to its model name.
   Use an endpoint that accepts test requests without credentials. Use only an endpoint you trust with the test messages.
-  Run `cargo test --locked -p kk-server --test kurucho live_model_distinguishes -- --ignored`.
+  Run `cargo test --locked -p kk-server --test kurucho live_model_ -- --ignored`.
   The test creates disposable workspaces. Only the selected chat model receives the sample messages. A local test worker supplies the approval requests.
 - Schedule an assignment through the existing job queue. Recheck the target request before delivery. Keep execution and verification in the target.
   Never let the review tools run commands, edit files or instruct the agent.

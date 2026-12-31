@@ -639,22 +639,27 @@ In **Auto** with a chat model, describe the approval work in your own words.
 For example, say “Watch Processing and approve any outstanding requests until the work finishes.”
 This covers waiting requests and new requests during the current task. A request for outstanding approvals alone applies once.
 
-KuruCho makes one approval decision with your selected model. The model sees only your current message during that decision.
-KodoKuru checks the instruction, scope, permissions and workspace. A watch for this task cannot continue into the next task.
+In **Auto**, the model sees recent chat, workspace names, task status, pending approval counts and active watches.
+It can answer you, ask a question, request an action or consult records.
+KodoKuru checks your instruction, the workspace, permissions and the requested limits before it acts.
+A watch for this task cannot continue into the next task.
 
 Use a full workspace name, its ID or a distinctive word from the name.
 For example, “Watch Atlas and approve requests until it finishes” can select **Atlas Firmware**.
 If **Atlas Board** also matches, KuruCho asks which workspace you mean.
-Reply with the full name or say “I mean the firmware one” within ten minutes.
-KuruCho checks the original task again. A name reply cannot change the approval scope.
+You can ask “Which ones are there again?” before you answer.
+Reply “I mean the firmware one” or give the full workspace name.
+KuruCho keeps a pending approval question for up to ten minutes. A side question does not restart the timer.
+KodoKuru checks the original task again. A name reply cannot change the approval scope.
 
-If the end is unclear, KuruCho can ask whether to watch this task. Say “yes” to start or “no” to cancel.
-The question expires after ten minutes. A rejected action leaves approvals unchanged. The reply explains why.
-The reason stays in your private chat until you clear it or the turn leaves the chat history.
+Say “cancel” to drop a pending request. Give a new instruction to replace it.
+If KuruCho asks whether to watch this task, reply “yes” directly to that question.
+After a different question, give the full instruction to start a watch.
+Check the reply for the workspace name and the end of the watch.
+If KodoKuru rejects an action, it explains why in your private chat.
 
-Other Auto questions can take one extra model call when a workspace is available.
-KuruCho handles those questions separately. Project files, notes and prior answers cannot issue an approval.
-Check the reply for the workspace name and the end of the watch. **Plan first** leaves approvals unchanged.
+KuruCho can consult notes, earlier reports and permitted project evidence in a read-only step.
+That step cannot approve requests or send tasks. **Plan first** leaves approvals unchanged.
 **Local commands** uses the command forms below without a model.
 
 - “Approve that for me” resolves one pending request. If several workspaces need attention, name one in your next message.
