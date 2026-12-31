@@ -1,6 +1,7 @@
 import { Help } from "./Field";
 import { effortLabel, effortLevels } from "./ModelPicker";
-import { Component, createRef, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Component, createRef, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { ChatDraft } from "../drafts";
 import { api } from "../api";
 import type { History, Stream } from "../hooks";
 import type {
@@ -2385,6 +2386,7 @@ export function watchReply(row: Element, path: string, read: () => void) {
 
 export function Chat({
   ws,
+  draft,
   suspended,
   unreadReply,
   onReplyRead,
@@ -2395,6 +2397,7 @@ export function Chat({
   phases,
 }: {
   ws: WorkspaceDetail;
+  draft: ChatDraft;
   suspended?: boolean;
   unreadReply?: number | null;
   onReplyRead: (id: string, seq: number) => void;
@@ -2405,14 +2408,12 @@ export function Chat({
   phases?: Record<string, string>;
 }) {
   const main = ws.agents.find((a) => a.agent.kind === "main");
-  const [text, setText] = useState("");
+  const { text, attachments, sending, error: err, memoryOnly } =
+    useSyncExternalStore(draft.subscribe, draft.snapshot);
   const composer = useRef<HTMLTextAreaElement>(null);
-  const [attachments, setAttachments] = useState<UploadProgress[]>([]);
   const [drag, setDrag] = useState(false);
   const dragDepth = useRef(0);
   const pick = useRef<HTMLInputElement>(null);
-  const [sending, setSending] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const { press, onPointerDown } = useApprovalPress(scroller, stick);
@@ -2475,65 +2476,59 @@ export function Chat({
   if (!main) return null;
   const wsId = ws.manifest.id;
   const monitoring = ws.manifest.standing?.plan.duty === "monitoring";
-  const uploading = attachments.some((a) => a.state === "uploading");
-  const ready = attachments.filter((a) => a.state === "done");
-  // Dropped or pasted files go to the workspace's attachments (the agent can
-  // read them, not change them); a name already taken gets " (2)" etc.
+  const uploading = attachments.some(a => a.state === "uploading");
+  const failed = attachments.some(a => a.state === "error" || a.state === "exists");
+  // Reserve each name in this draft before the upload starts. Two picks of
+  // the same file must keep both chips, even if the first upload is pending.
   const attach = async (items: UploadItem[]) => {
     if (monitoring) {
-      setErr(
-        "This agent reads machine reports. Use a project workspace for files.",
-      );
+      draft.update({ error: "This agent reads machine reports. Use a project workspace for files." });
       return;
     }
-    setErr(null);
-    const set = (p: UploadProgress) =>
-      setAttachments((a) => [...a.filter((x) => x.path !== p.path), p]);
+    draft.update({ error: null });
     for (const it of items) {
-      let path = it.path;
-      for (let n = 2; ; n++) {
-        const r = await uploadOne(wsId, "inputs", { ...it, path }, false, set);
-        if (r.state !== "exists" || n > 50) break;
-        setAttachments((a) => a.filter((x) => x.path !== path));
-        const dot = it.path.lastIndexOf(".");
-        const slash = it.path.lastIndexOf("/");
-        path =
-          dot > slash + 1
-            ? `${it.path.slice(0, dot)} (${n})${it.path.slice(dot)}`
-            : `${it.path} (${n})`;
+      const dot = it.path.lastIndexOf(".");
+      const split = dot > it.path.lastIndexOf("/") + 1 ? dot : it.path.length;
+      for (let n = 1; ; n++) {
+        if (!draft.active) return;
+        const path = n === 1 ? it.path : `${it.path.slice(0, split)} (${n})${it.path.slice(split)}`;
+        if (draft.snapshot().attachments.some(a => a.path === path)) continue;
+        const r = await uploadOne(wsId, "inputs", { ...it, path }, false, draft.progress);
+        if (r.state !== "exists" || n >= 50) break;
+        draft.remove(r);
       }
     }
   };
   const unattach = (a: UploadProgress) => {
-    setAttachments((x) => x.filter((y) => y.path !== a.path));
+    draft.remove(a);
     if (a.state === "done")
       api
         .post(`/workspaces/${wsId}/files/op`, {
           root: "inputs",
           op: "delete",
           path: a.path,
+          expect: { size: a.total, mtime: a.mtime },
         })
-        .catch(() => {});
+        .catch(() => draft.update({ error: "I removed the attachment from the draft. Check Files → Attachments for the file." }));
   };
   const send = async () => {
-    if (suspended || (!text.trim() && !ready.length) || uploading) return;
-    setSending(true);
-    setErr(null);
-    const files = ready
+    if (suspended || (!text.trim() && !attachments.length) || uploading || failed || draft.snapshot().sending) return;
+    draft.update({ sending: true, error: null });
+    const files = attachments
       .map((a) => `- /inputs/${a.path} (${fmtSize(a.total)})`)
       .join("\n");
-    const body = ready.length
+    const body = attachments.length
       ? `${text.trim()}${text.trim() ? "\n\n" : ""}Attached (read-only, in /inputs):\n${files}`
       : text;
     try {
-      await api.post(`/workspaces/${wsId}/messages`, { text: body });
-      setText("");
-      setAttachments([]);
+      await api.post(`/workspaces/${wsId}/messages`, {
+        text: body,
+        attachments: attachments.map(a => ({ path: a.path, size: a.total, mtime: a.mtime })),
+      });
+      draft.sent(text, attachments);
       stick.current = true;
     } catch (e: any) {
-      setErr(e.message);
-    } finally {
-      setSending(false);
+      draft.update({ error: e.message, sending: false });
     }
   };
   const stop = () => api.post(`/workspaces/${ws.manifest.id}/stop`);
@@ -2637,6 +2632,10 @@ export function Chat({
           </div>
         )}
         {err && <div className="error">{err}</div>}
+        {memoryOnly && (text || attachments.length > 0) && (
+          <div className="small muted">Reloading this tab will clear your draft.</div>
+        )}
+        {failed && <div className="error">Remove each failed upload before sending. Attach the file again if needed.</div>}
         {attachments.length > 0 && (
           <div className="attachments">
             {attachments.map((a) => (
@@ -2656,13 +2655,19 @@ export function Chat({
                 </span>
                 <button
                   className="icon-btn small"
-                  title="Remove"
+                  title={a.state === "done" ? "Remove and delete this upload" : "Remove"}
+                  aria-label={`Remove ${a.path}`}
+                  disabled={a.state === "uploading" || sending}
                   onClick={() => unattach(a)}
                 >
                   <Close size={12} />
                 </button>
               </span>
             ))}
+            <Help label="draft attachments">
+              This tab keeps the draft when you switch chats. Uploads continue in the original workspace.
+              You can remove a file after the upload ends. Removing it also deletes the unchanged upload from Files → Attachments.
+            </Help>
           </div>
         )}
         <input
@@ -2676,10 +2681,10 @@ export function Chat({
             attach(fs.map((f) => ({ path: f.name, file: f })));
           }}
         />
-        <ChatComposer input={composer} value={text} setValue={setText}
+        <ChatComposer input={composer} value={text} setValue={draft.setText}
           placeholder={suspended ? "Review Agent settings to resume" :
             monitoring ? "Ask about these machines…" : `Message ${main.agent.name}…`}
-          disabled={suspended} sendDisabled={(!text.trim() && !ready.length) || sending || uploading}
+          disabled={suspended} sendDisabled={(!text.trim() && !attachments.length) || sending || uploading || failed}
           send={send} title={uploading ? "Waiting for uploads to finish" : undefined}
           onPaste={(e) => {
             const fs = Array.from(e.clipboardData.files);

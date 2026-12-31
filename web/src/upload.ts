@@ -16,6 +16,7 @@ export interface UploadProgress {
   loaded: number;
   total: number;
   state: "uploading" | "done" | "error" | "exists";
+  mtime?: number;
   error?: string;
 }
 
@@ -39,14 +40,17 @@ export function uploadOne(
       onProgress({ ...base, loaded: e.loaded, state: "uploading" });
     xhr.onload = () => {
       let msg = "";
+      let mtime: number | undefined;
       try {
-        msg = JSON.parse(xhr.responseText)?.error ?? "";
+        const result = JSON.parse(xhr.responseText);
+        msg = result?.error ?? "";
+        mtime = result?.mtime;
       } catch {
         msg = xhr.responseText;
       }
       const p: UploadProgress =
         xhr.status >= 200 && xhr.status < 300
-          ? { ...base, loaded: base.total, state: "done" }
+          ? { ...base, loaded: base.total, state: "done", mtime }
           : xhr.status === 409 && !overwrite && msg.includes("file")
             ? { ...base, loaded: 0, state: "exists", error: msg }
             : {

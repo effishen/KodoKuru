@@ -184,6 +184,16 @@ On a phone, **Enter** starts a new line. Both chats ask the keyboard to show **E
 Your keyboard can use a different label or icon.
 On either device, select **Send** or press **Ctrl+Enter** to send. Use **Shift+Enter** for a new line.
 
+### Resume an unsent message
+
+Switch chats or open Settings. When you return, each workspace and KuruCho restores its own draft.
+The draft stays in this browser tab. You can reload the tab if the browser allows session storage.
+Logging out clears the drafts in this tab. Keep the tab open until you send the message.
+
+Workspace uploads continue when you switch chats. Wait for the upload to finish before you reload.
+If an upload stops, remove the failed item and attach the file again.
+Files stay in **Files → Attachments** after you send the message. Removing a completed upload from a draft deletes the unchanged file.
+
 ## Commands
 
 | Command | |

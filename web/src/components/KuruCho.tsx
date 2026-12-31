@@ -4,7 +4,9 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
+import type { ChatDraft } from "../drafts";
 import { confirmDialog } from "./Dialog";
 import { NotificationButton, needsAttention, useReadCompletions, type Badge, type Notice } from "./Notifications";
 import { api } from "../api";
@@ -267,8 +269,7 @@ export function KuruCho({
   onAlertsHandled,
   voice,
   onVoiceHandled,
-  question,
-  setQuestion,
+  draft,
   visit,
   openNav,
   settings,
@@ -283,8 +284,7 @@ export function KuruCho({
   onAlertsHandled: () => void;
   voice: boolean;
   onVoiceHandled: () => void;
-  question: string;
-  setQuestion: React.Dispatch<React.SetStateAction<string>>;
+  draft: ChatDraft;
   visit: Visit;
   openNav: () => void;
   settings: (speech: boolean) => void;
@@ -293,6 +293,8 @@ export function KuruCho({
   setPanelOpen: (show: boolean) => void;
   panel: (body: React.ReactNode) => React.ReactNode;
 }) {
+  const { text: question, memoryOnly } = useSyncExternalStore(draft.subscribe, draft.snapshot);
+  const setQuestion = draft.setText;
   const main = useRef<HTMLElement>(null);
   const side = useRef<HTMLDivElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -447,13 +449,13 @@ export function KuruCho({
         });
         if (data.settings.speak || (spoken && !data.settings.mute_voice)) speak(r.answer);
       } catch (e) {
-        if (!main.current) return;
-        const snapshot = await refresh().catch(() => undefined);
+        if (!draft.active) return;
+        const snapshot = await (main.current ? refresh() : api.get<Desk>(root)).catch(() => undefined);
         const received = snapshot?.pending?.question === text.trim() ||
           (snapshot?.generation !== data.generation &&
             snapshot?.chat.at(-1)?.question === text.trim());
         if (received) return;
-        if (!briefing && main.current) setQuestion((draft) => draft || text);
+        if (!briefing) setQuestion(old => old || text);
         throw e;
       }
     });
@@ -695,6 +697,7 @@ export function KuruCho({
               <JumpToLatest scroller={log} follow={follow} />
             )}
             <div className="composer-wrap">
+              {memoryOnly && question && <div className="small muted">Reloading this tab will clear your draft.</div>}
               <ChatComposer input={input} value={question} setValue={setQuestion}
                 label="Message KuruCho" placeholder={recording || "Message KuruCho…"}
                 readOnly={!!recording} send={() => ask(question)} sendLabel="Send to KuruCho"

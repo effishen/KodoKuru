@@ -381,6 +381,41 @@ fn uuid_like() -> String {
 }
 
 #[derive(Deserialize)]
+struct FileVersion {
+    size: u64,
+    mtime: i64,
+}
+
+impl FileVersion {
+    fn matches(&self, m: &std::fs::Metadata) -> bool {
+        m.is_file() && self.size == m.len() && self.mtime == mtime_ms(m)
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct DraftAttachment {
+    path: String,
+    #[serde(flatten)]
+    version: FileVersion,
+}
+
+impl DraftAttachment {
+    pub(crate) fn check(&self, w: &kk_agent::Workspace) -> Result<(), ApiError> {
+        let path = resolve(&w.inputs_dir(), &self.path)?;
+        if !std::fs::symlink_metadata(path).is_ok_and(|m| self.version.matches(&m)) {
+            return Err(err(
+                StatusCode::CONFLICT,
+                format!(
+                    "The attachment “{}” changed or is missing. Remove it from the draft and attach it again.",
+                    self.path
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
 pub struct OpReq {
     #[serde(default)]
     root: Option<String>,
@@ -390,6 +425,8 @@ pub struct OpReq {
     /// New path for `rename`.
     #[serde(default)]
     to: Option<String>,
+    /// A draft can remove only its own unchanged upload.
+    expect: Option<FileVersion>,
 }
 
 pub async fn file_op(
@@ -436,6 +473,9 @@ pub async fn file_op(
         "delete" => {
             let m = std::fs::symlink_metadata(&p)
                 .map_err(|_| err(StatusCode::NOT_FOUND, "not found"))?;
+            if r.expect.is_some_and(|v| !v.matches(&m)) {
+                return Err(err(StatusCode::CONFLICT, "the attachment changed"));
+            }
             if m.is_dir() {
                 std::fs::remove_dir_all(&p).map_err(anyhow::Error::from)?;
             } else {

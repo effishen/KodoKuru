@@ -2216,6 +2216,8 @@ pub async fn get_events(
 #[derive(Deserialize)]
 pub struct MessageReq {
     text: String,
+    #[serde(default)]
+    attachments: Vec<crate::files::DraftAttachment>,
 }
 
 pub async fn post_message(
@@ -2227,6 +2229,9 @@ pub async fn post_message(
     let w = ws(&st, &a, &id).await?;
     if r.text.trim().is_empty() {
         return Err(err(StatusCode::BAD_REQUEST, "empty message"));
+    }
+    for attachment in &r.attachments {
+        attachment.check(&w)?;
     }
     let ev = w.send_user_message(&r.text)?;
     let locked = st.rt.is_locked().await;

@@ -153,6 +153,63 @@ async fn downloads_follow_their_reply_across_history_pages() {
     assert_eq!(page["attachments"], json!([]));
 }
 
+#[tokio::test]
+async fn a_draft_checks_the_original_upload_before_sending_or_removing_it() {
+    let (_dir, api, rt) = start().await;
+    let (_, _, root) = api
+        .post(
+            None,
+            "/setup",
+            json!({"code":"123456", "password":"root-password"}),
+        )
+        .await;
+    let root = root.unwrap();
+    let (_, v, _) = api
+        .post(
+            Some(&root),
+            "/workspaces",
+            json!({"name":"Drafts", "template":"general"}),
+        )
+        .await;
+    let id = v["id"].as_str().unwrap();
+    let w = rt.workspace(id).await.unwrap();
+    let path = "data/notes.txt";
+    let (status, upload) = put_file(&api, &root, id, "inputs", path, b"abc", "").await;
+    assert_eq!(status, StatusCode::OK);
+    let version = json!({"size":upload["size"], "mtime":upload["mtime"]});
+    let messages = format!("/workspaces/{id}/messages");
+    let ops = format!("/workspaces/{id}/files/op");
+    let before = w.store().last_seq().unwrap();
+    let message = |expected: &Value| {
+        json!({"text":"Check /inputs/data/notes.txt", "attachments":[
+            {"path":path, "size":expected["size"], "mtime":expected["mtime"]}
+        ]})
+    };
+    let remove =
+        |expected: &Value| json!({"op":"delete", "root":"inputs", "path":path, "expect":expected});
+    for stale in [
+        json!({"size":3,"mtime":upload["mtime"].as_i64().unwrap() - 1}),
+        json!({"size":4,"mtime":upload["mtime"]}),
+    ] {
+        for (url, body) in [(&messages, message(&stale)), (&ops, remove(&stale))] {
+            let (code, result, _) = api.post(Some(&root), url, body).await;
+            assert_eq!(code, StatusCode::CONFLICT, "{result}");
+        }
+    }
+    let (code, _, _) = api.post(Some(&root), &ops, remove(&version)).await;
+    assert_eq!(code, StatusCode::OK);
+    let (code, _, _) = api.post(Some(&root), &messages, message(&version)).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert_eq!(w.store().last_seq().unwrap(), before);
+
+    let (_, new) = put_file(&api, &root, id, "inputs", path, b"replacement", "").await;
+    let (code, _, _) = api.post(Some(&root), &ops, remove(&version)).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    let (code, result, _) = api.post(Some(&root), &messages, message(&new)).await;
+    assert_eq!(code, StatusCode::OK, "{result}");
+    assert!(w.store().last_seq().unwrap() > before);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn upload_edit_rename_delete_download() {
     let (_d, api, _rt) = start().await;

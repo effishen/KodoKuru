@@ -222,6 +222,22 @@ A narrow window on a PC must still support Enter to send. Plain Enter on a phone
 Use Ctrl+Enter to send and Shift+Enter to insert a line. Keep the button available.
 Test text composition, held keys, blocked sends and both input modes on the same builds.
 
+### Unsent chat drafts
+
+Keep the text and attachments when the user leaves a chat. Use the same rule for KuruCho text.
+The signed-in app owns one draft per workspace ID and one for KuruCho.
+Each composer subscribes to its draft. An upload or send updates the original draft even if the user switches chats.
+Keep the upload in the existing workspace Attachments folder. Check its path, size and modification time before sending or removing it.
+A failed send keeps the draft. A successful send clears only the submitted content. Voice input leaves typed text alone.
+
+Use temporary `sessionStorage` in this tab for the text and file metadata. Separate each server instance and account.
+The tab can restore a draft after a reload. Mark interrupted uploads for reattachment. Keep drafts in memory if browser storage fails.
+Clear the tab’s drafts on logout. Remove the draft when the user deletes its workspace.
+Account layout settings would send unsent text to the server. Saving file contents in the browser would duplicate large uploads.
+
+Use the development VM. Test the draft state with Node 22 and the attachment checks with the server tests.
+Build the web app and server. Test desktop and phone navigation, reloads, account changes, duplicate names and late responses.
+
 ### Sidebar activity
 
 Label the sidebar **Engines**. Notify the browser when requests start and finish, including early exits.

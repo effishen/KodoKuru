@@ -14,7 +14,8 @@ import {
 } from "./components/Agents";
 import { Inspector, Ledger } from "./components/Panels";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, live } from "./api";
+import { api, ApiError, live } from "./api";
+import { ChatDrafts } from "./drafts";
 import { confirmDialog, noticeDialog } from "./components/Dialog";
 import { ReferencesEditor, selection, previewRefs, type RefSelection } from "./components/References";
 import { useGlobalLive, useWorkspace } from "./hooks";
@@ -650,7 +651,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const chief = app.user?.role === "admin" && ui.kurucho === true;
   const wsId = chief ? null : ui.workspace ?? null;
   const [talk, setTalk] = useState(false);
-  const [chiefText, setChiefText] = useState("");
+  const [drafts] = useState(() => new ChatDrafts(app.instance, app.user!.id));
   const [wsSettings, setWsSettings] = useState<{
     id: string; rename?: boolean; tab: WsTab;
   } | null>(null);
@@ -733,8 +734,13 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const listVersion = useRef(0);
   const loadWs = useCallback(async () => {
     const version = ++listVersion.current;
-    const r = await api.get<{ workspaces: WorkspaceSummary[] }>("/workspaces");
-    if (version === listVersion.current) setWorkspaces(r.workspaces);
+    try {
+      const r = await api.get<{ workspaces: WorkspaceSummary[] }>("/workspaces");
+      if (version === listVersion.current) setWorkspaces(r.workspaces);
+    } catch (e) {
+      // Another tab can log out during a refresh. The API already requested sign-in.
+      if (!(e instanceof ApiError && e.status === 401)) throw e;
+    }
   }, []);
   const onReplyRead = useCallback((id: string, seq: number) => {
     setWorkspaces((items) => items.map((w) =>
@@ -975,6 +981,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
       await api.del(
         `/workspaces/${id}?${new URLSearchParams({ confirm: w.name })}`,
       );
+      drafts.delete(id);
       if (wsId === id) setWsId(null);
       await loadWs();
     } catch (e: any) {
@@ -1061,6 +1068,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
 
   const logout = async () => {
     await api.post("/logout");
+    drafts.clear();
     location.reload();
   };
   // Agents can't think without their chat engine; other kinds show in the footer chips.
@@ -1287,8 +1295,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
           onAlertsHandled={() => setShowChiefAlerts(false)}
           voice={talk}
           onVoiceHandled={() => setTalk(false)}
-          question={chiefText}
-          setQuestion={setChiefText}
+          draft={drafts.get()}
           visit={(id) => {
             const target = workspaces.find(w => w.id === id);
             if (target) openAgent(target);
@@ -1453,6 +1460,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
             <Chat
               key={"chat-" + detail.manifest.id}
               ws={detail}
+              draft={drafts.get(detail.manifest.id)}
               suspended={
                 !!summary?.standing && !feed.data?.ready.includes(summary.id)
               }
