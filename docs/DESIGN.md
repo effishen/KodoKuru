@@ -196,7 +196,8 @@ If both states apply, keep the red action indicator and the green unread label.
 Apply the selected notification types before assigning a color to a bell.
 Test the result in light and dark themes with a pending approval and an unread reply.
 
-Use the shared chat composer for both chats. Detect phones from browser signals, including a touch screen on a small device.
+Use the shared chat composer for both chats. Always request the Enter key on the virtual keyboard.
+Check the key label separately from the shortcut. Test a phone that requests the desktop site and reports a large screen.
 A narrow window on a PC must still support Enter to send. Plain Enter on a phone inserts a line.
 Use Ctrl+Enter to send and Shift+Enter to insert a line. Keep the button available.
 Test text composition, held keys, blocked sends and both input modes on the same builds.

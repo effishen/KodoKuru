@@ -180,7 +180,8 @@ All engine options (timeouts, context and output limits, reasoning settings, voi
 
 Make a workspace from a template and start to talk to its agent.
 In workspace chat and KuruCho, press **Enter** on a PC to send a message.
-On a phone, **Enter** starts a new line. KodoKuru uses device information from the browser to recognize phones.
+On a phone, **Enter** starts a new line. Both chats ask the keyboard to show **Enter**.
+Your keyboard can use a different label or icon.
 On either device, select **Send** or press **Ctrl+Enter** to send. Use **Shift+Enter** for a new line.
 
 ## Commands

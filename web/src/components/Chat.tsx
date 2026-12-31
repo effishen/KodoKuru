@@ -1859,8 +1859,11 @@ function onPhone() {
   if (/iPhone|iPod|Windows Phone|Android.*Mobile/i.test(userAgent)) return true;
   if (/iPad/i.test(userAgent)) return false;
   const hints = (navigator as Navigator & { userAgentData?: { mobile: boolean } }).userAgentData;
-  return hints?.mobile === true || (maxTouchPoints > 0 && matchMedia("(pointer: coarse)").matches &&
-    Math.min(screen.width, screen.height) <= 600);
+  if (hints?.mobile) return true;
+  // A phone in desktop mode can report a large screen and zero touch points.
+  const smallTouchScreen = maxTouchPoints > 0 && Math.min(screen.width, screen.height) <= 600;
+  return matchMedia("(pointer: coarse)").matches &&
+    (smallTouchScreen || matchMedia("(any-hover: none)").matches);
 }
 
 export function ChatComposer({
@@ -1914,7 +1917,8 @@ export function ChatComposer({
       <textarea
         ref={input}
         aria-label={label}
-        enterKeyHint={phone ? "enter" : "send"}
+        inputMode="text"
+        enterKeyHint="enter"
         onKeyDown={handleKey}
         rows={1}
         value={value}
