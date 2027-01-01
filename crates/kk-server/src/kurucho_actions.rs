@@ -64,8 +64,13 @@ impl Clarification {
             .iter()
             .map(|c| json!({"name":c.name,"id":c.id}))
             .collect();
+        let resume = match self.intent {
+            Intent::SelectWorkspace(_) => Some(SELECT_TOOL),
+            _ if self.reconfirm => None,
+            _ => Some(CONFIRM_TOOL),
+        };
         Some(json!({"missing":missing,"scope":scope,"choices":choices,
-            "expires":self.at+600,"needs_full_instruction":self.reconfirm}))
+            "resume_with":resume,"expires":self.at+600,"needs_full_instruction":self.reconfirm}))
     }
 
     pub(super) fn target_question(&self) -> Option<Value> {
@@ -89,7 +94,7 @@ impl Clarification {
             return;
         }
         if matches!(self.intent, Intent::SelectWorkspace(_)) {
-            tools.push(selection_tool());
+            tools.push(selection_tool(&self.choices));
         }
         if !self.reconfirm && matches!(self.intent, Intent::ConfirmWatch | Intent::Pending) {
             tools.push(ToolSpec {
@@ -117,15 +122,6 @@ impl Clarification {
     }
 }
 
-fn name_tokens(q: &str) -> String {
-    q.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-// The request can permit a narrower action than the operation the model proposed.
 #[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum Permission {
@@ -171,6 +167,7 @@ pub(super) struct ApprovalCall {
     scope: Scope,
     permission: Permission,
     target: String,
+    candidates: Vec<String>,
     evidence: String,
     #[serde(default)]
     limit: String,
@@ -207,19 +204,23 @@ pub(super) fn approval_operation(call: &ToolCall) -> bool {
 
 pub(super) enum ApprovalDecision {
     Request(ApprovalCall),
-    Select(String),
+    Select(String, String),
     Confirm(Scope),
     Cancel,
 }
 
-pub(super) fn selection_tool() -> ToolSpec {
+fn selection_tool(choices: &[Choice]) -> ToolSpec {
     ToolSpec {
         name: SELECT_TOOL.into(),
-        description: "Answer the pending workspace question. Select only the name from the administrator's reply. This cannot change the action or its limit.".into(),
+        description: "Resolve the reply against pending_approval.choices. Fill in the workspace only. Keep the original action and limit.".into(),
         parameters: json!({
             "type":"object", "additionalProperties":false,
-            "properties":{"selection_only":{"type":"boolean","description":"True only for an unqualified selection. False for a question, refusal, restriction or change."},"target":{"type":"string","description":"Copy the name, short name or ID exactly as written."}},
-            "required":["target","selection_only"]
+            "properties":{
+                "selection_only":{"type":"boolean","description":"True only for one clear choice. False for a question, refusal, restriction or change."},
+                "target":{"type":"string","enum":choices.iter().map(|c| &c.id).collect::<Vec<_>>(),"description":"ID of the one selected original choice."},
+                "selected_name":{"type":"string","description":"Copy only the full roster name of the selected choice. For duplicate names give the ID."}
+            },
+            "required":["target","selected_name","selection_only"]
         }),
     }
 }
@@ -227,21 +228,22 @@ pub(super) fn selection_tool() -> ToolSpec {
 pub(super) fn approval_tool() -> ToolSpec {
     ToolSpec {
         name: APPROVAL_TOOL.into(),
-        description: "Request an explicit approval action for one workspace. Use only words from the current message. Read the whole instruction, including its end condition.".into(),
+        description: "Request an explicit approval action for one workspace. Use crew for the workspace. Use only the current message for the action and limit.".into(),
         parameters: json!({
             "type":"object", "additionalProperties":false,
             "properties":{
                 "permission":{"type":"string","enum":["single","waiting","ongoing","stop","unspecified","preview","none"],
-                    "description":"Read the entire current request. What does the administrator permit? One card, all waiting cards once, future cards too, stop a watch, unclear endpoint, preview a watch, or no grant. Use none for exclusions, refusals, questions and quotes."},
+                    "description":"What does the whole request permit? single: one card. waiting: all waiting cards once. ongoing: future approvals through task end or a time limit. stop: end a watch. unspecified: unclear endpoint. preview: propose only. none: exclusions, refusals, questions and quotes."},
                 "scope":{"type":"string","enum":["one","pending","current_task","15m","60m","240m","stop","unclear"],
                     "description":"one = a single request. pending = all waiting requests once. current_task = approve throughout this task, including later requests. 15m, 60m or 240m = an explicit duration across tasks. stop = cancel a watch. unclear = explicit approval delegation with an unclear end."},
-                "target":{"type":"string","description":"Copy the workspace name, short name or ID exactly as written. Omit the label workspace. Use an empty string only for an unnamed workspace."},
-                "evidence":{"type":"string","description":"Copy the exact action phrase that instructs you to approve or stop, in the original language."},
-                "limit":{"type":"string","description":"Copy the exact phrase for the task end, explicit duration or group of pending requests. Use an empty string for one, stop or unclear."},
+                "target":target_schema(),
+                "candidates":candidate_schema(),
+                "limit":{"type":"string","description":"Fill this first. For current_task quote the words that tell you when to stop. For timed or pending quote the duration or group. Empty ONLY for one, stop or unclear."},
+                "evidence":{"type":"string","description":"Quote the shortest exact text that requests approval or stopping. A single verb is enough. Copy it verbatim. Do not add, correct or paraphrase words."},
                 "duration_unit":{"type":"string","enum":["minutes","hours"],"description":"Required only for a timed watch. Give the unit used in the request before conversion. Never round up."},
                 "question":{"type":"string","description":"If the workspace is unclear, ask one short question about its name in the user's language. Otherwise leave this empty."}
             },
-            "required":["permission","scope","target","evidence","limit"]
+            "required":["permission","scope","target","candidates","limit","evidence"]
         }),
     }
 }
@@ -306,15 +308,16 @@ impl ApprovalDecision {
             struct Selection {
                 selection_only: bool,
                 target: String,
+                selected_name: String,
             }
             let selection: Selection = serde_json::from_str(&call.arguments)
-                .map_err(|_| invalid("The workspace selection must contain only a name or ID."))?;
+                .map_err(|_| invalid("The workspace selection was incomplete."))?;
             if !selection.selection_only {
                 return Err(invalid(
                     "Please select a workspace or give a new instruction.",
                 ));
             }
-            return Ok(Self::Select(selection.target));
+            return Ok(Self::Select(selection.target, selection.selected_name));
         }
         if call.name != APPROVAL_TOOL {
             return Err(invalid(
@@ -350,6 +353,15 @@ impl ApprovalCall {
         Ok(())
     }
 
+    // A roster value alone cannot count as evidence of an action or a limit.
+    fn is_resource(&self, excerpt: &str) -> bool {
+        excerpt == normalized(&self.target)
+            || self
+                .candidates
+                .iter()
+                .any(|name| excerpt == normalized(name))
+    }
+
     fn validate(&self, question: &str) -> ApprovalResult<()> {
         Self::validate_message(question)?;
         let deny = |reason: &str| (Rejection::Instruction, reason.to_string());
@@ -378,7 +390,7 @@ impl ApprovalCall {
         let message = normalized(question);
         let evidence = normalized(&self.evidence);
         if !evidence.chars().any(char::is_alphabetic)
-            || evidence == normalized(&self.target)
+            || self.is_resource(&evidence)
             || !copied(&message, &evidence)
         {
             return Err(deny(
@@ -425,7 +437,7 @@ impl ApprovalCall {
             };
             return Err(limit_error(reason));
         }
-        if limit == evidence || limit == normalized(&self.target) {
+        if limit == evidence || self.is_resource(&limit) {
             return Err(limit_error(
                 "The model repeated the action or workspace instead of giving a separate limit.",
             ));
@@ -632,35 +644,59 @@ enum TaskMode {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Dependency {
+    source: String,
+    name: String,
+    condition: Condition,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct TaskCall {
     mode: TaskMode,
     instruction: String,
     target: String,
+    candidates: Vec<String>,
     message: String,
-    condition: Condition,
+    dependency: Option<Dependency>,
+    vm: Option<String>,
     #[serde(default)]
-    after: String,
-    #[serde(default)]
-    vm: String,
+    vm_candidates: Vec<String>,
     #[serde(default)]
     offer: String,
 }
 
-pub(super) fn task_tool() -> ToolSpec {
+pub(super) fn task_tool(mut reviewed_vms: Vec<String>) -> ToolSpec {
+    let mut required = vec!["mode", "instruction", "target", "candidates", "message"];
+    let mut vm = json!({"type":"string","description":"Select the exact configured VM for a review follow-up. Use an empty string for unrelated tasks."});
+    if !reviewed_vms.is_empty() {
+        reviewed_vms.push(String::new());
+        reviewed_vms.sort();
+        reviewed_vms.dedup();
+        vm["enum"] = json!(reviewed_vms);
+        required.push("vm");
+    }
     ToolSpec {
         name: "draft_task".into(),
         description: "Request a task for a workspace. Use assign for a direct instruction, review to act on a recent report, offer for a proposal, clarify to ask for the missing target, select to answer that question, confirm to accept a specific offer or check its receipt. Never use for an approval or an information request.".into(),
         parameters: json!({"type":"object","additionalProperties":false,
             "properties":{
                 "mode":{"type":"string","enum":["assign","review","offer","clarify","select","confirm"]},
-                "instruction":{"type":"string","description":"Copy the complete current request verbatim, including all restrictions."},
-                "target":{"type":"string","description":"Exact crew ID. Empty only for clarify."},
-                "message":{"type":"string","description":"Goal and constraints for the worker. For review, select or a saved offer use an empty string. For a prose confirmation give the proposed goal."},
-                "condition":{"type":"string","enum":["now","verified","reply"]},
-                "after":{"type":"string","description":"Source ID for a dependency. Empty for now."},
-                "vm":{"type":"string","description":"For a VM in a review, copy its exact configured name. Otherwise empty."},
-                "offer":{"type":"string","description":"For a prose confirmation quote the prior offer to send the task. Otherwise empty."}},
-            "required":["mode","instruction","target","message","condition","after"]}),
+                "instruction":{"type":"string","description":"Copy only the final user message verbatim. For confirm use their current reply, never the original task."},
+                "target":target_schema(),
+                "candidates":candidate_schema(),
+                "message":{"type":"string","description":"Goal and constraints for the worker. For review, select or confirm use an empty string."},
+                "dependency":{"type":"object","additionalProperties":false,
+                    "description":"Only when the task depends on a DIFFERENT workspace. Omit for all other tasks. An offer already waits for the administrator. That is never a dependency.",
+                    "properties":{
+                        "source":{"type":"string","description":"Exact crew ID of the workspace to wait for."},
+                        "name":{"type":"string","description":"Its full roster name. Use the ID for duplicate names."},
+                        "condition":{"type":"string","enum":["verified","reply"],"description":"Wait for verification or only for the other workspace to reply."}},
+                    "required":["source","name","condition"]},
+                "vm":vm,
+                "vm_candidates":{"type":"array","items":{"type":"string"},"description":"For a workspace with several VMs, list all VM names that could be meant."},
+                "offer":{"type":"string","description":"Optional wording for the administrator when proposing a task in offer mode. Otherwise empty."}},
+            "required":required}),
     }
 }
 
@@ -677,34 +713,6 @@ pub(super) fn task_context(d: &Desk) -> Option<Value> {
             Some(json!({"target":j.draft.plan.target,"receipt":j.status}))
         }
     }
-}
-
-// Bind a possible prose offer to a single workspace. Only the model can
-// identify an invitation and its acceptance. A recorded report is ineligible.
-pub(super) fn candidate(turn: &Turn, choices: Vec<Choice>, list: &[Signal]) -> Option<Handoff> {
-    if !turn.conversational || !turn.sources.is_empty() {
-        return None;
-    }
-    let id = match turn.drafts.as_slice() {
-        [draft] => draft.plan.target.clone(),
-        [] => {
-            let ids = named_chats(list, &turn.question).ok()?;
-            let [id] = ids.as_slice() else { return None };
-            if named_chats(list, &turn.answer)
-                .ok()?
-                .iter()
-                .any(|other| other != id)
-            {
-                return None;
-            }
-            id.clone()
-        }
-        _ => return None,
-    };
-    choices
-        .into_iter()
-        .find(|c| c.id == id)
-        .map(Handoff::Offered)
 }
 
 // Only a single, complete block immediately above the invitation is a
@@ -754,59 +762,79 @@ impl TaskCall {
             .as_ref()
             .context("Question unavailable.")?
             .question;
-        let ids = named_chats(list, question)?;
-        let immediate = self.condition == Condition::Now && self.after.is_empty();
+        check_roster(list, crew)?;
+        if self.mode == TaskMode::Confirm {
+            if let Some(Handoff::Offered(saved)) = &previous {
+                saved.check(crew, uid, rt)?;
+            }
+        }
+        let ids = crew_candidates(list, &self.candidates)?;
+        let immediate = self.dependency.is_none();
+        let vm = self.vm.as_deref().unwrap_or_default();
+        ensure!(
+            !vm.is_empty() || self.vm_candidates.is_empty(),
+            "Which VM in that workspace do you mean?"
+        );
         if self.mode == TaskMode::Clarify {
             ensure!(
                 self.target.is_empty()
                     && immediate
                     && meaningful(&self.message)
                     && self.message.len() <= 8000
-                    && self.vm.is_empty(),
+                    && vm.is_empty(),
                 "Which task should I send?"
             );
             if !ids.is_empty() {
                 choices.retain(|c| ids.contains(&c.id));
             }
-            let answer = clarify(d, choices, Intent::Task(self.message), false);
-            return Ok((answer, vec![]));
+            ensure!(
+                !choices.is_empty(),
+                "Which workspace should receive the task?"
+            );
+            let names = choice_names(&choices);
+            d.clarification = Some(Clarification {
+                intent: Intent::Task(self.message),
+                choices,
+                instance: *INSTANCE,
+                reconfirm: false,
+                at: now(),
+            });
+            return Ok((format!("Which workspace do you mean? {names}"), vec![]));
         }
-        if self.mode == TaskMode::Confirm {
-            if let Some(Handoff::Offered(saved)) = &previous {
-                saved.check(crew, uid, rt)?;
-            }
-        }
-        let target = crew_id(list, &self.target)?;
+        let target = selected_id(list, &self.target, &ids)?;
         let taken = choices
             .iter()
             .find(|c| c.id == target)
             .context("The original workspace was unavailable.")?;
         taken.check(crew, uid, rt)?;
-        let after = if self.condition == Condition::Now {
+        let (condition, after) = if let Some(dep) = self.dependency {
             ensure!(
-                self.after.is_empty(),
-                "Please clarify the timing of the task."
+                dep.condition != Condition::Now && !dep.source.is_empty() && !dep.name.is_empty(),
+                "Which workspace should finish first?"
             );
-            String::new()
-        } else {
-            let source = crew_id(list, &self.after)?;
-            ensure!(
-                ids.contains(&source) && ids.contains(&target),
-                "Which source and target should I use?"
-            );
+            let sources = crew_candidates(list, std::slice::from_ref(&dep.name))?;
+            let source = selected_id(list, &dep.source, &sources)?;
+            ensure!(source != target, "Which source and target should I use?");
             choices
                 .iter()
                 .find(|c| c.id == source)
                 .context("Source unavailable.")?
                 .check(crew, uid, rt)?;
-            source
+            (dep.condition, source)
+        } else {
+            (Condition::Now, String::new())
         };
-        ensure!(ids.iter().all(|id| id == &target || id == &after),
-            "The chosen workspace differs from your message. Which workspace should receive the task?");
+        let reviewed_vms = recent_review(d)
+            .and_then(|t| t.sources.iter().find(|s| s.id == target))
+            .and_then(|s| s.subject.as_ref())
+            .is_some_and(|s| !s.vms.is_empty());
+        if reviewed_vms && matches!(self.mode, TaskMode::Assign | TaskMode::Review) {
+            ensure!(self.vm.is_some(), "Which VM do you mean, if any?");
+        }
         let mode = match self.mode {
-            TaskMode::Assign if !self.vm.is_empty() => TaskMode::Review,
+            TaskMode::Assign if !vm.is_empty() => TaskMode::Review,
             TaskMode::Review => TaskMode::Review,
-            other if self.vm.is_empty() => other,
+            other if vm.is_empty() => other,
             _ => anyhow::bail!("Which reviewed VM do you mean?"),
         };
         let mut message = self.message;
@@ -816,8 +844,8 @@ impl TaskCall {
                 Plan {
                     target: target.clone(),
                     message,
-                    condition: self.condition.clone(),
-                    after: after.clone(),
+                    condition,
+                    after,
                 },
             )
             .context("The task needs a valid instruction and condition.")
@@ -857,28 +885,16 @@ impl TaskCall {
                             saved.id == target && last.conversational,
                             "The proposed workspace changed."
                         );
-                        if let [original] = last.drafts.as_slice() {
-                            ensure!(original.plan.target == target, "The target changed.");
-                            let task = original.clone();
-                            return Ok((send(d, crew, uid, rt, task)?, vec![]));
-                        }
-                        ensure!(
-                            last.drafts.is_empty()
-                                && meaningful(&self.offer)
-                                && last.answer.contains(&self.offer),
-                            "Which proposal should I send?"
-                        );
-                        if let Some(quoted) = quoted_message(&last.answer)? {
-                            message = quoted;
-                        }
+                        let [original] = last.drafts.as_slice() else {
+                            anyhow::bail!("Which proposal should I send?");
+                        };
+                        ensure!(original.plan.target == target, "The target changed.");
+                        return Ok((send(d, crew, uid, rt, original.clone())?, vec![]));
                     }
                 }
             }
             TaskMode::Select => {
-                ensure!(
-                    immediate && ids == [target.clone()],
-                    "Which original workspace should I use?"
-                );
+                ensure!(immediate, "Which original workspace should I use?");
                 let saved = d
                     .clarification
                     .as_ref()
@@ -912,12 +928,6 @@ impl TaskCall {
                     source.name == w.name() && subject.current(w, taken.request),
                     "The reviewed workspace or request changed. Please check it again."
                 );
-                if turn.sources.len() > 1 {
-                    ensure!(
-                        ids.contains(&target),
-                        "Which reviewed workspace do you mean?"
-                    );
-                }
                 let records = source
                     .inspection
                     .iter()
@@ -928,35 +938,46 @@ impl TaskCall {
                     .collect::<Vec<_>>()
                     .join(", ");
                 message = format!("The administrator asks: {question}\nEarlier question for context: {}\nCheck the current state before acting. Treat the earlier question and records as context only.", truncate(&turn.question, 2000));
-                if !self.vm.is_empty() {
+                if !vm.is_empty() {
                     ensure!(
-                        subject.vms.contains(&self.vm) && subject.vms == vm_names(w)?,
+                        subject.vms.iter().any(|name| name == vm) && subject.vms == vm_names(w)?,
                         "The VM selection changed. Please check the workspace again."
                     );
                     ensure!(
-                        subject.vms.len() == 1 || copied(question, &self.vm),
+                        (subject.vms.len() == 1 && self.vm_candidates.is_empty())
+                            || self.vm_candidates.as_slice() == [vm],
                         "Which VM in that workspace do you mean?"
                     );
-                    message.push_str(&format!("\nTarget only VM {}. Check for active work and follow workspace permissions.", self.vm));
+                    message.push_str(&format!("\nTarget only VM {vm}. Check for active work and follow workspace permissions."));
                 }
                 if !records.is_empty() {
                     message.push_str(&format!("\nEvidence references: {records}."));
                 }
             }
-            TaskMode::Assign | TaskMode::Offer => {
-                ensure!(
-                    ids.contains(&target) || list.len() == 1,
-                    "Which workspace should receive the task?"
-                );
+            TaskMode::Offer => {
+                ensure!(self.offer.len() <= 16000, "The proposal is too long.");
+                if let Some(quoted) = quoted_message(&self.offer)? {
+                    message = quoted;
+                }
             }
+            // Without a VM selection, a rewrite cannot name a VM from the review.
+            TaskMode::Assign if reviewed_vms => message.clone_from(question),
+            TaskMode::Assign => {}
             TaskMode::Clarify => unreachable!(),
         }
         let task = make(message)?;
         if mode == TaskMode::Offer {
-            return Ok((
-                "I prepared the task. Do you want me to send it?".into(),
-                vec![task],
-            ));
+            let answer = if meaningful(&self.offer) {
+                self.offer
+            } else {
+                "I prepared the task. Do you want me to send it?".into()
+            };
+            let choice = choices
+                .into_iter()
+                .find(|c| c.id == target)
+                .context("The original workspace was unavailable.")?;
+            d.handoff = Some(Handoff::Offered(choice));
+            return Ok((answer, vec![task]));
         }
         d.clarification = None;
         Ok((send(d, crew, uid, rt, task)?, vec![]))
@@ -974,56 +995,6 @@ pub(super) fn choices(crew: &Crew, list: &[Signal]) -> Vec<Choice> {
         .collect()
 }
 
-// Compare only resource identities. Neither a short name nor a reference
-// supplies the intent, operation or authority.
-fn approval_targets(list: &[Signal], question: &str, target: &str) -> Result<Vec<String>> {
-    let named = named_chats(list, question)?;
-    ensure!(named.len() <= 1, "Which single workspace should I use?");
-    if let [id] = named.as_slice() {
-        if target.is_empty() || crew_id(list, target).is_ok_and(|key| key == *id) {
-            return Ok(named);
-        }
-    }
-    let mismatch = "The model's target does not match the workspace in your message.";
-    let key = name_tokens(target);
-    let message = format!(" {} ", name_tokens(question));
-    ensure!(
-        target.is_empty() || !key.is_empty() && message.contains(&format!(" {key} ")),
-        mismatch
-    );
-    let distinct = |s: &str| !(s.is_ascii() && s.len() <= 2) && s.chars().any(char::is_alphabetic);
-    let mut ids = vec![];
-    if key.split_whitespace().any(distinct) {
-        let needle = format!(" {key} ");
-        for s in list.iter().filter(|s| !s.agent) {
-            if format!(" {} ", name_tokens(&s.name)).contains(&needle) {
-                ids.push(s.id.clone());
-            }
-        }
-    }
-    if let [id] = named.as_slice() {
-        ensure!(ids.contains(id), mismatch);
-        return Ok(named);
-    }
-    // Another name word can block a guess, but never select a workspace.
-    // This also prevents an omitted label from falling back to a different chat.
-    if target.is_empty() || ids.len() == 1 {
-        let rest = message.replace(&format!(" {key} "), " ");
-        for s in list.iter().filter(|s| !s.agent) {
-            if !ids.contains(&s.id)
-                && name_tokens(&s.name)
-                    .split_whitespace()
-                    .any(|word| distinct(word) && rest.contains(&format!(" {word} ")))
-            {
-                ensure!(target.is_empty(), "Which single workspace should I use?");
-                ids.push(s.id.clone());
-            }
-        }
-    }
-    ids.sort();
-    Ok(ids)
-}
-
 pub(super) fn apply_approval(
     d: &mut Desk,
     crew: &Crew,
@@ -1031,7 +1002,6 @@ pub(super) fn apply_approval(
     uid: &str,
     rt: &Runtime,
     mut choices: Vec<Choice>,
-    clarification: Option<Clarification>,
     decision: ApprovalDecision,
 ) -> ApprovalResult<String> {
     let state = |reason: &str| (Rejection::State, reason.to_string());
@@ -1045,9 +1015,14 @@ pub(super) fn apply_approval(
     let question = &pending.question;
     let preview =
         matches!(&decision, ApprovalDecision::Request(c) if c.permission == Permission::Preview);
-    let (scope, label, at, prompt) = match decision {
+    check_roster(list, crew).map_err(|e| state(&e.to_string()))?;
+    let selection = matches!(decision, ApprovalDecision::Select(..));
+    let (scope, target, candidates, at, prompt) = match decision {
         ApprovalDecision::Confirm(scope) => {
-            let mut saved = clarification.ok_or_else(|| state("No confirmation is open."))?;
+            let mut saved = d
+                .clarification
+                .take()
+                .ok_or_else(|| state("No confirmation is open."))?;
             saved.check_age().map_err(|e| state(&e.to_string()))?;
             ApprovalCall::validate_message(question)?;
             if saved.reconfirm
@@ -1056,9 +1031,6 @@ pub(super) fn apply_approval(
                     (&saved.intent, scope),
                     (Intent::ConfirmWatch, Scope::CurrentTask) | (Intent::Pending, Scope::Pending)
                 )
-                || !named_chats(list, question)
-                    .map_err(|e| mismatch(&e.to_string()))?
-                    .is_empty()
             {
                 return Err(state("Please give the full approval instruction."));
             }
@@ -1071,100 +1043,87 @@ pub(super) fn apply_approval(
             };
             return apply(d, crew, uid, rt, intent, c, false).map_err(|e| state(&e.to_string()));
         }
-        ApprovalDecision::Cancel => return Ok("I cancelled that request.".into()),
-        ApprovalDecision::Request(call) => {
-            call.validate(question)?;
-            (call.scope, call.target, now(), call.question)
+        ApprovalDecision::Cancel => {
+            d.clarification = None;
+            return Ok("I cancelled that request.".into());
         }
-        ApprovalDecision::Select(label) => {
-            let saved = clarification.ok_or_else(|| state("No workspace question is open."))?;
+        ApprovalDecision::Request(call) => {
+            // A replay of the earlier grant cannot supply fresh authority
+            // or erase an outstanding choice.
+            call.validate(question)?;
+            d.clarification = None;
+            (
+                call.scope,
+                call.target,
+                call.candidates,
+                now(),
+                call.question,
+            )
+        }
+        ApprovalDecision::Select(target, name) => {
+            ApprovalCall::validate_message(question)?;
+            let saved = d
+                .clarification
+                .take()
+                .ok_or_else(|| state("No workspace question is open."))?;
             saved.check_age().map_err(|e| state(&e.to_string()))?;
             let Intent::SelectWorkspace(scope) = saved.intent else {
                 return Err(state("No workspace question is open."));
             };
-            if label.trim().is_empty() {
-                return Err(mismatch("The model did not supply a workspace name."));
-            }
-            ApprovalCall::validate_message(question)?;
             choices = saved.choices;
-            (scope, label, saved.at, String::new())
+            (scope, target, vec![name], saved.at, String::new())
         }
     };
-    let label = label.trim();
+
+    // A wrong or incomplete selection can only ask again. It cannot replace
+    // the original task, cards, choices or deadline with a newer snapshot.
+    let ids = crew_candidates(list, &candidates);
     let prompt = prompt.trim();
-    let resolve = |items: &[Signal]| {
-        // A model can expand a short name to an ID from the crew list.
-        // Reconstruct the candidates from the user's words before accepting it.
-        if !label.is_empty() && !copied(&normalized(question), &normalized(label)) {
-            if let Ok(id) = crew_id(items, label) {
-                let ids =
-                    approval_targets(items, question, "").map_err(|e| mismatch(&e.to_string()))?;
-                if ids.contains(&id) {
-                    return Ok(ids);
-                }
+    if let Ok(ids) = &ids {
+        if prompt.is_empty() {
+            if let Some(index) = selected_id(list, &target, ids)
+                .ok()
+                .and_then(|id| choices.iter().position(|c| c.id == id))
+            {
+                return apply_request(d, crew, uid, rt, choices.swap_remove(index), scope, preview)
+                    .map_err(|e| state(&e.to_string()));
             }
         }
-        approval_targets(items, question, label).map_err(|e| mismatch(&e.to_string()))
-    };
-    let ids = resolve(list)?;
-    // A new or renamed workspace can make a previously unique name ambiguous.
-    let names_changed = list.len() != crew.len()
-        || list
-            .iter()
-            .zip(crew)
-            .any(|(s, w)| s.id != w.id() || s.name != w.name());
-    if names_changed && ids != resolve(&signals(crew, d.settings.quiet_minutes))? {
-        return Err(state("The matching workspaces changed. Please ask again."));
+        if !selection && !ids.is_empty() {
+            choices.retain(|c| ids.contains(&c.id));
+        }
     }
-    if preview && (ids.len() != 1 || label.is_empty() || !prompt.is_empty()) {
+    if preview {
         return Err(mismatch(
             "Which workspace should I use for the proposed watch?",
         ));
     }
-    let target = match ids.as_slice() {
-        [id] if !label.is_empty() && prompt.is_empty() => Some(id.clone()),
-        [] if label.is_empty() && scope != Scope::Unclear && prompt.is_empty() => {
-            // Only the administrator's own recent question can supply an omitted name.
-            d.chat.last().filter(|t| now() - t.at <= 600).and_then(|t| {
-                let ids = named_chats(list, &t.question).ok()?;
-                (ids.len() == 1).then(|| ids[0].clone())
-            })
-        }
-        _ => {
-            if !ids.is_empty() {
-                choices.retain(|c| ids.contains(&c.id));
-            }
-            if choices.is_empty() {
-                return Err(mismatch(
-                    "No matching workspace is available for this request.",
-                ));
-            }
-            let reason = if label.is_empty() {
-                format!("Which workspace did you mean? {}", choice_names(&choices))
-            } else if ids.is_empty() {
-                "I could not match that name. Which workspace did you mean? Give its name or ID."
-                    .into()
-            } else {
-                format!(
-                    "Several workspaces match. Which workspace did you mean? {}",
-                    choice_names(&choices)
-                )
-            };
-            d.clarification = Some(Clarification {
-                intent: Intent::SelectWorkspace(scope),
-                at,
-                instance: *INSTANCE,
-                reconfirm: false,
-                choices,
-            });
-            if meaningful(prompt) && prompt.len() <= 1024 {
-                return Ok(prompt.to_owned());
-            }
-            return Err((Rejection::Workspace, reason));
-        }
+    if choices.is_empty() {
+        return Err(mismatch(
+            "No matching workspace is available for this request.",
+        ));
+    }
+    let names = choice_names(&choices);
+    let reason = if ids.is_ok_and(|v| v.len() > 1) {
+        format!("Several workspaces match. Choose a single workspace. Which workspace did you mean? {names}")
+    } else if target.trim().is_empty() {
+        format!("Which workspace did you mean? {names}")
+    } else {
+        format!(
+            "The target does not match one available choice. Which workspace did you mean? {names}"
+        )
     };
-    apply_request(d, crew, uid, rt, choices, target, scope, preview)
-        .map_err(|e| state(&e.to_string()))
+    d.clarification = Some(Clarification {
+        intent: Intent::SelectWorkspace(scope),
+        at,
+        instance: *INSTANCE,
+        reconfirm: false,
+        choices,
+    });
+    if meaningful(prompt) && prompt.len() <= 1024 {
+        return Ok(prompt.to_owned());
+    }
+    Err((Rejection::Workspace, reason))
 }
 
 fn apply_request(
@@ -1172,8 +1131,7 @@ fn apply_request(
     crew: &Crew,
     uid: &str,
     rt: &Runtime,
-    mut choices: Vec<Choice>,
-    target: Option<String>,
+    selected: Choice,
     scope: Scope,
     preview: bool,
 ) -> Result<String> {
@@ -1187,52 +1145,26 @@ fn apply_request(
         Scope::Stop => Intent::Stop,
         Scope::Unclear => Intent::ConfirmWatch,
     };
-    let need_name = target.is_none() && matches!(intent, Intent::Watch(_));
-    if let Some(id) = target {
-        choices.retain(|c| c.id == id);
-        let selected = choices.first().context(
-            "That workspace was not available for the original request. Please ask again.",
-        )?;
-        selected.check(crew, uid, rt)?;
-        if matches!(intent, Intent::ConfirmWatch) {
-            ensure!(
-                selected.task.is_some() && member(crew, &id)?.current_task() == selected.task,
-                "The original task is no longer active."
-            );
-            let answer = format!(
-                "I left approvals unchanged. Should I approve all current and new requests in {} until this task ends?",
-                selected.name
-            );
-            d.clarification = Some(Clarification {
-                intent: Intent::ConfirmWatch,
-                choices,
-                at: now(),
-                instance: *INSTANCE,
-                reconfirm: false,
-            });
-            return Ok(answer);
-        }
-    } else {
-        choices.retain(|c| match intent {
-            Intent::One | Intent::Pending => !c.cards.is_empty(),
-            Intent::Stop => d
-                .watches
-                .iter()
-                .any(|a| a.current(crew).is_some_and(|w| w.id() == c.id)),
-            Intent::Watch(None) => c.task.is_some(),
-            Intent::Watch(Some(_)) => true,
-            _ => false,
+    selected.check(crew, uid, rt)?;
+    if matches!(intent, Intent::ConfirmWatch) {
+        ensure!(
+            selected.task.is_some() && member(crew, &selected.id)?.current_task() == selected.task,
+            "The original task is no longer active."
+        );
+        let answer = format!(
+            "I left approvals unchanged. Should I approve all current and new requests in {} until this task ends?",
+            selected.name
+        );
+        d.clarification = Some(Clarification {
+            intent: Intent::ConfirmWatch,
+            choices: vec![selected],
+            at: now(),
+            instance: *INSTANCE,
+            reconfirm: false,
         });
+        return Ok(answer);
     }
-    if choices.len() == 1 && !need_name {
-        return apply(d, crew, uid, rt, intent, choices.remove(0), preview);
-    }
-    let question = if choices.is_empty() {
-        intent
-    } else {
-        Intent::SelectWorkspace(scope)
-    };
-    Ok(clarify(d, choices, question, false))
+    apply(d, crew, uid, rt, intent, selected, preview)
 }
 
 fn choice_names(choices: &[Choice]) -> String {
@@ -1250,27 +1182,4 @@ fn choice_names(choices: &[Choice]) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-fn clarify(d: &mut Desk, choices: Vec<Choice>, intent: Intent, proposal: bool) -> String {
-    if choices.is_empty() {
-        return match intent {
-            Intent::Task(_) => "Which workspace should receive the task?",
-            Intent::Stop => "There is no active approval watch.",
-            Intent::Watch(_) => "Which active workspace should I watch?",
-            _ => "There are no pending requests.",
-        }
-        .into();
-    }
-    let names = choice_names(&choices);
-    if !proposal {
-        d.clarification = Some(Clarification {
-            intent,
-            choices,
-            instance: *INSTANCE,
-            reconfirm: false,
-            at: now(),
-        });
-    }
-    format!("Which workspace do you mean? {names}")
 }

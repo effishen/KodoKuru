@@ -626,9 +626,9 @@ The examples below show possible requests. You can use different words.
 - “Tell Shop to review the checkout page” sends a task to Shop.
 - “When Backend is complete, ask Shop to test checkout” waits for verification of the current Backend request.
 - “Do this for me” can send a proposed task or ask the agent to address findings from a project review.
-- When KuruCho offers to send one task, reply “go” within 10 minutes. You can also say “Tell Shop to start”.
-  KuruCho keeps the proposed message and checks the workspace before delivery. A repeated confirmation shows the delivery status.
-  This confirms only that task. Workspace approvals stay separate.
+- When KuruCho prepares a task, check the proposed message and workspace. Reply “go” within 10 minutes to send it.
+  KuruCho checks the workspace again and sends the saved message. A repeated confirmation shows the delivery status.
+  A chat reply without a proposed task cannot authorize a delivery. Workspace approvals stay separate.
 
 The target agent does the work. Each workspace keeps its own permissions and verification.
 **Sent** means the task reached the agent. **Verified** means the latest request passed its check and has no open checklist items.
@@ -678,13 +678,17 @@ The model identifies your instruction and its limits. It can make mistakes.
 KodoKuru checks the quoted text, workspace, permissions, pending requests and limits before it acts.
 A watch for this task cannot continue into the next task.
 
-Use a full workspace name, its ID or a distinctive word from the name.
-For example, “Watch Atlas and approve requests until it finishes” can select **Atlas Firmware**.
-If **Atlas Board** also matches, KuruCho asks which workspace you mean.
+You can use a short name, a full name or a workspace ID.
+For example, “Watch Atlas and approve requests until it finishes” can refer to **AtlasR6-Firmware**.
+The model uses the conversation and the crew list to identify the workspace.
+KodoKuru compares the model's selection with the roster. The same checks apply to tasks, confirmations and reviews.
+If **AtlasR7-Board** is also a possible choice, KuruCho should ask which one you mean.
+An idle workspace can still be a choice.
 You can ask “Which ones are there again?” before you answer.
 Reply “I mean the firmware one” or give the full workspace name.
 KuruCho keeps a pending approval question for up to ten minutes. A side question does not restart the timer.
-KodoKuru checks the original task again. A name reply cannot change the approval scope.
+KodoKuru checks the original task again. A selection can only fill the missing workspace.
+If the selection conflicts with the original choices, KuruCho asks again. The original limit and deadline stay in effect.
 
 Say “cancel” to drop a pending request. Give a new instruction to replace it.
 If KuruCho asks whether to watch this task, reply “yes” directly to that question.

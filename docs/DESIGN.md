@@ -19,9 +19,17 @@ A list of verbs missed clear requests. Removing an entire report from the conver
 The server must check exact resources and permissions without assigning a meaning to the user's words.
 
 - Send every chat request to the selected model. Include recent conversation, crew, task status, watches and open choices.
+  Supply the roster and status as context. Send the administrator's message separately as the last user message.
+  Only the administrator's message can authorize a new action. The JSON supplies context.
   Use the same queue for native and text tools. Accept a normal answer or a question.
   Without a model, offer the crew briefing and explicit controls. Never run a text command or switch modes on failure.
   Plan first permits only answers and reads.
+- Resolve a workspace reference once in the model call. Give the model the roster and recent subjects.
+  A short name can omit a revision, a suffix or the start of a name. Context can identify a workspace without a name.
+  For approvals, tasks, confirmations and reviews, compare the selected entries with all candidates the model reports.
+  Accept only exact roster IDs or unique full names in these fields. Never search the conversation for a workspace name.
+  Ask about conflicting or ambiguous choices. Keep the scope, original choices and expiry through a failed selection.
+  Recheck the roster after a wait. A change must not transfer an action to another resource.
 - Use `read_context` for notes, earlier reports and project evidence. The model selects targets and depth.
   Check project sharing, the model destination, workspace identity and access before reading.
   Limit page reads to the selected workspaces. Exclude private reasoning, rewound records, links and protected files.
@@ -29,14 +37,19 @@ The server must check exact resources and permissions without assigning a meanin
 - Store the reviewed workspace and its configured VM names with the sources. Give Auto structured references for a follow-up.
   Keep report prose, project records, notes and script content out of calls that can act.
   A name identifies a resource. It does not prove that the VM is running.
+  Give the model a list of VM names from the permitted review. Require a separate VM selection for an action on that VM.
+  An assignment to the same workspace with an empty selection uses only the administrator's own instruction.
   Route a request about that VM to its workspace. The worker checks the current state, permissions and safety before acting.
   Ask for a choice when a reference is ambiguous. Reject stale or mismatched references.
 - The model identifies a direct assignment, a draft, a missing target or a follow-up to a review.
   Bind each operation to the current message. Preserve the user's request and evidence references for a review follow-up.
-  The model selects timing and any dependency. The server checks IDs, owners, request numbers and delivery receipts.
+  An offer waits for the administrator. A dependency waits for another workspace.
+  Use one optional dependency with the source ID, full name and required result. Reject incomplete dependencies.
+  The server checks IDs, owners, request numbers and delivery receipts.
   Keep execution and verification in the target. Report delivery separately from completion.
   A confirmation applies to one recent proposal. Send a saved draft unchanged. Preserve a single quoted message.
-  For a prose offer, the model identifies the offer and prepares the task. Repeated confirmations return the receipt.
+  For a prose offer, the model prepares the task and identifies its target when it makes the offer.
+  A text answer alone cannot create a task. Repeated confirmations return the receipt.
 - The model interprets approval authority and limits once. Require structured scope and evidence from the current request.
   Check that the action agrees with the declared permission. Check quotes, supported durations and exact resource identities.
   For timed watches, check digits against the original unit that the model identifies.
@@ -53,7 +66,9 @@ The server must check exact resources and permissions without assigning a meanin
 ### Build and verification
 
 Use the development VM with Rust, Node and Chromium. First test model requests and resource binding with an isolated server.
-Then test the same operation with different languages, refusals, changed tasks, changed cards, private projects and malicious evidence.
+Test a short name before a joined revision in all four paths. Compare IDs and names with the same message.
+Test several candidates, conflicting selections, refusals, changed tasks, changed cards, private projects and malicious evidence.
+Repeat with an indirect reference and a different language.
 Check repeated confirmations, missing models, Plan first, speech and typed input. Run the web build and the Rust tests.
 Run `cargo test --locked -p kk-server --test kurucho` for the conversation tests.
 For the optional live tests, set `KK_TEST_CHAT_URL` and `KK_TEST_CHAT_MODEL` to an authorized test endpoint and model.
