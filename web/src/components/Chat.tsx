@@ -2073,9 +2073,9 @@ export function ChatMenus({
     menu?.which === "engine"
       ? [
           ...(crew ? [{
-            label: "Local commands",
-            hint: chat.length ? "Check status and prepare tasks without a model" : "Add a model in Settings → Engines to start a conversation.",
-            checked: empty === "Local commands" && !engine,
+            label: "Briefing only",
+            hint: "Get crew status without a chat model. Select a model to send messages.",
+            checked: empty === "Briefing only" && !engine,
             onClick: () => save({ default_engine: "", thinking: null }),
           }] : []),
           ...chat.map((e) => ({

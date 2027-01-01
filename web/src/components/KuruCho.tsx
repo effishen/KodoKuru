@@ -434,7 +434,7 @@ export function KuruCho({
     speech.speak(line);
   };
   const ask = (text: string, briefing = false, spoken = false) => {
-    if (!data || !text.trim() || pending || busyRef.current) return;
+    if (!data || !text.trim() || pending || busyRef.current || (!model && !briefing)) return;
     follow.current = true;
     serial.current++;
     setSubmitted({ question: text, at: Math.floor(Date.now() / 1000) });
@@ -462,6 +462,10 @@ export function KuruCho({
   };
   const begin = () => {
     if (!data || pending || busyRef.current) return;
+    if (!model) {
+      setError("Select a chat model before you use voice input.");
+      return;
+    }
     const speechInput = data.settings.stt || (recognition ? "@browser" : "");
     if (!speechInput || (speechInput === "@browser" && !recognition)) {
       setError("This browser has no speech input. Select a speech engine in Settings → KuruCho or type a message.");
@@ -652,15 +656,16 @@ export function KuruCho({
                     <Mark size={40} />
                     <h2>Talk to KuruCho</h2>
                     <p className="muted">
-                      Type or speak. Ask me to review a project, assign work or handle approvals.
+                      {model ? "Type or speak. Ask me to review a project, assign work or handle approvals."
+                        : "Select a chat model below to type or speak. You can get a briefing without a model."}
                     </p>
-                    <div className="kc-examples">
+                    {model && <div className="kc-examples">
                       <span>“Check everything {data.signals[0]?.name || "Processing"} did.”</span>
                       <span>“Approve that for me.”</span>
-                    </div>
-                    <button className="btn" onClick={() => ask("Give me a crew briefing", true)}>
+                    </div>}
+                    {model && <button className="btn" onClick={() => ask("Give me a crew briefing", true)}>
                       Get a briefing
-                    </button>
+                    </button>}
                   </div>
                 )}
                 {data.chat.map((t, i) => (
@@ -701,11 +706,11 @@ export function KuruCho({
               <ChatComposer input={input} value={question} setValue={setQuestion}
                 label="Message KuruCho" placeholder={recording || "Message KuruCho…"}
                 readOnly={!!recording} send={() => ask(question)} sendLabel="Send to KuruCho"
-                sendDisabled={!question.trim() || sending}>
+                sendDisabled={!model || !question.trim() || sending}>
                 <button
                   className={"icon-btn" + (recording ? " on" : "")}
                   disabled={
-                    sending || (!!recording && recording !== "Listening…")
+                    !model || sending || (!!recording && recording !== "Listening…")
                   }
                   title={recording ? "Finish recording" : data.settings.stt && data.settings.stt !== "@browser"
                     ? "Talk to KuruCho" : "Talk to KuruCho · Your browser can send audio to its speech provider"}
@@ -729,7 +734,7 @@ export function KuruCho({
                 <>
                   <div className="composer-bar">
                     <ChatMenus chat={models} engine={model} crew disabled={sending}
-                      empty={data.settings.engine ? data.settings.engine + " · unavailable" : "Local commands"}
+                      empty={data.settings.engine ? data.settings.engine + " · unavailable" : "Briefing only"}
                       thinkingLevel={data.settings.thinking} plan={data.settings.plan_first}
                       save={change => {
                         if (change.default_engine !== undefined) {
@@ -747,11 +752,14 @@ export function KuruCho({
                     <span className="kc-mode">
                       {model
                         ? data.settings.private_projects ? "Project sharing off" : "Project reviews on request"
-                        : "Select a model for project reviews"}
+                        : <button className="link" disabled={sending} onClick={() => ask("Give me a crew briefing", true)}>
+                            Get a briefing
+                          </button>}
                     </span>
                     <Help label="chat and voice">
+                      {!model && <>Select a model to send a message or use the microphone. A briefing shows crew status without a model. </>}
                       {model && !data.settings.private_projects &&
-                        <>The selected model receives the project excerpts that you request. You can turn this off in KuruCho settings. </>}
+                        <>The selected model can receive project excerpts and configured VM names during a review. You can turn this off in KuruCho settings. </>}
                       In Auto, I can assign work and approve requests when you ask.
                       A watch can approve paid calls, remote commands and VM deletion.
                       Use the microphone or Alt + Shift + K to send one spoken message.
@@ -1218,7 +1226,7 @@ function Preferences({ data, speech }: { data: Desk; speech?: boolean }) {
           value={p.engine}
           onChange={e => patch(switchModel(e.target.value))}
         >
-          <option value="">Local commands · no model</option>
+          <option value="">Briefing only · no model</option>
           {p.engine &&
             !data.engines.some(
               (e) => e.kind === "chat" && e.id === p.engine,
@@ -1232,7 +1240,7 @@ function Preferences({ data, speech }: { data: Desk; speech?: boolean }) {
         <span className="small muted">
           {p.engine
             ? "This model receives your KuruCho chat, instructions, notes, project links, crew names and status."
-            : "Use simple commands for status and tasks. Select a model for conversation."}
+            : "Get crew status without a model. Select a model for chat, tasks and approvals."}
         </span>
       </div>
       {p.engine && (
@@ -1245,7 +1253,7 @@ function Preferences({ data, speech }: { data: Desk; speech?: boolean }) {
             Share project evidence when I ask for a review
           </label>
           <Help label="project evidence">
-            The selected model can receive project messages, activity and current file excerpts.
+            The selected model can receive project messages, activity, VM names and current file excerpts.
             This can include other users’ projects. Reviews cannot change files or run commands.
           </Help>
         </div>

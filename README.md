@@ -613,9 +613,14 @@ Select **New case** or **Edit**. The editor uses TOML. A saved edit to a built-i
 
 ## KuruCho
 
-Open **KuruCho** above Workspaces as an administrator. Type a message or use the microphone.
-Both methods use the same conversation. In **Auto**, KuruCho acts on a clear instruction.
-If it needs a workspace name, answer in chat. **Plan first** keeps new requests in discussion.
+Open **KuruCho** above Workspaces as an administrator. Select a chat model below the message box.
+Type or speak in your own language. The model interprets both in one conversation.
+In **Auto**, the model can ask a question, check a project or request an action.
+In **Plan first**, it can discuss and investigate. It cannot send tasks or approve requests.
+With **Briefing only**, select **Get a briefing** to see the crew status without a model.
+Select a model to send your draft or use the microphone.
+
+The examples below show possible requests. You can use different words.
 
 - “Who needs me?” checks the crew. **Get a briefing** works without a model.
 - “Tell Shop to review the checkout page” sends a task to Shop.
@@ -634,7 +639,6 @@ A new request or a change of owner blocks an old handoff.
 
 ### Review a project
 
-Select a chat model under the message box. **Local commands** supports status, simple assignments and approvals.
 Add models in **Settings → Engines**. If the model is busy, KuruCho waits for a slot.
 You can leave the chat and return. The question stays visible until the reply arrives.
 
@@ -649,8 +653,16 @@ A history search selects excerpts. A folder listing shows names. Neither proves 
 Large reviews use pages. Ask KuruCho to continue or name a path or record number.
 The server allows 16 rounds of reads per answer. It keeps the most recent pages in the model context.
 
-The selected model receives your questions, recent conversation, preferences, notes, crew names and status.
-Project questions can send excerpts to this model, including hosted services and material from other users’ workspaces.
+You can refer to a recent review in your next message. For example, a report for Shop lists one VM.
+Ask “Please stop that VM.” KuruCho can send your request to Shop to check current use and stop the VM under its permissions.
+A delivery receipt confirms only that Shop received your task. Check the workspace for the result.
+If several VMs could match, give the VM name. If the task changed, ask for a new review.
+
+The selected model receives your questions, recent conversation, preferences, crew names and status.
+It can read notes and earlier reports in a read-only step.
+A review can send project excerpts and configured VM names to this model, including hosted services.
+These details can come from other users’ workspaces.
+For actions, KuruCho passes the project and VM references to the model. It keeps the report text in the read-only step.
 To stop sharing, clear **Share project evidence when I ask for a review** in **Settings → KuruCho**.
 Save the settings. A model change prevents replay of earlier review answers to a different destination.
 
@@ -662,7 +674,8 @@ This covers waiting requests and new requests during the current task. A request
 
 In **Auto**, the model sees recent chat, workspace names, task status, pending approval counts and active watches.
 It can answer you, ask a question, request an action or consult records.
-KodoKuru checks your instruction, the workspace, permissions and the requested limits before it acts.
+The model identifies your instruction and its limits. It can make mistakes.
+KodoKuru checks the quoted text, workspace, permissions, pending requests and limits before it acts.
 A watch for this task cannot continue into the next task.
 
 Use a full workspace name, its ID or a distinctive word from the name.
@@ -681,12 +694,11 @@ If KodoKuru rejects an action, it explains why in your private chat.
 
 KuruCho can consult notes, earlier reports and permitted project evidence in a read-only step.
 That step cannot approve requests or send tasks. **Plan first** leaves approvals unchanged.
-**Local commands** uses the command forms below without a model.
 
 - “Approve that for me” resolves one pending request. If several workspaces need attention, name one in your next message.
 - “Approve all pending requests in Processing” covers the current requests once.
 - “Approve everything in Processing until completion” starts a watch for the current task, including helpers.
-  A plain “Approve everything in Processing” also follows the current task when one is active.
+  If you omit the end condition, KuruCho can ask you to confirm it.
   The watch ends on completion, cancellation, pause or failure.
 - “Approve everything in Processing for 15 minutes” covers later tasks during that period.
   You can also specify one hour or four hours.

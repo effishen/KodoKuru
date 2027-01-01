@@ -14,65 +14,51 @@ KodoKuru is a local LLM harness. It is a server that you run on a Linux machine.
 ## KuruCho as the administrator's representative
 
 The administrator types or speaks in one conversation. Both paths use the same chat endpoint.
-Show the transcript, action result and review sources in that conversation.
-A microphone click starts one utterance. Keep the existing speech server option and support browser speech and local playback.
-Do not require a task form, approval form or inspection mode.
+The selected model interprets the request, including references to earlier work.
+A list of verbs missed clear requests. Removing an entire report from the conversation also removed its subject.
+The server must check exact resources and permissions without assigning a meaning to the user's words.
 
-- Resolve the workspace from the instruction or a clear recent subject. Ask one question in chat if the target or scope is unclear.
-- Treat a direct instruction as authority for that action. Keep planning, quoted text, project contents and model output separate from authorization.
-  A single approval resolves an existing card. A watch ends with the current task unless the administrator specifies a duration.
-  Save the watch before processing approvals. Retain the stop control, expiry, ownership, current task and history checks.
-- In Auto, start with one conversation. Give the model the current message, recent chat and a summary of the crew.
-  Include each name, task status, approval count and active watch. Include the saved question and its choices when applicable.
-  Let the model answer, ask a question, consult records, prepare a task or request an approval action.
-  A separate classifier lost the context. A fixed response format also rejected useful questions.
-  Return ordinary text as the reply. Text alone cannot authorize an operation.
-  Use the same model queue for the turn. Skip approval tools in Plan first and during task confirmations.
-- Use `read_context` for notes, earlier reports and project evidence. Apply the existing sharing and destination checks.
-  Load only permitted evidence. Give that step read tools only. Never take approval or delivery instructions from a review.
-  Exclude answers based on those records from later calls that can request approvals.
-  This separation prevents a file or tool result from issuing an approval. The extra call applies when the model needs records.
-- Use `manage_approvals` for a direct instruction from the administrator.
-  Check the quoted action and scope against the current message. Require a separate limit for a group or watch.
-  Reject unsupported times, refusals, quotes and mixed operations. Never take permission from a previous answer.
-  Keep the original workspace, owner, request, task and approval cards on the server.
-  Check them again after the model wait. Check admin access, the selected model and the conversation before acting.
-  A watch through task completion includes existing and new requests. A one-time decision covers only the original cards.
-  Give an exact name or ID priority. A short name must match distinctive whole words in the administrator's message.
-  Ignore case and separators. Never guess by spelling or task activity. Check for competing names again before execution.
-- When the workspace is unclear, save the validated action and its original choices in the private desk.
-  Let the model ask for the missing detail. A name reply can only select an original choice.
-  Preserve the request across questions and read-only lookups. Keep the original ten-minute deadline.
-  A side question must never turn a later “yes” into an unintended grant.
-  Cancel on withdrawal. Check a new instruction independently. A task change invalidates the original watch request.
-  Save the reason for a failed check with the reply. Exclude raw tool arguments from diagnostics.
-  Keep local commands separate. A model failure cannot switch modes.
-- In the development VM, first test the model context, direct actions and plain replies.
-  Then test follow-up questions, cancellation, replacement instructions, changed tasks and expired choices with a scripted model.
-  Check mixed operations, later calls from reviews, untrusted project data and assignments. Test native and text tools.
-  Check the browser and run the Rust tests and web build. Test the selected model when its endpoint is available.
-  For the optional live test, set `KK_TEST_CHAT_URL` to an OpenAI-compatible base URL and `KK_TEST_CHAT_MODEL` to its model name.
-  Use an endpoint that accepts test requests without credentials. Use only an endpoint you trust with the test messages.
-  Run `cargo test --locked -p kk-server --test kurucho live_model_ -- --ignored`.
-  The test creates disposable workspaces. Only the selected chat model receives the sample messages. A local test worker supplies the approval requests.
-- Schedule an assignment through the existing job queue. Recheck the target request before delivery. Keep execution and verification in the target.
-  Never let the review tools run commands, edit files or instruct the agent.
-- In Auto, accept a short reply to one recent task proposal. A workspace name in the reply must match the target.
-  Send a saved draft unchanged. If the model offered to send a task in words, remember the workspace and its request.
-  On acceptance, keep a single quoted message intact. For prose, ask the same model for one assignment to that workspace.
-  Check the target and the request before delivery. Use the job record to answer a repeated confirmation.
-  Keep the ten-minute limit. Ask for the missing detail if the proposal is ambiguous, stale or unavailable.
-  A review, a quote or a model call alone cannot authorize work. Task confirmations give no approval or watch permissions.
-  Test the two paths in the development VM with a local test engine. Check replay, changed targets and Plan first.
-- For a requested review, bind the selected model to the chat request. Keep the old API permissions for older clients.
-  Read public history, including tool activity and approvals. Exclude private reasoning and rewound records.
-  List folders and read current text through file descriptors inside the selected workspace. Skip links, protected files and binary contents.
-  Redact known secrets. Treat all excerpts as untrusted evidence. Send pages as necessary and show the paths, ranges and gaps.
-  Keep references with the reply. Recheck admin access, the conversation, the workspace and model before sharing another page.
+- Send every chat request to the selected model. Include recent conversation, crew, task status, watches and open choices.
+  Use the same queue for native and text tools. Accept a normal answer or a question.
+  Without a model, offer the crew briefing and explicit controls. Never run a text command or switch modes on failure.
+  Plan first permits only answers and reads.
+- Use `read_context` for notes, earlier reports and project evidence. The model selects targets and depth.
+  Check project sharing, the model destination, workspace identity and access before reading.
+  Limit page reads to the selected workspaces. Exclude private reasoning, rewound records, links and protected files.
+  Redact known secrets. Show the sources and gaps with the reply. No read operation can dispatch work or grant authority.
+- Store the reviewed workspace and its configured VM names with the sources. Give Auto structured references for a follow-up.
+  Keep report prose, project records, notes and script content out of calls that can act.
+  A name identifies a resource. It does not prove that the VM is running.
+  Route a request about that VM to its workspace. The worker checks the current state, permissions and safety before acting.
+  Ask for a choice when a reference is ambiguous. Reject stale or mismatched references.
+- The model identifies a direct assignment, a draft, a missing target or a follow-up to a review.
+  Bind each operation to the current message. Preserve the user's request and evidence references for a review follow-up.
+  The model selects timing and any dependency. The server checks IDs, owners, request numbers and delivery receipts.
+  Keep execution and verification in the target. Report delivery separately from completion.
+  A confirmation applies to one recent proposal. Send a saved draft unchanged. Preserve a single quoted message.
+  For a prose offer, the model identifies the offer and prepares the task. Repeated confirmations return the receipt.
+- The model interprets approval authority and limits once. Require structured scope and evidence from the current request.
+  Check that the action agrees with the declared permission. Check quotes, supported durations and exact resource identities.
+  For timed watches, check digits against the original unit that the model identifies.
+  A single request covers one original card. A group covers the original pending cards.
+  A task watch cannot cross a task boundary. A timed watch can cover later tasks during its approved duration.
+  Save each watch before it processes cards. Reject mixed actions, stale requests and invalid data.
+  Keep the reason in the private conversation. Exclude raw tool arguments.
+- Give the model explicit operations for selection, confirmation and cancellation. Keep original choices for up to ten minutes.
+  A name can fill a missing target only. A side question invalidates a short confirmation of wider authority.
+  The model must report unconditional consent to confirm the proposed scope. Punctuation cannot identify consent.
+  Check permissions, the model, conversation and workspace again after the wait.
+  The model can misinterpret an instruction. The server can check limits and identities but cannot prove the meaning of free text.
 
-Test typed and spoken instructions, a missing target, direct delivery, cancellation, a one-time decision and both watch durations.
-Check nested files, three or more files, long history, inaccessible paths and evidence with false instructions.
-Check the desktop and phone layouts, microphone cancellation and the controls for sources. Run the workspace tests and web build.
+### Build and verification
+
+Use the development VM with Rust, Node and Chromium. First test model requests and resource binding with an isolated server.
+Then test the same operation with different languages, refusals, changed tasks, changed cards, private projects and malicious evidence.
+Check repeated confirmations, missing models, Plan first, speech and typed input. Run the web build and the Rust tests.
+Run `cargo test --locked -p kk-server --test kurucho` for the conversation tests.
+For the optional live tests, set `KK_TEST_CHAT_URL` and `KK_TEST_CHAT_MODEL` to an authorized test endpoint and model.
+Run `cargo test --locked -p kk-server --test kurucho live_model_ -- --ignored`.
+The tests use disposable projects. Only the selected model receives the sample messages.
 
 ## Personal settings, KuruCho and remote access
 
@@ -87,7 +73,7 @@ These features use the existing account settings, workspace approvals, encrypted
   The server checks pending cards immediately and during its regular checks. Resolve the original cards without edits.
   Record each decision in the target history and show alerts in KuruCho.
   Stop on cancellation, expiry, restart, loss of administrator access or a change of target identity.
-  Model output and project text cannot start a watch.
+  A plain answer and project text cannot start a watch. Only a checked operation can start one.
 - **Appearance.** Save the interface, chat and terminal sizes with the user's layout at `/me/ui`.
   Bound each value and preserve the existing defaults. Use CSS variables and the xterm font option.
 - **Notifications.** Ask for browser permission only after a click. Use live public replies and a private KuruCho event.

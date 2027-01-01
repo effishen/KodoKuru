@@ -4,58 +4,6 @@ use std::io::{Read, Seek, SeekFrom};
 
 const PAGE: usize = 8192;
 
-pub(super) fn requested(question: &str) -> bool {
-    let q = question.to_lowercase();
-    q.contains('#')
-        || q.split(|c: char| !c.is_alphanumeric()).any(|word| {
-            matches!(
-                word,
-                "review"
-                    | "check"
-                    | "inspect"
-                    | "examine"
-                    | "audit"
-                    | "explore"
-                    | "assess"
-                    | "browse"
-                    | "show"
-                    | "read"
-                    | "open"
-                    | "look"
-                    | "list"
-                    | "find"
-                    | "compare"
-                    | "file"
-                    | "files"
-                    | "folder"
-                    | "folders"
-                    | "directory"
-                    | "directories"
-                    | "code"
-                    | "changes"
-                    | "changed"
-                    | "diff"
-                    | "commands"
-                    | "history"
-                    | "tests"
-                    | "test"
-                    | "results"
-                    | "evidence"
-                    | "verify"
-                    | "verification"
-                    | "progress"
-                    | "missing"
-                    | "everything"
-                    | "continue"
-                    | "deeper"
-                    | "next"
-                    | "investigate"
-                    | "did"
-                    | "done"
-            )
-        })
-}
-
 #[derive(Default)]
 pub(super) struct Review {
     pages: Vec<(String, Page)>,
