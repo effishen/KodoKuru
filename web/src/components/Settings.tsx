@@ -129,10 +129,10 @@ export function Settings({
   onClose,
   initial,
   updater,
-  fonts,
-  onFonts,
+  appearance,
   notifications,
-}: AppearanceProps & {
+}: {
+  appearance: AppearanceProps;
   notifications: NotificationSettings;
   updater: Updater;
   app: AppState;
@@ -173,7 +173,7 @@ export function Settings({
             onClick={() => setTab("updates")}>Update ready · Open Updates →</button>
         )}
         {tab === "notifications" && <ReplySettings {...notifications} />}
-        {tab === "appearance" && <Appearance fonts={fonts} onFonts={onFonts} />}
+        {tab === "appearance" && <Appearance {...appearance} />}
         {tab === "engines" && <Engines health={health} />}
         {isAdmin && tab === "monitoring" && <MonitoringSettings onRemote={() => setTab("remote")} />}
         {isAdmin && tab === "github" && <GitHub />}

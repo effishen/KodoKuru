@@ -49,6 +49,25 @@ async fn admins_see_everything_members_only_their_own() {
     assert_eq!(s, StatusCode::OK);
     let bob = bob.unwrap();
 
+    // An old tab must not read or overwrite the next account's settings.
+    let root_prefs = format!("/me/ui?user_id={}", st["user"]["id"].as_str().unwrap());
+    let bob_prefs = format!("/me/ui?user_id={bob_id}");
+    let layout = json!({
+        "chat_display": "detailed",
+        "fonts": {"ui": 13.5, "chat": 16.5, "terminal": 14.5}
+    });
+    assert_eq!(
+        api.put(&root, &root_prefs, layout.clone()).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(api.get(&bob, &root_prefs).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        api.put(&bob, &root_prefs, layout.clone()).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(api.get(&bob, &bob_prefs).await, (StatusCode::OK, json!({})));
+    assert_eq!(api.get(&root, &root_prefs).await, (StatusCode::OK, layout));
+
     // Members can't reach admin business.
     for p in ["/secrets", "/users", "/evals", "/claude", "/codex"] {
         assert_eq!(api.get(&bob, p).await.0, StatusCode::FORBIDDEN, "{p}");

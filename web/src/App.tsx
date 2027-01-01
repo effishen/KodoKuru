@@ -1,6 +1,7 @@
 import { Help } from "./components/Field";
 import { useReplyNotifications, type ReplyOptions } from "./components/ReplyNotifications";
 import { useFonts, type Fonts } from "./components/Appearance";
+import type { ChatDisplay } from "./chatDisplay";
 import { useSoftwareUpdate } from "./components/SoftwareUpdate";
 import { KuruCho, KuruChoLink } from "./components/KuruCho";
 import { NotificationButton, WorkspaceNotifications, useNotifications, useReadCompletions } from "./components/Notifications";
@@ -274,6 +275,7 @@ function NewWorkspace({
 
 type UiPrefs = {
   fonts?: Fonts;
+  chat_display?: ChatDisplay;
   reply_notifications?: boolean;
   reply_options?: ReplyOptions;
   workspace?: string | null;
@@ -485,7 +487,8 @@ function WorkspaceReads({ workspace, open }: { workspace: WorkspaceSummary; open
   );
 }
 
-function useUiPrefs() {
+function useUiPrefs(userId: string) {
+  const path = `/me/ui?user_id=${encodeURIComponent(userId)}`;
   const [ui, saveUi] = useState<UiPrefs>({});
   const [loaded, setLoaded] = useState(false);
   const lastQueued = useRef<UiPrefs | null>(null);
@@ -495,7 +498,7 @@ function useUiPrefs() {
     mounted.current = true;
     let active = true;
     api
-      .get<UiPrefs>("/me/ui")
+      .get<UiPrefs>(path)
       .then((prefs) => {
         if (!active) return;
         // Import older browser choices only if this account has no saved value.
@@ -522,8 +525,9 @@ function useUiPrefs() {
         // Preserve a chat or microphone selection made while preferences load.
         saveUi(current => ({ ...initial, ...current }));
       })
-      .catch(() => {
-        if (active)
+      .catch((e) => {
+        // The API client refreshes the session if the account changed.
+        if (active && !(e instanceof ApiError && e.status === 401))
           void noticeDialog(
             "Could not load your layout",
             "Changes to your layout will stay in this tab until you reload.",
@@ -536,7 +540,7 @@ function useUiPrefs() {
       mounted.current = false;
       active = false;
     };
-  }, []);
+  }, [path]);
   useEffect(() => {
     if (
       !loaded ||
@@ -548,12 +552,13 @@ function useUiPrefs() {
     // Do not let a slow request overwrite a newer selection.
     writes.current = writes.current
       .then(async () => {
-        if (mounted.current) await api.put("/me/ui", ui);
+        if (mounted.current) await api.put(path, ui);
       })
-      .catch(() => {
-        void noticeDialog("Could not save your layout");
+      .catch((e) => {
+        if (mounted.current && !(e instanceof ApiError && e.status === 401))
+          void noticeDialog("Could not save your layout");
       });
-  }, [loaded, ui]);
+  }, [loaded, path, ui]);
   return { ui, saveUi, loaded };
 }
 
@@ -646,8 +651,9 @@ function ResizablePanel({
 
 function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
-  const { ui, saveUi, loaded } = useUiPrefs();
+  const { ui, saveUi, loaded } = useUiPrefs(app.user!.id);
   const fonts = useFonts(ui.fonts);
+  const chatDisplay = ui.chat_display === "detailed" ? "detailed" : "compact";
   const chief = app.user?.role === "admin" && ui.kurucho === true;
   const wsId = chief ? null : ui.workspace ?? null;
   const [talk, setTalk] = useState(false);
@@ -1324,8 +1330,12 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
               })),
               alerts: notices.controls,
             }}
-            fonts={fonts}
-            onFonts={fonts => saveUi(prev => ({ ...prev, fonts }))}
+            appearance={{
+              fonts,
+              onFonts: fonts => saveUi(prev => ({ ...prev, fonts })),
+              chatDisplay,
+              onChatDisplay: chat_display => saveUi(prev => ({ ...prev, chat_display })),
+            }}
             key={JSON.stringify(settingsAt ?? {})}
             app={app}
             health={health}
@@ -1470,6 +1480,7 @@ function Main({ app, onLocked }: { app: AppState; onLocked: () => void }) {
               onReplyRead={onReplyRead}
               streams={streams}
               showInternal={showInternal}
+              compact={chatDisplay === "compact"}
               phases={phases}
             />
           </>

@@ -2668,19 +2668,31 @@ pub async fn skill_history(State(st): State<AppState>, _a: Admin, Path(name): Pa
 
 // ------------------------------------------------------------ UI prefs
 
-/// Where a user's sidebar layout is kept: `<home>/ui/<user>.json`.
-fn ui_prefs_path(st: &AppState, user: &str) -> std::path::PathBuf {
-    let safe: String = user
+#[derive(Deserialize)]
+pub struct UiPrefsQ {
+    user_id: String,
+}
+
+fn ui_prefs_path(st: &AppState, a: &Authed, q: UiPrefsQ) -> R<std::path::PathBuf> {
+    // A second tab can change the session while this page still has a save in its queue.
+    if q.user_id != a.user.id {
+        return Err(err(
+            StatusCode::UNAUTHORIZED,
+            "The signed-in account changed.",
+        ));
+    }
+    let safe: String = a
+        .user
+        .id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
         .collect();
-    st.rt.home.root.join("ui").join(format!("{safe}.json"))
+    Ok(st.rt.home.root.join("ui").join(format!("{safe}.json")))
 }
 
-/// The user's own layout of the sidebar (order of workspaces and groups,
-/// hidden groups). Free JSON that only the web UI reads.
-pub async fn get_ui_prefs(State(st): State<AppState>, a: Authed) -> R {
-    let p = ui_prefs_path(&st, &a.user.id);
+/// The user's layout and appearance. Only the web UI reads this JSON.
+pub async fn get_ui_prefs(State(st): State<AppState>, a: Authed, Query(q): Query<UiPrefsQ>) -> R {
+    let p = ui_prefs_path(&st, &a, q)?;
     let v: Value = std::fs::read_to_string(&p)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
@@ -2688,7 +2700,13 @@ pub async fn get_ui_prefs(State(st): State<AppState>, a: Authed) -> R {
     Ok(Json(v))
 }
 
-pub async fn put_ui_prefs(State(st): State<AppState>, a: Authed, Json(v): Json<Value>) -> R {
+pub async fn put_ui_prefs(
+    State(st): State<AppState>,
+    a: Authed,
+    Query(q): Query<UiPrefsQ>,
+    Json(v): Json<Value>,
+) -> R {
+    let p = ui_prefs_path(&st, &a, q)?;
     if !v.is_object() {
         return Err(err(
             StatusCode::BAD_REQUEST,
@@ -2702,7 +2720,6 @@ pub async fn put_ui_prefs(State(st): State<AppState>, a: Authed, Json(v): Json<V
             "the layout is too large",
         ));
     }
-    let p = ui_prefs_path(&st, &a.user.id);
     std::fs::create_dir_all(p.parent().unwrap()).map_err(anyhow::Error::from)?;
     kk_home::fsutil::write_atomic(&p, text.as_bytes())?;
     Ok(Json(json!({"ok": true})))

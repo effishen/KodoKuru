@@ -22,6 +22,12 @@
   font-variant-numeric: tabular-nums;
 }
 .type-name output { color: var(--accent); }
+.chat-display {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 16px;
+}
+.chat-display select { margin-left: auto; max-width: 100%; }
+.type-name .inline-help-text { flex-basis: 100%; order: 1; font-weight: 400; }
 .type-controls input[type=range] {
   display: block;
   padding: 0;

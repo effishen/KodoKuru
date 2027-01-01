@@ -1,6 +1,7 @@
 import { Help } from "./Field";
 import { effortLabel, effortLevels } from "./ModelPicker";
 import { Component, createRef, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { chatProgress } from "../chatDisplay";
 import type { ChatDraft } from "../drafts";
 import { api } from "../api";
 import type { History, Stream } from "../hooks";
@@ -50,6 +51,7 @@ type Ctx = {
   events: KEvent[];
   streams: Record<string, Stream>;
   showInternal: boolean;
+  compact: boolean;
 };
 import { Markdown } from "./Markdown";
 
@@ -1024,12 +1026,14 @@ type Activity = {
   calls: number;
   updates: number;
   failed: number;
+  preview?: string;
 };
 
-function ActivityBatch({ batch }: { batch: Activity }) {
+function ActivityBatch({ batch, compact }: { batch: Activity; compact: boolean }) {
   const [open, setOpen] = useState(false);
   const { calls, updates, failed } = batch;
   const summary = [
+    compact && "Processing",
     calls && `${calls} tool call${calls === 1 ? "" : "s"}`,
     updates && `${updates} update${updates === 1 ? "" : "s"}`,
   ].filter(Boolean).join(" · ");
@@ -1038,17 +1042,19 @@ function ActivityBatch({ batch }: { batch: Activity }) {
       <button type="button" className="collapse-head" aria-expanded={open}
         onClick={() => setOpen(!open)}>
         <Chevron size={14} open={open} />
-        <span>{summary}</span>
-        {failed > 0 && <span className="batch-failed"> · {failed} failed</span>}
+        <span className="batch-description">
+          {summary}
+          {failed > 0 && <span className="batch-failed"> · {failed} failed</span>}
+          {!open && batch.preview && <span className="batch-preview">{batch.preview}</span>}
+        </span>
       </button>
       {open && <div className="batch-body">{batch.body}</div>}
     </div>
   );
 }
 
-// Only visible replies close earlier activity. In a mixed event, the text
-// follows thinking and precedes the next set of tool calls.
-function conversationRows(scope: string, results: Map<string, ToolResultEv>) {
+// Only visible replies close earlier activity. Keep each event in display order.
+function conversationRows(scope: string, results: Map<string, ToolResultEv>, compact: boolean) {
   const rows: (Activity | { node: React.ReactNode })[] = [];
   let lastReply = -1;
   const show = (node: React.ReactNode) => { rows.push({ node }); };
@@ -1056,7 +1062,7 @@ function conversationRows(scope: string, results: Map<string, ToolResultEv>) {
     lastReply = rows.length;
     show(node);
   };
-  const activity = (seq: number, node: React.ReactNode, calls: ToolCall[] = []) => {
+  const activity = (seq: number, node: React.ReactNode, calls: ToolCall[] = [], preview?: string) => {
     const last = rows.at(-1);
     const batch: Activity = last && "body" in last ? last : {
       key: `${scope}-${seq}-${calls.length ? "tools" : "update"}`,
@@ -1064,18 +1070,27 @@ function conversationRows(scope: string, results: Map<string, ToolResultEv>) {
     };
     if (batch !== last) rows.push(batch);
     batch.body.push(node);
+    if (preview) batch.preview = preview;
     batch.calls += calls.length;
     if (!calls.length) batch.updates++;
     for (const call of calls) if (results.get(call.id)?.is_error) batch.failed++;
+  };
+  const check = (seq: number, node: React.ReactNode) => {
+    // A completion check can arrive just after the answer. Keep it with that work.
+    const before = rows[lastReply - 1];
+    if (compact && lastReply === rows.length - 1 && before && "body" in before) {
+      before.body.push(node);
+      before.updates++;
+    } else activity(seq, node);
   };
   const render = () => rows.map((row, index) => {
     if ("node" in row) return row.node;
     const answered = index < lastReply;
     // Reset the toggle only once, when a reply first follows this batch.
     // Manual reopens survive later stream deltas, results and replies.
-    return <ActivityBatch key={row.key + (answered ? "-past" : "-current")} batch={row} />;
+    return <ActivityBatch key={row.key + (answered ? "-past" : "-current")} batch={row} compact={compact} />;
   });
-  return { show, reply, activity, render };
+  return { show, reply, activity, check, render };
 }
 
 function Timeline({
@@ -1087,7 +1102,7 @@ function Timeline({
   ctx: Ctx;
   nested?: boolean;
 }) {
-  const { ws, events, streams, showInternal } = ctx;
+  const { ws, events, streams, showInternal, compact } = ctx;
   const results = useMemo(() => {
     const m = new Map<string, ToolResultEv>();
     for (const e of events) {
@@ -1137,9 +1152,15 @@ function Timeline({
       ),
     [events],
   );
-  const { show, reply, activity, render } = conversationRows(
+  const progress = useMemo(() => compact ? chatProgress(
+    events.filter(e => e.agent_id === agentId && !gone(e.seq) &&
+      (showInternal || e.visibility === "public" || e.type === "message")),
+    active,
+  ) : null, [compact, events, agentId, showInternal, active]);
+  const { show, reply, activity, check, render } = conversationRows(
     `${ws.manifest.id}-${agentId}`,
     results,
+    compact,
   );
   const push = (seq: number, node: React.ReactNode) => {
     if (!gone(seq)) activity(seq, node);
@@ -1293,9 +1314,10 @@ function Timeline({
           );
         }
         if (hasText) {
-          reply(
-            <ChatReply key={e.seq} seq={e.seq} text={e.content} usage={!hasCalls ? e.usage : null} />,
-          );
+          const message = <ChatReply key={e.seq} seq={e.seq} text={e.content} usage={!hasCalls ? e.usage : null} />;
+          if (progress?.updates.has(e.seq)) {
+            activity(e.seq, message, [], progress.preview === e.seq ? e.content : undefined);
+          } else reply(message);
         } else if (!thinking && !hasCalls && e.usage) {
           // Some CLIs report usage in a completion event after the reply.
           show(<SpeedLine key={e.seq} usage={e.usage} />);
@@ -1458,8 +1480,10 @@ function Timeline({
             </div>
           )
         );
-        if (["info", "check", "progress"].includes(e.level) && !linked) activity(e.seq, notice);
-        else show(notice);
+        if (!linked && e.level === "check") check(e.seq, notice);
+        else if (!linked && (e.level === "info" || e.level === "progress")) {
+          activity(e.seq, notice, [], progress?.preview === e.seq ? e.text : undefined);
+        } else show(notice);
         break;
       }
     }
@@ -1469,7 +1493,9 @@ function Timeline({
     activity(Infinity, <Thinking key="live-thinking" text={s.reasoning} live={!s.text.trim()} />);
   }
   if (s?.text.trim()) {
-    reply(
+    // The stream can still end in a tool call. Keep an open group until we know.
+    const live = compact ? show : reply;
+    live(
       <div key="live" className="row assistant live">
         <Markdown text={s.text + " ▍"} />
       </div>,
@@ -2394,6 +2420,7 @@ export function Chat({
   events,
   streams,
   showInternal,
+  compact,
   phases,
 }: {
   ws: WorkspaceDetail;
@@ -2405,6 +2432,7 @@ export function Chat({
   events: KEvent[];
   streams: Record<string, Stream>;
   showInternal: boolean;
+  compact: boolean;
   phases?: Record<string, string>;
 }) {
   const main = ws.agents.find((a) => a.agent.kind === "main");
@@ -2427,7 +2455,7 @@ export function Chat({
   }, [history.ready, events.length, ws.manifest.id, unreadReply, onReplyRead]);
   const previousTop = useRef(0);
   const extraPages = useRef(2);
-  const ctx: Ctx = { ws, events, streams, showInternal };
+  const ctx: Ctx = { ws, events, streams, showInternal, compact };
   const empty = history.ready && history.before === null && !history.syncError && !events.some(
     (e) =>
       e.agent_id === main?.agent.id &&

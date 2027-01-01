@@ -222,6 +222,31 @@ A narrow window on a PC must still support Enter to send. Plain Enter on a phone
 Use Ctrl+Enter to send and Shift+Enter to insert a line. Keep the button available.
 Test text composition, held keys, blocked sends and both input modes on the same builds.
 
+### Chat display and text size
+
+Use **Compact** as the default in Settings → Appearance. Save the choice with each account through `/me/ui`.
+Use **Detailed** to keep each assistant message in the chat. KuruCho already shows one answer per turn.
+
+Send the account ID of the open page on each layout request. Compare it with the signed-in account before reading or saving settings.
+If another tab changed the login, reject the stale request and refresh the account. Test two tabs with different views and font sizes.
+
+In Compact view, group intermediate text with tool calls in **Processing**. Use the sequence of events for one agent and one request.
+A tool call can accompany the text or follow it. A completion check can also cause the agent to continue.
+Keep the latest update in the heading while the agent works. Keep streaming text visible until the call ends.
+Fold the group when a reply follows it. Let the user reopen it to see the messages and tools in order.
+
+Keep the last text visible if the agent stops without a separate answer.
+Keep questions, pending approvals, warnings, incomplete replies and downloads outside the group.
+Preserve a single reply that contains both progress and an answer. A text filter could hide an answer in any language.
+Change only the display. Keep the event log, model inputs, verification, unread status and tool execution intact.
+
+Set interface, chat and terminal sizes in 0.5 px steps. Use the existing limits and defaults for all three sliders.
+Apply the same step when reading the saved values. Preview the sizes immediately. New terminals use the selected size.
+
+Use the development VM. First test the event rules in Node. Then build the web app and KodoKuru.
+Test live updates, expansion, approval and interruption on desktop and phone. Check both views, reloads and account isolation.
+Verify the font steps, limits, preview and reset.
+
 ### Unsent chat drafts
 
 Keep the text and attachments when the user leaves a chat. Use the same rule for KuruCho text.

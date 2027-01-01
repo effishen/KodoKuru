@@ -247,8 +247,9 @@ An active tool can finish. KodoKuru skips remaining calls from the old request a
 
 ## Change text size and reply notifications
 
-Open **Settings → Appearance**. Adjust **Interface**, **Chat** and **Terminal** independently.
+Open **Settings → Appearance**. Adjust **Interface**, **Chat** and **Terminal** independently in 0.5 px steps.
 Check the live preview. New terminals use the selected size. KodoKuru saves all three sizes with your account.
+**Reset font sizes** restores 14 px for the interface, 16 px for chat and 14 px for the terminal.
 
 Open **Settings → Notifications**. Select the unread markers for your sidebar.
 Select **Notify me of replies when I switch tabs** for background notifications.
@@ -310,9 +311,17 @@ Open a workspace or agent to see the latest messages first. Scroll up near the s
 
 While you read earlier messages, select the **↓ Jump to latest** button above the message box to return to the newest reply and follow new messages. This also works in KuruCho.
 
-KodoKuru groups consecutive tool calls and progress updates in chat. Every group starts collapsed, including the one the agent is working on. Select the heading to expand it. Select a tool to see its request and result. If you open a group while the agent works, it stays open as updates arrive and folds when the agent replies. You can open it again at any time.
+Open **Settings → Appearance → Chat display**. Your choice applies to workspace and agent chats on your account.
 
-Replies, attachments, warnings and pending approval requests stay visible. A collapsed group shows its tool count and any failures. Opening or closing it does not change the saved conversation.
+- **Compact** is the default. **Processing** groups progress messages and tool calls. The heading shows the latest update while the agent works.
+- **Detailed** shows each progress message between the groups of tool calls.
+
+Select a heading to expand the group. Select a tool to see its request and result.
+The group closes when the agent replies. You can open it again at any time.
+
+Questions, pending approvals, warnings and downloads stay visible. If the agent stops before it answers, its last message stays visible.
+If a local model combines progress and the answer in one reply, you see the whole reply.
+The view does not change the saved conversation or the information that the model receives.
 
 ## Connect an existing machine with SSH
 

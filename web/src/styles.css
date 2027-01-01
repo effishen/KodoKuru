@@ -734,6 +734,7 @@ pre.plain {
 }
 .chat-batch > .collapse-head {
   min-height: 30px;
+  max-width: 100%;
   gap: 6px;
   font-size: calc(13 * var(--ui-unit));
   font-weight: 500;
@@ -741,6 +742,19 @@ pre.plain {
 .chat-batch > .collapse-head:hover,
 .chat-batch > .collapse-head:focus-visible {
   color: var(--text);
+}
+.batch-description {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.batch-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin-top: 3px;
+  color: var(--text);
+  font-weight: 400;
 }
 .batch-failed {
   color: var(--err);

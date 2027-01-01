@@ -1,9 +1,11 @@
 import { useLayoutEffect } from "react";
+import type { ChatDisplay } from "../chatDisplay";
 import { Help } from "./Field";
 import "./Appearance.css";
 
 export type Fonts = { ui: number; chat: number; terminal: number };
 const defaults: Fonts = { ui: 14, chat: 16, terminal: 14 };
+const fontStep = 0.5;
 const controls = [
   ["ui", "Interface", 12, 19, "Scale the text in menus, labels and settings."],
   ["chat", "Chat", 12, 26, "Change the messages and input box in workspaces, agents and KuruCho."],
@@ -14,7 +16,7 @@ export function useFonts(saved?: Fonts): Fonts {
   const fonts = { ...defaults };
   for (const [key, , min, max] of controls) {
     const value = saved?.[key];
-    if (typeof value === "number" && Number.isInteger(value) && value >= min && value <= max)
+    if (typeof value === "number" && Number.isInteger(value / fontStep) && value >= min && value <= max)
       fonts[key] = value;
   }
   const { ui, chat, terminal } = fonts;
@@ -30,14 +32,38 @@ export function useFonts(saved?: Fonts): Fonts {
   return fonts;
 }
 
-export type AppearanceProps = { fonts: Fonts; onFonts: (value: Fonts) => void };
+export type AppearanceProps = {
+  fonts: Fonts;
+  onFonts: (value: Fonts) => void;
+  chatDisplay: ChatDisplay;
+  onChatDisplay: (value: ChatDisplay) => void;
+};
 
-export function Appearance({ fonts, onFonts }: AppearanceProps) {
+export function Appearance({ fonts, onFonts, chatDisplay, onChatDisplay }: AppearanceProps) {
   return (
     <section className="appearance">
       <h2>Appearance</h2>
       <p className="muted">Changes apply immediately. KodoKuru saves them with your account.</p>
       <div className="type-controls">
+        <div className="chat-display">
+          <div className="type-name">
+            <label htmlFor="chat-display">Chat display</label>
+            <Help label="chat display">
+              This setting applies to workspace and agent chats. Open Processing to see the steps in order.
+              Both views keep the same history, replies, approval requests and downloads.
+            </Help>
+            <select id="chat-display" value={chatDisplay} aria-describedby="chat-display-description"
+              onChange={e => onChatDisplay(e.target.value as ChatDisplay)}>
+              <option value="compact">Compact</option>
+              <option value="detailed">Detailed</option>
+            </select>
+          </div>
+          <span id="chat-display-description" className="small muted">
+            {chatDisplay === "compact"
+              ? "Group progress messages with tool calls. Show the latest update while the agent works."
+              : "Show progress messages in the chat between groups of tool calls."}
+          </span>
+        </div>
         {controls.map(([key, name, min, max, help]) => (
           <div key={key}>
             <div className="type-name">
@@ -45,7 +71,7 @@ export function Appearance({ fonts, onFonts }: AppearanceProps) {
               <Help label={name + " font size"}>{help}</Help>
               <output htmlFor={"font-" + key}>{fonts[key]} px</output>
             </div>
-            <input id={"font-" + key} type="range" min={min} max={max}
+            <input id={"font-" + key} type="range" min={min} max={max} step={fontStep}
               value={fonts[key]} aria-valuetext={fonts[key] + " pixels"}
               onChange={e => onFonts({ ...fonts, [key]: e.target.valueAsNumber })} />
           </div>
