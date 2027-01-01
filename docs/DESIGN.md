@@ -230,10 +230,12 @@ Use **Detailed** to keep each assistant message in the chat. KuruCho already sho
 Send the account ID of the open page on each layout request. Compare it with the signed-in account before reading or saving settings.
 If another tab changed the login, reject the stale request and refresh the account. Test two tabs with different views and font sizes.
 
-In Compact view, group intermediate text with tool calls in **Processing**. Use the sequence of events for one agent and one request.
-A tool call can accompany the text or follow it. A completion check can also cause the agent to continue.
-Keep the latest update in the heading while the agent works. Keep streaming text visible until the call ends.
-Fold the group when a reply follows it. Let the user reopen it to see the messages and tools in order.
+In Compact view, show all progress messages and the Thinking text that the engine supplies for display.
+Keep tool calls and system details in closed groups. Opening a group to show progress would also open the tool list.
+In `chatProgress`, track each agent and request separately. A tool call can accompany the text or follow it.
+Keep progress visible during streaming, waits and retries. A draft answer can still fail a completion check.
+At verification, the time summary or the end of the run, fold progress into **Processing**. Keep the answer visible.
+Let the user reopen the group to see the messages and tools in order. Keep completed groups closed when another task starts.
 
 Keep the last text visible if the agent stops without a separate answer.
 Keep questions, pending approvals, warnings, incomplete replies and downloads outside the group.

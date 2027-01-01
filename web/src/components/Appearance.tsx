@@ -49,8 +49,8 @@ export function Appearance({ fonts, onFonts, chatDisplay, onChatDisplay }: Appea
           <div className="type-name">
             <label htmlFor="chat-display">Chat display</label>
             <Help label="chat display">
-              This setting applies to workspace and agent chats. Open Processing to see the steps in order.
-              Both views keep the same history, replies, approval requests and downloads.
+              This setting applies to workspace and agent chats. Tool calls stay collapsed until you open them.
+              Compact also shows Thinking text if the engine sends it. Open Processing after the reply to review the steps.
             </Help>
             <select id="chat-display" value={chatDisplay} aria-describedby="chat-display-description"
               onChange={e => onChatDisplay(e.target.value as ChatDisplay)}>
@@ -60,8 +60,8 @@ export function Appearance({ fonts, onFonts, chatDisplay, onChatDisplay }: Appea
           </div>
           <span id="chat-display-description" className="small muted">
             {chatDisplay === "compact"
-              ? "Group progress messages with tool calls. Show the latest update while the agent works."
-              : "Show progress messages in the chat between groups of tool calls."}
+              ? "Show progress while the agent works. Fold it into Processing when the answer is ready."
+              : "Keep progress messages in the chat after the agent replies."}
           </span>
         </div>
         {controls.map(([key, name, min, max, help]) => (

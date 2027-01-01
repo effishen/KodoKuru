@@ -313,11 +313,13 @@ While you read earlier messages, select the **↓ Jump to latest** button above 
 
 Open **Settings → Appearance → Chat display**. Your choice applies to workspace and agent chats on your account.
 
-- **Compact** is the default. **Processing** groups progress messages and tool calls. The heading shows the latest update while the agent works.
-- **Detailed** shows each progress message between the groups of tool calls.
+- **Compact** is the default. You see each progress message in full while the agent works.
+  If the engine sends **Thinking** text, you also see it. Select its heading to hide it.
+  When the answer is ready, the progress and tool calls fold into **Processing**. Select **Processing** to review the steps.
+- **Detailed** keeps progress messages in the chat after the agent replies.
 
-Select a heading to expand the group. Select a tool to see its request and result.
-The group closes when the agent replies. You can open it again at any time.
+In both views, tool calls stay collapsed until you open them.
+Select a group heading to see the tool calls. Select a tool to see its request and result.
 
 Questions, pending approvals, warnings and downloads stay visible. If the agent stops before it answers, its last message stays visible.
 If a local model combines progress and the answer in one reply, you see the whole reply.

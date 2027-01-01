@@ -747,15 +747,6 @@ pre.plain {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.batch-preview {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  margin-top: 3px;
-  color: var(--text);
-  font-weight: 400;
-}
 .batch-failed {
   color: var(--err);
 }
@@ -783,6 +774,11 @@ pre.plain {
   padding: 2px 0;
   color: var(--muted);
   font-size: calc(13 * var(--ui-unit));
+}
+.thinking.current .thinking-body {
+  /* Let the chat follow the latest line as the engine sends text. */
+  max-height: none;
+  overflow-wrap: anywhere;
 }
 .thinking-body {
   white-space: pre-wrap;

@@ -309,16 +309,18 @@ function Thinking({
   text,
   live,
   speed,
+  defaultOpen = false,
 }: {
   text: string;
   live?: boolean;
   speed?: SectionSpeed;
+  defaultOpen?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   if (!text.trim()) return null;
   return (
-    <div className="thinking">
-      <button className="thinking-head" onClick={() => setOpen(!open)}>
+    <div className={defaultOpen ? "thinking current" : "thinking"}>
+      <button type="button" className="thinking-head" aria-expanded={open} onClick={() => setOpen(!open)}>
         <Brain size={14} />
         <span>{live ? "Thinking…" : "Thought process"}</span>
         {speed && <span className="speed">{sectionText(speed)}</span>}
@@ -1026,7 +1028,6 @@ type Activity = {
   calls: number;
   updates: number;
   failed: number;
-  preview?: string;
 };
 
 function ActivityBatch({ batch, compact }: { batch: Activity; compact: boolean }) {
@@ -1045,7 +1046,6 @@ function ActivityBatch({ batch, compact }: { batch: Activity; compact: boolean }
         <span className="batch-description">
           {summary}
           {failed > 0 && <span className="batch-failed"> · {failed} failed</span>}
-          {!open && batch.preview && <span className="batch-preview">{batch.preview}</span>}
         </span>
       </button>
       {open && <div className="batch-body">{batch.body}</div>}
@@ -1062,7 +1062,7 @@ function conversationRows(scope: string, results: Map<string, ToolResultEv>, com
     lastReply = rows.length;
     show(node);
   };
-  const activity = (seq: number, node: React.ReactNode, calls: ToolCall[] = [], preview?: string) => {
+  const activity = (seq: number, node: React.ReactNode, calls: ToolCall[] = []) => {
     const last = rows.at(-1);
     const batch: Activity = last && "body" in last ? last : {
       key: `${scope}-${seq}-${calls.length ? "tools" : "update"}`,
@@ -1070,7 +1070,6 @@ function conversationRows(scope: string, results: Map<string, ToolResultEv>, com
     };
     if (batch !== last) rows.push(batch);
     batch.body.push(node);
-    if (preview) batch.preview = preview;
     batch.calls += calls.length;
     if (!calls.length) batch.updates++;
     for (const call of calls) if (results.get(call.id)?.is_error) batch.failed++;
@@ -1128,7 +1127,8 @@ function Timeline({
     !!me &&
     (me.running ||
       me.run_state.state === "running" ||
-      me.run_state.state === "waiting_engine");
+      me.run_state.state === "waiting_engine" ||
+      me.run_state.state === "waiting_approval");
 
   // Parts of the conversation taken back by a rewind (edit or remove a
   // message) are not shown: they are gone for you and for the agent.
@@ -1302,22 +1302,26 @@ function Timeline({
         const hasText = !!e.content.trim();
         const hasCalls = e.tool_calls.length > 0;
         const thinking = !!e.reasoning?.trim();
+        const current = progress?.live.has(e.seq);
         if (thinking) {
-          activity(e.seq,
+          const thought = (
             <div key={`thinking-${e.seq}`}>
               <Thinking
                 text={e.reasoning ?? ""}
                 speed={e.usage?.sections?.find((x) => x.kind === "thinking")}
+                defaultOpen={current}
               />
               {!hasCalls && !hasText && <SpeedLine usage={e.usage} />}
-            </div>,
+            </div>
           );
+          if (current) show(thought);
+          else activity(e.seq, thought);
         }
         if (hasText) {
           const message = <ChatReply key={e.seq} seq={e.seq} text={e.content} usage={!hasCalls ? e.usage : null} />;
-          if (progress?.updates.has(e.seq)) {
-            activity(e.seq, message, [], progress.preview === e.seq ? e.content : undefined);
-          } else reply(message);
+          if (current) show(message);
+          else if (progress?.updates.has(e.seq)) activity(e.seq, message);
+          else reply(message);
         } else if (!thinking && !hasCalls && e.usage) {
           // Some CLIs report usage in a completion event after the reply.
           show(<SpeedLine key={e.seq} usage={e.usage} />);
@@ -1482,7 +1486,8 @@ function Timeline({
         );
         if (!linked && e.level === "check") check(e.seq, notice);
         else if (!linked && (e.level === "info" || e.level === "progress")) {
-          activity(e.seq, notice, [], progress?.preview === e.seq ? e.text : undefined);
+          if (progress?.live.has(e.seq)) show(notice);
+          else activity(e.seq, notice);
         } else show(notice);
         break;
       }
@@ -1490,7 +1495,9 @@ function Timeline({
   }
   const s = streams[agentId];
   if (s?.reasoning.trim()) {
-    activity(Infinity, <Thinking key="live-thinking" text={s.reasoning} live={!s.text.trim()} />);
+    const thought = <Thinking key="live-thinking" text={s.reasoning} live={!s.text.trim()} defaultOpen={compact} />;
+    if (compact) show(thought);
+    else activity(Infinity, thought);
   }
   if (s?.text.trim()) {
     // The stream can still end in a tool call. Keep an open group until we know.

@@ -2,43 +2,46 @@ import type { KEvent } from "./types";
 
 export type ChatDisplay = "compact" | "detailed";
 
-// Inspect one agent's visible history. The words alone cannot tell us whether
-// an engine sent an update or combined its explanation and answer.
+// Inspect one agent's visible history. Use events, not the wording of a reply.
 export function chatProgress(events: KEvent[], active: boolean) {
   const updates = new Set<number>();
+  const live = new Set<number>();
+  let working = active;
   let lastText: number | undefined;
-  let tools = false;
-  let retry = false;
-  let preview: number | undefined;
+  let continued = false;
 
   for (const e of events) {
-    if (e.type === "message" && e.from.kind === "harness") {
-      // A check can request another answer. Keep the first one until it arrives.
-      retry = true;
+    if (e.type === "run_state" && ["running", "waiting_engine", "waiting_approval"].includes(e.state.state)) {
+      // A live event can arrive before the workspace refresh.
+      working = true;
+    } else if (e.type === "message" && e.from.kind === "harness") {
+      // A check can request another answer. Wait for it before folding the first.
+      continued = true;
     } else if (
       e.type === "message" || e.type === "verification" || e.type === "time_taken" ||
-      e.type === "shutdown" || e.type === "rewind" ||
-      (e.type === "run_state" && ["idle", "stopped", "paused", "error", "locked"].includes(e.state.state))
+      e.type === "shutdown" || e.type === "rewind" || e.type === "run_state"
     ) {
-      // Leave the last text visible if the request ended without a separate answer.
-      lastText = preview = undefined;
-      tools = retry = false;
+      live.clear();
+      working = active;
+      lastText = undefined;
+      continued = false;
     } else if (e.type === "assistant") {
       if (e.content.trim()) {
-        if (lastText !== undefined && (tools || retry)) updates.add(lastText);
+        // Leave the last text visible if the agent stops without a separate answer.
+        if (lastText !== undefined && continued) updates.add(lastText);
         lastText = e.cut_off ? undefined : e.seq;
-        tools = retry = false;
-        preview = undefined;
+        continued = false;
+        if (working) live.add(e.seq);
+      } else if (working && e.reasoning?.trim()) {
+        live.add(e.seq);
       }
-      // Engines can send the call together with the text or in the next event.
-      if (e.tool_calls.length) {
-        tools = true;
-        preview ??= lastText;
-      }
-    } else if (e.type === "notice" && e.level === "progress" && !e.link) {
-      preview = e.seq;
+      // Engines can send a call with the text or in the next event.
+      if (e.tool_calls.length) continued = true;
+    } else if (working && e.type === "notice" && e.level === "progress" && !e.link) {
+      live.add(e.seq);
     }
   }
-  if (active && tools && lastText !== undefined) updates.add(lastText);
-  return { updates, preview: active ? preview : undefined };
+  // The current request stays readable through tool calls and completion checks.
+  for (const seq of live) updates.delete(seq);
+  return { updates, live };
 }
