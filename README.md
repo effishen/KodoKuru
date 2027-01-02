@@ -663,9 +663,14 @@ Ask “Please stop that VM.” KuruCho can send your request to Shop to check cu
 A delivery receipt confirms only that Shop received your task. Check the workspace for the result.
 If several VMs could match, give the VM name. If the task changed, ask for a new review.
 
-The selected model receives your questions, recent conversation, preferences, crew names and status.
-It can read notes and earlier reports in a read-only step.
-A review can send project excerpts and configured VM names to this model, including hosted services.
+The selected model receives your question, recent conversation, preferences, crew names and status.
+KuruCho uses this information to identify the projects you mean. It puts your current question last on each call.
+For the report, KuruCho sends the status and evidence for the selected projects.
+It leaves out other projects’ status, unrelated chat, general notes and approval watches.
+For a follow-up, KuruCho can include a recent report if all its projects and tasks still match.
+The model can request notes and earlier replies separately.
+
+Project evidence can include message excerpts, file contents and configured VM names, including when you use a hosted model.
 These details can come from other users’ workspaces.
 For actions, KuruCho passes the project and VM references to the model. It keeps the report text in the read-only step.
 To stop sharing, clear **Share project evidence when I ask for a review** in **Settings → KuruCho**.
@@ -676,6 +681,9 @@ Save the settings. A model change prevents replay of earlier review answers to a
 In **Auto** with a chat model, describe the approval work in your own words.
 For example, say “Watch Processing and approve any outstanding requests until the work finishes.”
 This covers waiting requests and new requests during the current task. A request for outstanding approvals alone applies once.
+
+Confirming a task does not give KuruCho permission to approve the worker’s plan.
+After a task offer or delivery, specify which request to approve. For example, say “Approve the plan in Processing.”
 
 In **Auto**, the model sees recent chat, workspace names, task status, pending approval counts and active watches.
 It can answer you, ask a question, request an action or consult records.

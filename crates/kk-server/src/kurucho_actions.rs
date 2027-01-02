@@ -203,7 +203,10 @@ pub(super) fn approval_operation(call: &ToolCall) -> bool {
 }
 
 pub(super) enum ApprovalDecision {
-    Request(ApprovalCall),
+    Request {
+        call: ApprovalCall,
+        after_task: bool,
+    },
     Select(String, String),
     Confirm(Scope),
     Cancel,
@@ -225,7 +228,12 @@ fn selection_tool(choices: &[Choice]) -> ToolSpec {
     }
 }
 
-pub(super) fn approval_tool() -> ToolSpec {
+pub(super) fn approval_tool(after_task: bool) -> ToolSpec {
+    let limit = if after_task {
+        "For one card quote the approval subject separately from the action. A task confirmation grants no permission. For current_task quote the end condition. For timed or pending quote the duration or group. Empty only for stop or unclear."
+    } else {
+        "Fill this first. For current_task quote the words that tell you when to stop. For timed or pending quote the duration or group. Empty ONLY for one, stop or unclear."
+    };
     ToolSpec {
         name: APPROVAL_TOOL.into(),
         description: "Request an explicit approval action for one workspace. Use crew for the workspace. Use only the current message for the action and limit.".into(),
@@ -238,7 +246,7 @@ pub(super) fn approval_tool() -> ToolSpec {
                     "description":"one = a single request. pending = all waiting requests once. current_task = approve throughout this task, including later requests. 15m, 60m or 240m = an explicit duration across tasks. stop = cancel a watch. unclear = explicit approval delegation with an unclear end."},
                 "target":target_schema(),
                 "candidates":candidate_schema(),
-                "limit":{"type":"string","description":"Fill this first. For current_task quote the words that tell you when to stop. For timed or pending quote the duration or group. Empty ONLY for one, stop or unclear."},
+                "limit":{"type":"string","description":limit},
                 "evidence":{"type":"string","description":"Quote the shortest exact text that requests approval or stopping. A single verb is enough. Copy it verbatim. Do not add, correct or paraphrase words."},
                 "duration_unit":{"type":"string","enum":["minutes","hours"],"description":"Required only for a timed watch. Give the unit used in the request before conversion. Never round up."},
                 "question":{"type":"string","description":"If the workspace is unclear, ask one short question about its name in the user's language. Otherwise leave this empty."}
@@ -257,20 +265,25 @@ fn normalized(text: &str) -> String {
         .join(" ")
 }
 
-fn copied(message: &str, excerpt: &str) -> bool {
+fn quoted_span(message: &str, excerpt: &str) -> Option<std::ops::Range<usize>> {
+    if excerpt.is_empty() {
+        return None;
+    }
     // Keep "approve" out of "disapprove". Allow scripts without spaces.
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    !excerpt.is_empty()
-        && message.match_indices(excerpt).any(|(i, text)| {
-            !(text.starts_with(word) && message[..i].ends_with(word)
-                || text.ends_with(word) && message[i + text.len()..].starts_with(word))
-        })
+    message.match_indices(excerpt).find_map(|(i, text)| {
+        let end = i + text.len();
+        let partial = text.starts_with(word) && message[..i].ends_with(word)
+            || text.ends_with(word) && message[end..].starts_with(word);
+        (!partial).then_some(i..end)
+    })
 }
 impl ApprovalDecision {
     pub(super) fn interpret(
         text: &str,
         calls: &[ToolCall],
         pending: Option<&Clarification>,
+        after_task: bool,
     ) -> ApprovalResult<Self> {
         let invalid = |reason: &str| (Rejection::Response, reason.to_string());
         let [call] = calls else {
@@ -337,7 +350,10 @@ impl ApprovalDecision {
             }
             invalid("The approval action contains missing or invalid fields.")
         })?;
-        Ok(Self::Request(request))
+        Ok(Self::Request {
+            call: request,
+            after_task,
+        })
     }
 }
 
@@ -362,7 +378,7 @@ impl ApprovalCall {
                 .any(|name| excerpt == normalized(name))
     }
 
-    fn validate(&self, question: &str) -> ApprovalResult<()> {
+    fn validate(&self, question: &str, after_task: bool) -> ApprovalResult<()> {
         Self::validate_message(question)?;
         let deny = |reason: &str| (Rejection::Instruction, reason.to_string());
         if self.permission == Permission::None {
@@ -391,16 +407,21 @@ impl ApprovalCall {
         let evidence = normalized(&self.evidence);
         if !evidence.chars().any(char::is_alphabetic)
             || self.is_resource(&evidence)
-            || !copied(&message, &evidence)
+            || quoted_span(&message, &evidence).is_none()
         {
             return Err(deny(
                 "I could not match the approval instruction to your message.",
             ));
         }
-        self.validate_limit(&message, &evidence)
+        self.validate_limit(&message, &evidence, after_task)
     }
 
-    fn validate_limit(&self, message: &str, evidence: &str) -> ApprovalResult<()> {
+    fn validate_limit(
+        &self,
+        message: &str,
+        evidence: &str,
+        after_task: bool,
+    ) -> ApprovalResult<()> {
         let limit_error = |reason: &str| (Rejection::Limit, reason.to_string());
         let limit = normalized(&self.limit);
         let timed = matches!(
@@ -411,6 +432,19 @@ impl ApprovalCall {
             return Err(limit_error(
                 "The duration unit does not match the approval scope.",
             ));
+        }
+        // A worker can request approval immediately after a task confirmation.
+        // Require separate evidence for the new card before a single approval.
+        if after_task && self.scope == Scope::One {
+            let separate = quoted_span(message, &limit)
+                .zip(quoted_span(message, evidence))
+                .is_some_and(|(card, action)| card.end <= action.start || action.end <= card.start);
+            if !separate || !limit.chars().any(char::is_alphabetic) || self.is_resource(&limit) {
+                return Err(limit_error(
+                    "A task confirmation cannot approve a card. Please say which request to approve.",
+                ));
+            }
+            return Ok(());
         }
         if matches!(self.scope, Scope::One | Scope::Stop | Scope::Unclear) {
             if !limit.is_empty() {
@@ -425,7 +459,7 @@ impl ApprovalCall {
                 "The model did not supply a limit for this approval.",
             ));
         }
-        if !copied(message, &limit) {
+        if quoted_span(message, &limit).is_none() {
             let reason = match self.scope {
                 Scope::Pending => {
                     "The model quoted a group of requests that I could not find in your message."
@@ -1013,8 +1047,7 @@ pub(super) fn apply_approval(
         .filter(|p| !d.settings.plan_first && !p.queued)
         .ok_or_else(|| state("This turn cannot authorize approvals."))?;
     let question = &pending.question;
-    let preview =
-        matches!(&decision, ApprovalDecision::Request(c) if c.permission == Permission::Preview);
+    let preview = matches!(&decision, ApprovalDecision::Request { call, .. } if call.permission == Permission::Preview);
     check_roster(list, crew).map_err(|e| state(&e.to_string()))?;
     let selection = matches!(decision, ApprovalDecision::Select(..));
     let (scope, target, candidates, at, prompt) = match decision {
@@ -1047,10 +1080,10 @@ pub(super) fn apply_approval(
             d.clarification = None;
             return Ok("I cancelled that request.".into());
         }
-        ApprovalDecision::Request(call) => {
+        ApprovalDecision::Request { call, after_task } => {
             // A replay of the earlier grant cannot supply fresh authority
             // or erase an outstanding choice.
-            call.validate(question)?;
+            call.validate(question, after_task)?;
             d.clarification = None;
             (
                 call.scope,

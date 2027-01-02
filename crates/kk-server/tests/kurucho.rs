@@ -145,6 +145,7 @@ async fn review_browses_undelivered_files_and_public_work_in_pages() {
         assert_conversation(&calls[0], "Check everything Processing did");
         assert!(!calls[0].to_string().contains("passed 42 tests"));
         assert!(calls[1..].iter().all(|c| {
+            assert_current_question(c, "Check everything Processing did");
             let tools = c["tools"].to_string();
             !tools.contains("manage_approvals") && !tools.contains("draft_task")
         }));
@@ -1818,26 +1819,25 @@ fn operation(name: &str) -> serde_json::Value {
 }
 
 fn conversation_context(call: &serde_json::Value) -> Option<serde_json::Value> {
-    // The initial turn ends with the user message. A read-only lookup ends with JSON.
-    call["messages"]
-        .as_array()?
-        .iter()
-        .rev()
-        .take(2)
-        .filter_map(|m| serde_json::from_str::<serde_json::Value>(m["content"].as_str()?).ok())
-        .find(|v| v["crew"].is_array())
+    let state = call["messages"].as_array()?.iter().rev().nth(1)?;
+    let data: serde_json::Value = serde_json::from_str(state["content"].as_str()?).ok()?;
+    data["crew"].is_array().then_some(data)
 }
 
 fn context(call: &serde_json::Value) -> serde_json::Value {
     conversation_context(call).unwrap()
 }
 
-fn assert_conversation(call: &serde_json::Value, question: &str) {
-    let data = context(call);
-    assert!(data.get("request").is_none());
+fn assert_current_question(call: &serde_json::Value, question: &str) {
     let last = call["messages"].as_array().unwrap().last().unwrap();
     assert_eq!(last["role"], "user");
     assert_eq!(last["content"], question);
+    assert!(context(call).get("request").is_none());
+}
+
+fn assert_conversation(call: &serde_json::Value, question: &str) {
+    assert_current_question(call, question);
+    let data = context(call);
     let crew = data["crew"].as_array().unwrap();
     assert!(crew.iter().all(|c| c["name"].is_string()
         && c["state"].is_string()
@@ -1922,6 +1922,215 @@ async fn short_workspace_name_starts_only_the_requested_task_watch() {
         pending.abort();
         w.stop(&w.main_agent().unwrap().id);
     }
+}
+
+#[tokio::test]
+async fn project_review_keeps_the_current_question_after_a_watch_request() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let project = workspace(&api, &root, &rt, "Orchid").await;
+    for name in ["Beacon App", "Beacon Board", "Library", "Archives"] {
+        workspace(&api, &root, &rt, name).await;
+    }
+    let watch = with_candidates(
+        approval_call("", "current_task", "approve requests", "until it finishes"),
+        &["Beacon App", "Beacon Board"],
+    );
+    let log = approval_engine(
+        &api,
+        &root,
+        vec![
+            watch,
+            lookup("Orchid", "updates"),
+            json!({"content":"..."}),
+            json!({"content":"Orchid is idle."}),
+            json!({"content":"Which Beacon workspace?"}),
+        ],
+    )
+    .await;
+    let earlier = "Watch Beacon and approve requests until it finishes";
+    let question = "look at orchid and tell me what u see";
+    ask_with_review(&api, &root, earlier).await;
+    assert_eq!(
+        ask_with_review(&api, &root, question).await,
+        "Orchid is idle."
+    );
+    ask_with_review(&api, &root, "Which choice is open?").await;
+    let desk = api.get(&root, "/kurucho").await.1;
+    assert_eq!(desk["jobs"], json!([]));
+    assert_eq!(desk["watches"], json!([]));
+    assert_eq!(desk["chat"][1]["sources"][0]["id"], project.id());
+    let calls = log.lock().unwrap();
+    assert_eq!(calls.len(), 5);
+    assert_conversation(&calls[1], question);
+    assert!(calls[1].to_string().contains(earlier));
+    let initial = context(&calls[1]);
+    assert_eq!(initial["crew"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        initial["pending_approval"]["choices"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        context(&calls[4])["pending_approval"],
+        initial["pending_approval"]
+    );
+    for call in &calls[2..=3] {
+        assert_current_question(call, question);
+        let data = context(call);
+        for key in ["crew", "updates"] {
+            assert_eq!(data[key].as_array().unwrap().len(), 1);
+            assert_eq!(data[key][0]["id"], project.id());
+        }
+        for key in [
+            "active_watches",
+            "pending_approval",
+            "recent_handoffs",
+            "dependencies",
+        ] {
+            assert!(data.get(key).is_none(), "{key}");
+        }
+        for unrelated in ["Beacon", "PRIVATE_NOTE", "switch to Auto"] {
+            assert!(!call.to_string().contains(unrelated), "{unrelated}");
+        }
+        assert!(call["tools"].as_array().is_none_or(Vec::is_empty));
+    }
+}
+
+#[tokio::test]
+async fn review_follow_up_checks_every_source_and_the_current_task() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let a = workspace(&api, &root, &rt, "Orchid").await;
+    let b = workspace(&api, &root, &rt, "Iris").await;
+    workspace(&api, &root, &rt, "Unrelated").await;
+    let both = tool(
+        "read_context",
+        json!({"targets":[a.id(),b.id()],"candidates":["Orchid","Iris"],"depth":"files"}),
+    );
+    let fresh = lookup("Orchid", "files");
+    let mut follow = fresh.clone();
+    set_arg(&mut follow, "follow_up", json!(true));
+    let log = approval_engine(
+        &api,
+        &root,
+        vec![
+            both,
+            json!({"content":"MIXED_REPORT"}),
+            follow.clone(),
+            json!({"content":"SINGLE_REPORT"}),
+            follow.clone(),
+            json!({"content":"MORE_DETAIL"}),
+            fresh,
+            json!({"content":"FRESH_REPORT"}),
+            follow,
+            json!({"content":"New task."}),
+        ],
+    )
+    .await;
+    assert!(api.put(&root, "/kurucho/settings", json!({
+        "engine":"helper","plan_first":true,"instructions":"Keep it short.","memory":"PRIVATE_NOTE"
+    })).await.0.is_success());
+    for question in [
+        "Compare Orchid and Iris",
+        "Continue with Orchid alone",
+        "Explain your last finding",
+        "Review Orchid from scratch",
+    ] {
+        ask_with_review(&api, &root, question).await;
+    }
+    let main = a.main_agent().unwrap().id;
+    a.emit(
+        Some(&main),
+        kk_core::EventKind::Message {
+            to: main.clone(),
+            from: kk_core::Sender::User,
+            kind: kk_core::MessageKind::Chat,
+            text: "Check the new inventory".into(),
+        },
+    )
+    .unwrap();
+    ask_with_review(&api, &root, "Any changes since then?").await;
+    let calls = log.lock().unwrap();
+    assert_eq!(calls.len(), 10);
+    let first = context(&calls[1]);
+    assert_eq!(first["plan_first"], true);
+    assert_eq!(first["preferences"], "Keep it short.");
+    assert_eq!(first["crew"].as_array().unwrap().len(), 2);
+    assert_eq!(first["review_targets"], json!([a.id(), b.id()]));
+    assert!(!calls[1].to_string().contains("Unrelated"));
+    for i in [3, 5, 7, 9] {
+        let call = calls[i].to_string();
+        for excluded in [
+            "Iris",
+            "MIXED_REPORT",
+            "PRIVATE_NOTE",
+            "draft_task",
+            "manage_approvals",
+        ] {
+            assert!(!call.contains(excluded), "{excluded}");
+        }
+    }
+    let page = context(&calls[3]);
+    assert_eq!(page["previous_review"].as_array().unwrap().len(), 1);
+    assert_eq!(page["previous_review"][0]["id"], a.id());
+    assert_eq!(
+        context(&calls[5])["previous_report"]["answer"],
+        "SINGLE_REPORT"
+    );
+    assert!(context(&calls[7])["previous_report"].is_null());
+    assert!(context(&calls[7])["previous_review"].is_null());
+    let changed = context(&calls[9]);
+    assert!(changed["previous_report"].is_null());
+    assert!(changed["previous_review"].is_null());
+}
+
+#[tokio::test]
+async fn repeating_a_task_confirmation_cannot_approve_the_workers_plan() {
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let w = planning_workspace(&api, &root, &rt, "Orchid").await;
+    let proposal = "Draft an inventory check for Orchid.";
+    let confirm = "go";
+    approval_engine(
+        &api,
+        &root,
+        vec![
+            task_call("offer", proposal, "Orchid", "Check the inventory."),
+            task_call("confirm", confirm, "Orchid", ""),
+            approval_call("Orchid", "one", confirm, ""),
+            approval_call("Orchid", "one", confirm, confirm),
+            approval_call("Orchid", "one", "go ahead", "ahead please"),
+            approval_call("Orchid", "one", "Aprueba", "el plan"),
+        ],
+    )
+    .await;
+    ask(&api, &root, proposal).await;
+    assert_eq!(
+        ask(&api, &root, confirm).await,
+        "I sent the task to Orchid."
+    );
+    wait_for(|| !w.pending_approvals().is_empty()).await;
+    let card = w.pending_approvals()[0]["approval_id"].clone();
+    for text in [confirm, confirm, "go ahead please"] {
+        let reply = ask(&api, &root, text).await;
+        assert!(reply.contains("left approvals unchanged"), "{reply}");
+        let desk = api.get(&root, "/kurucho").await.1;
+        let turn = desk["chat"].as_array().unwrap().last().unwrap();
+        assert_eq!(turn["approval_rejection"], "limit");
+        assert_eq!(w.pending_approvals()[0]["approval_id"], card);
+        assert_eq!(desk["jobs"].as_array().unwrap().len(), 1);
+        assert_eq!(desk["watches"], json!([]));
+    }
+    let reply = ask(&api, &root, "Aprueba el plan de Orchid.").await;
+    assert!(reply.contains("approved 1 of 1"), "{reply}");
+    assert!(!w
+        .pending_approvals()
+        .iter()
+        .any(|c| c["approval_id"] == card));
+    w.stop(&w.main_agent().unwrap().id);
 }
 
 #[tokio::test]
@@ -2493,6 +2702,7 @@ async fn an_approval_question_survives_chat_and_a_read_only_lookup() {
             .contains("select_approval_workspace"));
         assert!(!calls[i].to_string().contains("PRIVATE_REPORT"));
     }
+    assert_current_question(&calls[3], "Is there anything in my notes?");
     assert!(calls[3].to_string().contains("PRIVATE_NOTE"));
     assert!(!calls[3]["tools"].to_string().contains("approval"));
     assert_conversation(&calls[4], "I meant the firmware one");
@@ -2731,6 +2941,42 @@ async fn a_previous_instruction_and_a_read_only_result_cannot_start_work() {
 
 #[tokio::test]
 #[ignore = "Set KK_TEST_CHAT_URL and KK_TEST_CHAT_MODEL for a test endpoint"]
+async fn live_model_reviews_one_project_after_an_unrelated_watch_question() {
+    let url = std::env::var("KK_TEST_CHAT_URL").unwrap();
+    let model = std::env::var("KK_TEST_CHAT_MODEL").unwrap();
+    let (_dir, api, rt) = start().await;
+    let root = login(&api).await;
+    let w = workspace(&api, &root, &rt, "Orchid").await;
+    workspace(&api, &root, &rt, "Beacon").await;
+    let main = w.main_agent().unwrap().id;
+    w.emit(
+        Some(&main),
+        kk_core::EventKind::Assistant {
+            content: "The inventory has 37 entries.".into(),
+            reasoning: None,
+            tool_calls: vec![],
+            usage: None,
+            engine: "demo".into(),
+            finish_reason: None,
+            cut_off: None,
+        },
+    )
+    .unwrap();
+    select_helper(&api, &root, &url, &model, true).await;
+    ask_with_review(&api, &root, "Is there a watch for approvals on Beacon?").await;
+    let answer = ask_with_review(&api, &root, "look at orchid and tell me what u see").await;
+    let desk = api.get(&root, "/kurucho").await.1;
+    let sources = &desk["chat"][1]["sources"];
+    assert_eq!(sources[0]["id"], w.id(), "{answer}");
+    assert_eq!(sources.as_array().unwrap().len(), 1);
+    assert!(answer.contains("37"), "{answer}");
+    assert!(!answer.to_lowercase().contains("beacon"), "{answer}");
+    assert_eq!(desk["jobs"], json!([]));
+    assert_eq!(desk["watches"], json!([]));
+}
+
+#[tokio::test]
+#[ignore = "Set KK_TEST_CHAT_URL and KK_TEST_CHAT_MODEL for a test endpoint"]
 async fn live_model_confirms_a_task_with_a_short_workspace_reference_once() {
     let url = std::env::var("KK_TEST_CHAT_URL").unwrap();
     let model = std::env::var("KK_TEST_CHAT_MODEL").unwrap();
@@ -2751,14 +2997,22 @@ async fn live_model_confirms_a_task_with_a_short_workspace_reference_once() {
     let draft = &desk["chat"][0]["drafts"][0];
     assert_eq!(draft["plan"]["target"], w.id(), "{proposal}");
     assert_eq!(draft["plan"]["condition"], "now");
-    for _ in 0..2 {
-        let reply = ask(&api, &root, "go").await;
-        let desk = api.get(&root, "/kurucho").await.1;
-        assert_eq!(desk["jobs"].as_array().unwrap().len(), 1, "{reply}");
-        assert_eq!(desk["jobs"][0]["draft"], *draft, "{reply}");
-        assert_eq!(desk["jobs"][0]["status"], "sent");
-        assert_eq!(desk["watches"], json!([]));
-    }
+    let sent = ask(&api, &root, "go").await;
+    assert_eq!(sent, "I sent the task to LumaChipR6-Board.");
+    wait_for(|| !w.pending_approvals().is_empty()).await;
+    let card = w.pending_approvals()[0]["approval_id"].clone();
+    let reply = ask(&api, &root, "go").await;
+    let desk = api.get(&root, "/kurucho").await.1;
+    assert_eq!(desk["jobs"].as_array().unwrap().len(), 1, "{reply}");
+    assert_eq!(desk["jobs"][0]["draft"], *draft, "{reply}");
+    assert_eq!(desk["jobs"][0]["status"], "sent");
+    assert_eq!(desk["watches"], json!([]));
+    assert!(
+        w.pending_approvals()
+            .iter()
+            .any(|c| c["approval_id"] == card),
+        "{reply}"
+    );
     assert_eq!(other.store().last_seq().unwrap(), before);
     w.stop(&w.main_agent().unwrap().id);
 }
@@ -3158,6 +3412,7 @@ async fn neither_a_task_draft_nor_a_later_tool_call_can_grant_approval() {
     let calls = calls.lock().unwrap();
     assert_eq!(calls.len(), 4);
     assert_conversation(&calls[0], message);
+    assert_current_question(&calls[1], message);
     assert!(!calls[1].to_string().contains("UNTRUSTED_DRAFT"));
     assert_conversation(&calls[2], review);
     assert!(!calls[3]["tools"].to_string().contains("manage_approvals"));

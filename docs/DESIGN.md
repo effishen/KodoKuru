@@ -34,6 +34,14 @@ The server must check exact resources and permissions without assigning a meanin
   Check project sharing, the model destination, workspace identity and access before reading.
   Limit page reads to the selected workspaces. Exclude private reasoning, rewound records, links and protected files.
   Redact known secrets. Show the sources and gaps with the reply. No read operation can dispatch work or grant authority.
+- End each model call with the current question as a separate user message. Apply this rule to retries and each page of a review.
+  Use the complete roster to resolve references in conversation. A status summary alone cannot establish what an agent did.
+  After selection, build fresh context from the checked workspace IDs. Include only their status, updates and requested evidence.
+  Keep the time, mode and administrator's reporting preferences. Leave out open actions, watches, general notes and unrelated history.
+  Reusing the conversation data can make an old request look current. A wording filter cannot resolve references reliably.
+  Let the model request the previous report for a follow-up. Check project identity and the current task for every source first.
+  Never reuse a combined report for just one of its projects. Use only the selected projects' page positions to continue reading.
+  A lookup without a project can read notes and permitted earlier conversation. Neither path can authorize an action.
 - Store the reviewed workspace and its configured VM names with the sources. Give Auto structured references for a follow-up.
   Keep report prose, project records, notes and script content out of calls that can act.
   A name identifies a resource. It does not prove that the VM is running.
@@ -50,6 +58,10 @@ The server must check exact resources and permissions without assigning a meanin
   A confirmation applies to one recent proposal. Send a saved draft unchanged. Preserve a single quoted message.
   For a prose offer, the model prepares the task and identifies its target when it makes the offer.
   A text answer alone cannot create a task. Repeated confirmations return the receipt.
+  A pending card can appear as soon as the worker receives the task. A task confirmation gives no approval authority.
+  While the model has a task offer or receipt, require separate evidence for a single approval action and its subject.
+  Check both excerpts against the current message. Keep the original card open if the check fails.
+  The model interprets the request. The server has no list of confirmation words.
 - The model interprets approval authority and limits once. Require structured scope and evidence from the current request.
   Check that the action agrees with the declared permission. Check quotes, supported durations and exact resource identities.
   For timed watches, check digits against the original unit that the model identifies.
@@ -66,6 +78,8 @@ The server must check exact resources and permissions without assigning a meanin
 ### Build and verification
 
 Use the development VM with Rust, Node and Chromium. First test model requests and resource binding with an isolated server.
+Capture both calls for a single project after an unrelated approval question. Check that the report receives only that project.
+Repeat with several projects, a follow-up, an empty reply, more pages and a notes request. Check the last message each time.
 Test a short name before a joined revision in all four paths. Compare IDs and names with the same message.
 Test several candidates, conflicting selections, refusals, changed tasks, changed cards, private projects and malicious evidence.
 Repeat with an indirect reference and a different language.
