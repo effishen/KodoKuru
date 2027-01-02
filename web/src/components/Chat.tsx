@@ -2259,9 +2259,16 @@ class HistoryRows extends Component<{
     const el = rows.parentElement!;
     if (prev.before === null || prev.before === this.props.before) return null;
     const top = el.getBoundingClientRect().top;
-    const node = Array.from(rows.children).find((child) =>
-      !child.classList.contains("chat-history-control") && child.getBoundingClientRect().bottom > top,
+    const visible = (child: Element) => child.getBoundingClientRect().bottom > top;
+    const row = Array.from(rows.children).find((child) =>
+      !child.classList.contains("chat-history-control") && visible(child),
     );
+    // Earlier calls can join an open group above the tool in view.
+    // Keep the visible item in place when the heading is off screen.
+    const body = row?.querySelector(":scope > .batch-body");
+    const node = body && body.getBoundingClientRect().top <= top
+      ? Array.from(body.children).find(visible) ?? row
+      : row;
     return { node, top: node?.getBoundingClientRect().top ?? 0, bottom: el.scrollHeight - el.scrollTop };
   }
 
