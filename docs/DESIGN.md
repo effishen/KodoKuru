@@ -250,6 +250,24 @@ Use the development VM. First test the event rules in Node. Then build the web a
 Test live updates, expansion, approval and interruption on desktop and phone. Check both views, reloads and account isolation.
 Verify the font steps, limits, preview and reset.
 
+### Chat history
+
+A long request can fill many pages of events but occupy one closed **Processing** row.
+Counting more events per scroll still leaves the reader at the same place.
+Download recent requests together when a workspace or agent opens and when the reader scrolls up.
+Use the existing event cursor. Keep the newest reply in view and preserve the visible row when adding earlier messages.
+
+For chat pages, count user requests and incoming workspace questions for the main agent.
+Limit the number of events and bytes per page. Large tool arguments and results can fill a page before the preceding message.
+Include a short preview of large arguments when possible. Keep the sequence, call ID and error status.
+Fetch the full arguments and result when the reader opens that tool.
+Check the response against the selected event. Allow a retry if the read fails.
+Combine consecutive pages of a long request within a bounded window. Keep the cursor and the same access checks.
+Keep full event reads and live replay separate from chat pages. Do not change the stored events.
+
+Use the development VM. Test the history API first. Then test a completed request with hundreds of calls in the browser.
+Check scrolling, expansion, a failed read, a workspace change, a live reply and both display modes.
+
 ### Unsent chat drafts
 
 Keep the text and attachments when the user leaves a chat. Use the same rule for KuruCho text.

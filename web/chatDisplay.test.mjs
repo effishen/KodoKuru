@@ -1,6 +1,28 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chatProgress } from "./src/chatDisplay.ts";
+import { chatProgress, earlierChatPages } from "./src/chatDisplay.ts";
+
+test("one read crosses tool-only pages and stops at an earlier request", async () => {
+  const calls = [];
+  const pages = await earlierChatPages(500, async before => {
+    calls.push(before);
+    return { before: before - 100, requests: before === 300 ? 1 : 0 };
+  });
+  assert.deepEqual(calls, [500, 400, 300]);
+  assert.equal(pages.at(-1).before, 200);
+  const end = await earlierChatPages(200, async () => ({ before: null, requests: 0 }));
+  assert.equal(end.length, 1);
+});
+
+test("limit each history read and reject a stalled cursor or failed page", async () => {
+  const pages = await earlierChatPages(100, async before => ({ before: before - 1, requests: 0 }));
+  assert.equal(pages.length, 4);
+  await assert.rejects(earlierChatPages(80, async before => ({ before, requests: 0 })), /cursor/);
+  await assert.rejects(earlierChatPages(80, async before => {
+    if (before < 80) throw new Error("offline");
+    return { before: 50, requests: 0 };
+  }), /offline/);
+});
 
 const text = (seq, content, count = 0) => ({
   type: "assistant", seq, content,

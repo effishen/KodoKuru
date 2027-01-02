@@ -55,6 +55,7 @@ type Ctx = {
 };
 import { Markdown } from "./Markdown";
 
+type AssistantEv = Extract<KEvent, { type: "assistant" }>;
 type ToolResultEv = Extract<KEvent, { type: "tool_result" }>;
 
 export function stateLabel(s: RunState | undefined): string {
@@ -210,13 +211,68 @@ const TOOL_LABEL: Record<string, string> = {
   roll_dice: "Rolled",
 };
 
+function ToolField({ wsId, event, call }: {
+  wsId: string;
+  event: AssistantEv | ToolResultEv;
+  call: ToolCall;
+}) {
+  const [full, setFull] = useState(false);
+  const [body, setBody] = useState<string | null>(
+    event.deferred ? null : event.type === "assistant" ? call.arguments : event.output,
+  );
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (body !== null || failed) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const path = `/workspaces/${wsId}/events?after=${event.seq - 1}&limit=1`;
+    api.get<{ events: KEvent[] }>(path, signal).then(({ events: [source] }) => {
+      if (signal.aborted) return;
+      if (source?.seq !== event.seq || source.agent_id !== event.agent_id ||
+          source.type !== event.type || source.deferred) {
+        setFailed(true);
+        return;
+      }
+      const value = source.type === "assistant"
+        ? source.tool_calls.find((t) => t.id === call.id && t.name === call.name)?.arguments
+        : source.call_id === call.id ? source.output : undefined;
+      if (value === undefined) setFailed(true);
+      else setBody(value);
+    }).catch(() => { if (!signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [wsId, event, call, body, failed]);
+
+  const label = event.type === "assistant" ? "tool arguments" : "tool result";
+  if (failed) return (
+    <div role="alert">
+      Couldn’t load the {label}.{" "}
+      <button type="button" className="link" onClick={() => setFailed(false)}>Try again</button>
+    </div>
+  );
+  if (body === null) return <div role="status">Loading {label}…</div>;
+  if (event.type === "assistant") return <ArgsView raw={body} />;
+  return (
+    <>
+      <div className="tool-label">{event.is_error ? "Error" : "Result"}</div>
+      <pre className="tool-out">{full || body.length < 6000 ? body : body.slice(0, 6000) + "\n…"}</pre>
+      {body.length >= 6000 && !full && (
+        <button className="link" onClick={() => setFull(true)}>
+          Show all ({body.length.toLocaleString()} characters)
+        </button>
+      )}
+    </>
+  );
+}
+
 function ToolRow({
+  invocation,
   call,
   result,
   pending,
   helper,
   ctx,
 }: {
+  invocation: AssistantEv;
   call: ToolCall;
   result?: ToolResultEv;
   pending: boolean;
@@ -224,7 +280,6 @@ function ToolRow({
   ctx: Ctx;
 }) {
   const [open, setOpen] = useState(false);
-  const [full, setFull] = useState(false);
   const status = result
     ? result.is_error
       ? "error"
@@ -232,14 +287,14 @@ function ToolRow({
     : pending
       ? "pending"
       : "lost";
-  const out = result?.output ?? "";
-  const shown = full || out.length < 6000 ? out : out.slice(0, 6000) + "\n…";
   return (
     <div className={`tool ${status}`}>
       <button className="tool-head" onClick={() => setOpen(!open)}>
         <Tool size={14} />
         <span className="tool-name">{TOOL_LABEL[call.name] ?? call.name}</span>
-        <span className="tool-sum">{toolSummary(call)}</span>
+        <span className="tool-sum">
+          {invocation.deferred && !call.arguments ? "Open for details" : toolSummary(call)}
+        </span>
         <span className={`tool-status ${status}`}>
           {status === "pending" ? (
             <span className="spinner" />
@@ -259,20 +314,8 @@ function ToolRow({
       {open && (
         <div className="tool-body">
           <div className="tool-label">{call.name}</div>
-          <ArgsView raw={call.arguments} />
-          {result && (
-            <>
-              <div className="tool-label">
-                {result.is_error ? "Error" : "Result"}
-              </div>
-              <pre className="tool-out">{shown}</pre>
-              {out.length >= 6000 && !full && (
-                <button className="link" onClick={() => setFull(true)}>
-                  Show all ({out.length.toLocaleString()} characters)
-                </button>
-              )}
-            </>
-          )}
+          <ToolField wsId={ctx.ws.manifest.id} event={invocation} call={call} />
+          {result && <ToolField key={result.seq} wsId={ctx.ws.manifest.id} event={result} call={call} />}
         </div>
       )}
     </div>
@@ -1023,7 +1066,8 @@ function RewindDialog({
 }
 
 type Activity = {
-  key: string;
+  start: string;
+  end: string;
   body: React.ReactNode[];
   calls: number;
   updates: number;
@@ -1064,11 +1108,13 @@ function conversationRows(scope: string, results: Map<string, ToolResultEv>, com
   };
   const activity = (seq: number, node: React.ReactNode, calls: ToolCall[] = []) => {
     const last = rows.at(-1);
+    const key = `${scope}-${seq}-${calls.length ? "tools" : "update"}`;
     const batch: Activity = last && "body" in last ? last : {
-      key: `${scope}-${seq}-${calls.length ? "tools" : "update"}`,
+      start: key, end: key,
       body: [], calls: 0, updates: 0, failed: 0,
     };
     if (batch !== last) rows.push(batch);
+    else batch.end = key;
     batch.body.push(node);
     batch.calls += calls.length;
     if (!calls.length) batch.updates++;
@@ -1085,9 +1131,10 @@ function conversationRows(scope: string, results: Map<string, ToolResultEv>, com
   const render = () => rows.map((row, index) => {
     if ("node" in row) return row.node;
     const answered = index < lastReply;
-    // Reset the toggle only once, when a reply first follows this batch.
-    // Manual reopens survive later stream deltas, results and replies.
-    return <ActivityBatch key={row.key + (answered ? "-past" : "-current")} batch={row} compact={compact} />;
+    // Live activity grows at the end. Earlier history adds to the start of
+    // a completed group. Use its stable end so a manual reopen survives.
+    const key = answered ? row.end + "-past" : row.start + "-current";
+    return <ActivityBatch key={key} batch={row} compact={compact} />;
   });
   return { show, reply, activity, check, render };
 }
@@ -1344,6 +1391,7 @@ function Timeline({
                 {e.tool_calls.map((c) => (
                   <ToolRow
                     key={c.id}
+                    invocation={e}
                     call={c}
                     result={results.get(c.id)}
                     pending={active && !results.has(c.id)}
@@ -2608,9 +2656,8 @@ export function Chat({
         className="chat-scroll" ref={scroller} onScroll={onScroll}
         onPointerDownCapture={onPointerDown}
         onWheel={(e) => {
-          // A page made up of collapsed tools might not fill a tall screen.
-          const el = e.currentTarget;
-          if (e.deltaY < 0 && el.scrollHeight <= el.clientHeight && canLoadOlder) loadOlder();
+          // A group at the top can grow without changing the scroll offset.
+          if (e.deltaY < 0 && e.currentTarget.scrollTop <= 0 && canLoadOlder) loadOlder();
         }}
       >
         <HistoryRows before={history.before}>

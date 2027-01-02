@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, live } from "./api";
+import { earlierChatPages } from "./chatDisplay";
 import type { EngineHealth, KEvent, WorkspaceDetail } from "./types";
 
 export interface Stream {
@@ -24,6 +25,7 @@ const DETAIL_EVENTS = new Set([
 
 const PAGE_SIZE = 80;
 type HistoryPage = {
+  requests: number;
   events: KEvent[];
   before: number | null;
   pending: KEvent[];
@@ -66,6 +68,7 @@ function openHistory(
   update: (f: (prev: HistoryState) => HistoryState) => void,
 ) {
   const path = `/workspaces/${id}/events?`;
+  const chatPage = (range: string) => api.get<HistoryPage>(path + range + "&chat=true", signal);
   let before: number | null = null;
   let through: number | null = null;
   let loadingOlder = false;
@@ -84,12 +87,15 @@ function openHistory(
       do {
         replay = false;
         if (through === null) {
-          const page = await api.get<HistoryPage>(path + `latest=true&limit=${PAGE_SIZE}`, signal);
+          const page = await chatPage("latest=true");
           if (signal.aborted) return;
           before = page.before;
           through = page.events.at(-1)?.seq ?? 0;
           const first = pageEvents(page);
           update((prev) => ({ ...prev, ready: true, before: page.before, events: mergeEvents(first, prev.events) }));
+          // Show the answer immediately. If the newest request filled the
+          // page, get the previous conversation without waiting for a scroll.
+          if (page.requests < 2) void older();
         } else {
           const page = await api.get<{ events: KEvent[] }>(path + `after=${through}&limit=${PAGE_SIZE}`, signal);
           if (signal.aborted) return;
@@ -112,12 +118,14 @@ function openHistory(
     loadingOlder = true;
     update((prev) => ({ ...prev, loadingOlder: true, olderError: false }));
     try {
-      const page = await api.get<HistoryPage>(path + `before=${before}&limit=${PAGE_SIZE}`, signal);
+      const pages = await earlierChatPages(before, cursor => chatPage(`before=${cursor}`));
       if (signal.aborted) return;
-      before = page.before;
+      const next = pages.at(-1)!.before;
+      const earlier = pages.reverse().reduce<KEvent[]>((rows, page) => mergeEvents(rows, pageEvents(page)), []);
+      before = next;
       update((prev) => ({
-        ...prev, events: mergeEvents(prev.events, pageEvents(page)),
-        before: page.before, loadingOlder: false,
+        ...prev, events: mergeEvents(earlier, prev.events),
+        before: next, loadingOlder: false,
       }));
     } catch {
       if (!signal.aborted) update((prev) => ({ ...prev, loadingOlder: false, olderError: true }));

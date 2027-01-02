@@ -307,7 +307,12 @@ Check the text before sharing it. **Settings → Export** still creates the sepa
 
 ## Review chat activity
 
-Open a workspace or agent to see the latest messages first. Scroll up near the start of the chat to load earlier messages, or select **Load earlier messages**. The chat keeps your place. If a page fails to load, select **Try again**. This only changes what the browser loads. Your saved history and the model’s context stay the same.
+Open a workspace or agent to see the latest messages first.
+The chat loads recent requests together so you can scroll past a closed **Processing** group.
+Scroll up near the start of the chat or select **Load earlier messages**. The chat keeps your place.
+Open the group and select a tool to load its full arguments and result.
+If a page or result fails to load, select **Try again**.
+Your saved history and the model’s context stay the same.
 
 While you read earlier messages, select the **↓ Jump to latest** button above the message box to return to the newest reply and follow new messages. This also works in KuruCho.
 

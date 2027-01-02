@@ -68,10 +68,12 @@ async fn list(api: &Api, who: &Who, ws: &str, root: &str, path: &str) -> Vec<Str
         .collect()
 }
 
-#[tokio::test]
-async fn downloads_follow_their_reply_across_history_pages() {
-    use kk_core::{EventKind, MessageKind, Sender};
-
+async fn chat_workspace() -> (
+    tempfile::TempDir,
+    Api,
+    Who,
+    std::sync::Arc<kk_agent::Workspace>,
+) {
     let (_d, api, rt) = start().await;
     let (_, _, root) = api
         .post(
@@ -90,6 +92,115 @@ async fn downloads_follow_their_reply_across_history_pages() {
         .await;
     let ws = v["id"].as_str().unwrap().to_string();
     let w = rt.workspace(&ws).await.unwrap();
+    (_d, api, root, w)
+}
+
+#[tokio::test]
+async fn chat_reaches_earlier_requests_across_a_long_tool_group() {
+    use kk_core::{EventKind, MessageKind, Sender, ToolCall};
+
+    let (_d, api, root, w) = chat_workspace().await;
+    let main = w.main_agent().unwrap().id;
+    let emit = |event| w.emit(Some(&main), event).unwrap().seq;
+    let ask = |text: &str| {
+        emit(EventKind::Message {
+            to: main.clone(),
+            from: Sender::User,
+            kind: MessageKind::Chat,
+            text: text.into(),
+        })
+    };
+    let reply = |text: &str, tool_calls| {
+        emit(EventKind::Assistant {
+            content: text.into(),
+            reasoning: None,
+            tool_calls,
+            usage: None,
+            engine: "demo".into(),
+            finish_reason: None,
+            cut_off: None,
+        })
+    };
+    for _ in 0..10 {
+        ask("Question");
+        reply("Earlier answer", vec![]);
+    }
+    let request = ask("Run the checks");
+    let output = "line of output\n".repeat(600);
+    let arguments = json!({"command": "echo test", "data": "large input".repeat(1100)}).to_string();
+    for i in 0..215 {
+        let id = format!("call-{i}");
+        reply(
+            if i < 42 { "Checking" } else { "" },
+            vec![ToolCall {
+                id: id.clone(),
+                name: "run_command".into(),
+                arguments: arguments.clone(),
+            }],
+        );
+        emit(EventKind::ToolResult {
+            call_id: id,
+            name: "run_command".into(),
+            output: output.clone(),
+            is_error: i == 0,
+        });
+    }
+    let end = reply("Final answer", vec![]);
+    let url = format!("/workspaces/{}/events", w.id());
+    let (_, page) = api
+        .get(&root, &format!("{url}?latest=true&chat=true"))
+        .await;
+    let events = page["events"].as_array().unwrap();
+    assert!(events.iter().any(|e| e["content"] == "Earlier answer"));
+    assert_eq!(events.last().unwrap()["seq"], end);
+    assert_eq!(page["requests"], 8);
+    let first = events.iter().find(|e| e["seq"] == request + 1).unwrap();
+    assert_eq!(first["deferred"], true);
+    let preview: Value =
+        serde_json::from_str(first["tool_calls"][0]["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(preview["command"], "echo test");
+    assert!(preview["data"].as_str().unwrap().ends_with('…'));
+    let (_, raw) = api
+        .get(&root, &format!("{url}?after={request}&limit=1"))
+        .await;
+    assert_eq!(raw["events"][0]["tool_calls"][0]["arguments"], arguments);
+    assert_eq!(
+        events.iter().filter(|e| e["type"] == "tool_result").count(),
+        215
+    );
+    assert_eq!(
+        events.iter().filter(|e| e["content"] == "Checking").count(),
+        42
+    );
+    let result = events.iter().find(|e| e["call_id"] == "call-0").unwrap();
+    assert_eq!(result["deferred"], true);
+    assert_eq!(result["is_error"], true);
+    assert!(!page.to_string().contains("line of output"));
+    let start = page["before"].as_i64().unwrap();
+    assert!(start < request);
+    assert_eq!(events[0]["seq"], start);
+    assert_eq!(events[0]["from"]["kind"], "user");
+    let (_, earlier) = api
+        .get(&root, &format!("{url}?before={start}&chat=true"))
+        .await;
+    assert_eq!(
+        earlier["events"].as_array().unwrap().last().unwrap()["seq"],
+        start - 1
+    );
+    let seq = result["seq"].as_i64().unwrap();
+    let (_, full) = api
+        .get(&root, &format!("{url}?after={}&limit=1", seq - 1))
+        .await;
+    assert_eq!(full["events"][0]["seq"], seq);
+    assert_eq!(full["events"][0]["output"], output);
+}
+
+#[tokio::test]
+async fn downloads_follow_their_reply_across_history_pages() {
+    use kk_core::{EventKind, MessageKind, Sender};
+
+    let (_d, api, root, w) = chat_workspace().await;
+    let ws = w.id();
     let main = w.main_agent().unwrap().id;
     let emit = |event| w.emit(Some(&main), event).unwrap().seq;
     let ask = || {

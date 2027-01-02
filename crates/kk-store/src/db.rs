@@ -32,6 +32,54 @@ pub struct RequestProgress {
     pub check_method: Option<String>,
 }
 
+/// Chat can fetch large tool arguments and results by sequence when opened.
+#[derive(serde::Serialize)]
+pub struct HistoryEvent {
+    #[serde(flatten)]
+    pub event: Event,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deferred: bool,
+}
+
+/// Keep short fields for the tool heading. Fetch the original event for the body.
+fn argument_preview(raw: &str) -> String {
+    let Ok(serde_json::Value::Object(mut fields)) = serde_json::from_str(raw) else {
+        return String::new();
+    };
+    for value in fields.values_mut() {
+        if let serde_json::Value::String(s) = value {
+            if let Some((end, _)) = s.char_indices().nth(160) {
+                s.truncate(end);
+                s.push('…');
+            }
+        }
+    }
+    let preview = serde_json::Value::Object(fields).to_string();
+    if preview.len() <= 1024 {
+        preview
+    } else {
+        String::new()
+    }
+}
+
+fn defer_tool_details(kind: &mut EventKind) -> bool {
+    match kind {
+        EventKind::ToolResult { output, .. } if output.len() > 512 => {
+            *output = String::new();
+            true
+        }
+        EventKind::Assistant { tool_calls, .. } => {
+            let mut deferred = false;
+            for call in tool_calls.iter_mut().filter(|c| c.arguments.len() > 1024) {
+                call.arguments = argument_preview(&call.arguments);
+                deferred = true;
+            }
+            deferred
+        }
+        _ => false,
+    }
+}
+
 pub struct Store {
     conn: Mutex<Connection>,
 }
@@ -484,15 +532,18 @@ impl Store {
         rows.map(|r| decode(r?)).collect()
     }
 
-    /// A page of chat history in display order. Seek directly to the page
-    /// boundary, even for the first (newest) page. An oversized event travels
-    /// alone so large tool results never prevent the cursor from advancing.
+    /// Seek backwards from the cursor. For chat, stop at a request boundary
+    /// and omit large tool details from the page. Bound both the read and
+    /// the response. A single oversized event must still advance the cursor.
     pub fn history_before(
         &self,
         before: Option<i64>,
         limit: usize,
-    ) -> Result<(Vec<Event>, Option<i64>)> {
+        chat_agent: Option<&str>,
+    ) -> Result<(Vec<HistoryEvent>, Option<i64>, usize)> {
         const PAGE_BYTES: usize = 512 * 1024;
+        const READ_BYTES: usize = 16 * 1024 * 1024;
+        const CHAT_REQUESTS: usize = 8;
         let conn = self.conn();
         let mut st = conn.prepare(
             "SELECT seq, ts, agent_id, visibility, data FROM events
@@ -500,19 +551,47 @@ impl Store {
         )?;
         let mut rows = st.query(params![before.unwrap_or(i64::MAX), limit + 1])?;
         let mut bytes = 0;
-        let mut page = Vec::<Event>::new();
+        let mut read = 0;
+        let mut requests = 0;
+        let mut page = Vec::<HistoryEvent>::new();
         let mut next = None;
         while let Some(row) = rows.next()? {
-            let len = row.get_ref(4)?.as_str()?.len();
-            if !page.is_empty() && (page.len() >= limit || bytes + len > PAGE_BYTES) {
-                next = page.last().map(|e| e.seq);
-                break;
+            let mut len = row.get_ref(4)?.as_str()?.len();
+            if let Some(last) = page.last() {
+                if page.len() >= limit || requests >= CHAT_REQUESTS || read + len > READ_BYTES {
+                    next = Some(last.event.seq);
+                    break;
+                }
+            }
+            read += len;
+            let mut event = decode(row_to_event(row)?)?;
+            let deferred = chat_agent.is_some() && defer_tool_details(&mut event.kind);
+            if deferred {
+                len = serde_json::to_vec(&event.kind)?.len();
+            }
+            if let Some(last) = page.last() {
+                if bytes + len > PAGE_BYTES {
+                    next = Some(last.event.seq);
+                    break;
+                }
+            }
+            if chat_agent.is_some()
+                && event.agent_id.as_deref() == chat_agent
+                && matches!(
+                    event.kind,
+                    EventKind::Message {
+                        from: Sender::User | Sender::Workspace { answer: false, .. },
+                        ..
+                    }
+                )
+            {
+                requests += 1;
             }
             bytes += len;
-            page.push(decode(row_to_event(row)?)?);
+            page.push(HistoryEvent { event, deferred });
         }
         page.reverse();
-        Ok((page, next))
+        Ok((page, next, requests))
     }
 
     /// Include earlier downloads when the first request on a page spans two

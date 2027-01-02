@@ -100,6 +100,7 @@ type EventBody =
       content: string;
       reasoning?: string | null;
       tool_calls: ToolCall[];
+      deferred?: boolean;
       usage?: Usage | null;
       engine: string;
       finish_reason?: string | null;
@@ -110,6 +111,7 @@ type EventBody =
       call_id: string;
       name: string;
       output: string;
+      deferred?: boolean;
       is_error: boolean;
     }
   | { type: "checklist"; items: ChecklistItem[] }

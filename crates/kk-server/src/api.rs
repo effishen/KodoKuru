@@ -2156,6 +2156,8 @@ pub async fn put_settings(
 pub struct EventsQ {
     #[serde(default)]
     latest: bool,
+    #[serde(default)]
+    chat: bool,
     before: Option<i64>,
     #[serde(default)]
     after: i64,
@@ -2176,8 +2178,17 @@ pub async fn get_events(
         if q.agent.is_some() || q.after != 0 || (q.latest && q.before.is_some()) {
             return Err(err(StatusCode::BAD_REQUEST, "Select one history range."));
         }
-        let limit = q.limit.unwrap_or(80).clamp(1, 200) as usize;
-        let (events, next) = w.store().history_before(q.before, limit)?;
+        let chat_agent = q.chat.then(|| w.main_agent()).transpose()?;
+        let limit = if q.chat {
+            q.limit.unwrap_or(2048).clamp(1, 2048)
+        } else {
+            q.limit.unwrap_or(80).clamp(1, 200)
+        };
+        let (events, next, requests) = w.store().history_before(
+            q.before,
+            limit as usize,
+            chat_agent.as_ref().map(|a| a.id.as_str()),
+        )?;
         let mut pending = Vec::new();
         if let (true, Some(boundary)) = (q.latest, next) {
             for item in w.pending_approvals() {
@@ -2201,7 +2212,8 @@ pub async fn get_events(
             None => Vec::new(),
         };
         return Ok(Json(json!({
-            "events": events, "before": next, "pending": pending, "attachments": attachments
+            "events": events, "before": next, "pending": pending, "attachments": attachments,
+            "requests": requests
         })));
     }
     let events = match q.agent {

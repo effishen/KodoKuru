@@ -2,6 +2,23 @@ import type { KEvent } from "./types";
 
 export type ChatDisplay = "compact" | "detailed";
 
+// A byte or event limit can split a single request. Read through those
+// fragments together. Bound each read even for a log with no user messages.
+export async function earlierChatPages<T extends { before: number | null; requests: number }>(
+  cursor: number,
+  read: (before: number) => Promise<T>,
+) {
+  const pages: T[] = [];
+  do {
+    const page = await read(cursor);
+    if (page.before !== null && page.before >= cursor) throw new Error("Invalid chat cursor");
+    pages.push(page);
+    if (page.before === null || page.requests > 0) break;
+    cursor = page.before;
+  } while (pages.length < 4);
+  return pages;
+}
+
 // Inspect one agent's visible history. Use events, not the wording of a reply.
 export function chatProgress(events: KEvent[], active: boolean) {
   const updates = new Set<number>();
